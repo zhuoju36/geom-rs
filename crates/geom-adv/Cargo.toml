@@ -1,6 +1,6 @@
 [package]
 name = "geom-adv"
-description = "净室高级几何算子（M4.3：S-S 驱动平面体布尔）"
+description = "净室高级几何算子（M4.4：平面体布尔 + 定半径圆角/倒角 + 基础抽壳）"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

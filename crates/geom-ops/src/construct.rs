@@ -77,30 +77,30 @@ impl Default for LoftOptions {
 /* ───────────────────────── 内部构造器 ───────────────────────── */
 
 /// 内部拓扑构造器：只做「追加对象 + 返回索引」，保证生成的 Brep 自洽。
-struct Builder {
+pub(crate) struct Builder {
     brep: Brep,
 }
 
 impl Builder {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let mut brep = Brep::new(CONSTRUCT_TOLERANCE);
         brep.flags.topology_complete = true;
         Self { brep }
     }
 
-    fn add_surface(&mut self, surface: Surface) -> usize {
+    pub(crate) fn add_surface(&mut self, surface: Surface) -> usize {
         let index = self.brep.surfaces.len();
         self.brep.surfaces.push(surface);
         index
     }
 
-    fn add_curve(&mut self, curve: Curve) -> usize {
+    pub(crate) fn add_curve(&mut self, curve: Curve) -> usize {
         let index = self.brep.curves.len();
         self.brep.curves.push(curve);
         index
     }
 
-    fn add_vertex(&mut self, point: Point3) -> usize {
+    pub(crate) fn add_vertex(&mut self, point: Point3) -> usize {
         let index = self.brep.vertices.len();
         self.brep.vertices.push(Vertex {
             point,
@@ -109,7 +109,7 @@ impl Builder {
         index
     }
 
-    fn add_edge(&mut self, curve: usize, start: usize, end: usize) -> usize {
+    pub(crate) fn add_edge(&mut self, curve: usize, start: usize, end: usize) -> usize {
         let index = self.brep.edges.len();
         self.brep.edges.push(Edge {
             curve,
@@ -121,7 +121,7 @@ impl Builder {
         index
     }
 
-    fn add_trim(&mut self, curve_2d: usize, edge: usize, reversed: bool) -> usize {
+    pub(crate) fn add_trim(&mut self, curve_2d: usize, edge: usize, reversed: bool) -> usize {
         let index = self.brep.trims.len();
         self.brep.trims.push(Trim {
             curve_2d: Some(curve_2d),
@@ -135,18 +135,18 @@ impl Builder {
         index
     }
 
-    fn add_uv_trim(&mut self, from: Uv, to: Uv, edge: usize, reversed: bool) -> usize {
+    pub(crate) fn add_uv_trim(&mut self, from: Uv, to: Uv, edge: usize, reversed: bool) -> usize {
         let curve = self.add_curve(uv_line(from, to));
         self.add_trim(curve, edge, reversed)
     }
 
-    fn add_loop(&mut self, kind: LoopKind, trims: Vec<usize>) -> usize {
+    pub(crate) fn add_loop(&mut self, kind: LoopKind, trims: Vec<usize>) -> usize {
         let index = self.brep.loops.len();
         self.brep.loops.push(Loop { kind, trims });
         index
     }
 
-    fn add_face(&mut self, surface: usize, loops: Vec<usize>) -> usize {
+    pub(crate) fn add_face(&mut self, surface: usize, loops: Vec<usize>) -> usize {
         let index = self.brep.faces.len();
         self.brep.faces.push(Face {
             surface,
@@ -156,7 +156,7 @@ impl Builder {
         index
     }
 
-    fn set_natural_domain(&mut self, face: usize, domain: NaturalDomain) {
+    pub(crate) fn set_natural_domain(&mut self, face: usize, domain: NaturalDomain) {
         self.brep.ensure_face_attributes();
         self.brep.face_attributes[face] = FaceAttributes {
             natural_domain: Some(domain),
@@ -164,13 +164,13 @@ impl Builder {
         };
     }
 
-    fn finish(self) -> Brep {
+    pub(crate) fn finish(self) -> Brep {
         self.brep
     }
 }
 
 /// 封盖实体收尾：拓扑校验 + 水密检查（每 edge 恰好两条 trim）。
-fn validate_solid(brep: &Brep, operation: &'static str) -> OpsResult<()> {
+pub(crate) fn validate_solid(brep: &Brep, operation: &'static str) -> OpsResult<()> {
     validate_constructed(brep, operation)?;
     let naked = naked_edges(brep);
     if !naked.is_empty() {
@@ -184,7 +184,7 @@ fn validate_solid(brep: &Brep, operation: &'static str) -> OpsResult<()> {
     Ok(())
 }
 
-fn validate_constructed(brep: &Brep, operation: &'static str) -> OpsResult<()> {
+pub(crate) fn validate_constructed(brep: &Brep, operation: &'static str) -> OpsResult<()> {
     brep.validate().map_err(|errors| {
         OpsError::new(
             operation,
@@ -195,7 +195,7 @@ fn validate_constructed(brep: &Brep, operation: &'static str) -> OpsResult<()> {
 
 /* ───────────────────────── 曲线/几何小工具 ───────────────────────── */
 
-fn uv_line(from: Uv, to: Uv) -> Curve {
+pub(crate) fn uv_line(from: Uv, to: Uv) -> Curve {
     Curve::Line(LineCurve {
         reversed: false,
         start: Point3::new(from[0], from[1], 0.0),
@@ -203,7 +203,7 @@ fn uv_line(from: Uv, to: Uv) -> Curve {
     })
 }
 
-fn polyline_curve(points: Vec<Point3>, closed: bool) -> Curve {
+pub(crate) fn polyline_curve(points: Vec<Point3>, closed: bool) -> Curve {
     Curve::Polyline(PolylineCurve {
         reversed: false,
         points,
@@ -349,15 +349,15 @@ pub(crate) fn sample_curve_points(curve: &Curve, chord_tolerance: f64) -> OpsRes
 /* ───────────────────────── 平面轮廓分析 ───────────────────────── */
 
 /// 平面轮廓分析结果（用于封盖/共面/自交检查）。
-struct PlanarProfile {
+pub(crate) struct PlanarProfile {
     /// 投影到平面基 `(u, v)` 的坐标（闭合时去掉了重复首点）。
-    uv: Vec<Uv>,
-    origin: Point3,
-    normal: Vec3,
-    x_axis: Vec3,
-    closed: bool,
-    self_intersects: bool,
-    signed_area: f64,
+    pub(crate) uv: Vec<Uv>,
+    pub(crate) origin: Point3,
+    pub(crate) normal: Vec3,
+    pub(crate) x_axis: Vec3,
+    pub(crate) closed: bool,
+    pub(crate) self_intersects: bool,
+    pub(crate) signed_area: f64,
 }
 
 /// 由一组三维点求最佳近似平面：`(origin, unit normal, scale)`。
@@ -439,12 +439,24 @@ pub(crate) fn polyline_self_intersects(points: &[Uv], closed: bool, tolerance: f
     for first in 0..segments {
         let a0 = points[first];
         let a1 = points[(first + 1) % count];
+        let a_min = [a0[0].min(a1[0]), a0[1].min(a1[1])];
+        let a_max = [a0[0].max(a1[0]), a0[1].max(a1[1])];
         for second in (first + 1)..segments {
             if second == first + 1 || (closed && first == 0 && second == segments - 1) {
                 continue;
             }
             let b0 = points[second];
             let b1 = points[(second + 1) % count];
+            // 包围盒预筛：短线段之间绝大多数配对不相交，先排除可把 O(n²) 降低一个量级。
+            let b_min = [b0[0].min(b1[0]), b0[1].min(b1[1])];
+            let b_max = [b0[0].max(b1[0]), b0[1].max(b1[1])];
+            if a_max[0] + tolerance < b_min[0]
+                || b_max[0] + tolerance < a_min[0]
+                || a_max[1] + tolerance < b_min[1]
+                || b_max[1] + tolerance < a_min[1]
+            {
+                continue;
+            }
             if let Some(hit) = segment_cross(a0, a1, b0, b1, tolerance) {
                 // 只把“内部相交”算自交；共享端点的接触交给容差处理。
                 let interior =
@@ -461,7 +473,7 @@ pub(crate) fn polyline_self_intersects(points: &[Uv], closed: bool, tolerance: f
 /// 分析一个平面轮廓（可给定平面基，否则自动拟合）。
 ///
 /// `tolerance` 同时用于共面容差与自交判定容差（绝对量，模型单位）。
-fn analyze_planar_profile(
+pub(crate) fn analyze_planar_profile(
     curve: &Curve,
     plane: Option<(Point3, Vec3, Vec3)>,
     tolerance: f64,
@@ -572,7 +584,7 @@ fn analyze_polygon(
 ///
 /// `reversed` 表示端盖沿 edge 的使用方向是否与 edge 曲线自然方向相反；同一
 /// 条共享 edge 的两张面必须一正一反（实体可定向的必要条件）。
-fn add_planar_cap(
+pub(crate) fn add_planar_cap(
     builder: &mut Builder,
     plane: PlaneSurface,
     cap_curve: &Curve,
@@ -596,7 +608,11 @@ fn add_planar_cap(
     } else {
         mapped
     };
-    let domain = natural_domain_from_polygon(&sample_pcurve(&mapped, tolerance.max(1e-9))?)
+    // 自然域只需要外环包围盒：用相对弦高采样（1e-4 倍曲线尺度），避免为一条
+    // 有理圆 pcurve 生成上千个点（面积/体积不依赖该自然域精度）。
+    let domain_scale = curve_scale(cap_curve)?;
+    let domain_chord = (domain_scale * 1e-4).max(tolerance.max(1e-9));
+    let domain = natural_domain_from_polygon(&sample_pcurve(&mapped, domain_chord)?)
         .ok_or_else(|| OpsError::new("cap.degenerate", "端盖投影到参数域后面积退化"))?;
     let curve_2d = builder.add_curve(mapped);
     let trim = builder.add_trim(curve_2d, edge, reversed);
@@ -759,7 +775,7 @@ fn build_extrude(profile: &Curve, vector: Vec3, solid: bool) -> OpsResult<Brep> 
     }
 }
 
-fn curve_endpoints(curve: &Curve) -> OpsResult<(Point3, Point3)> {
+pub(crate) fn curve_endpoints(curve: &Curve) -> OpsResult<(Point3, Point3)> {
     let domain = any_domain(curve)
         .ok_or_else(|| OpsError::new("construct.curve-domain", "曲线参数域非法"))?;
     Ok((
@@ -1823,7 +1839,10 @@ pub fn solid_volume(brep: &Brep, tolerance: f64) -> OpsResult<f64> {
             Surface::Plane(plane) => {
                 total += planar_volume_contribution(brep, face, plane, reference, tolerance)?;
             }
-            Surface::Extrusion(_) | Surface::Revolution(_) | Surface::Nurbs(_) => {
+            Surface::Extrusion(_)
+            | Surface::Revolution(_)
+            | Surface::Cylinder(_)
+            | Surface::Nurbs(_) => {
                 total += curved_volume_contribution(brep, face, &surface, reference)?;
             }
             other => {

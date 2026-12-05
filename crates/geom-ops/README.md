@@ -59,14 +59,63 @@
 限制：
 
 - 端盖必须是平面；`revolve`/`loft` 的闭合截面必须共面，否则报错；
-- loft 目前只实现 ruled（u/v 一次），smooth loft 留到 M4.4；非 `Polyline`
+- loft 目前只实现 ruled（u/v 一次），smooth loft 留到 M5；非 `Polyline`
   截面按参数均匀重采样（默认 33 站），重采样会带来弦高量级近似；
 - 曲线 offset 只支持平面曲线；NURBS 偏移返回拟合 NURBS（近似），不保持原
   曲线次数/结点；自交不裁剪，显式报 `offset.self-intersection`；
-- `solid_volume` 面向 M4.2 构造的闭合实体（平面/拉伸/旋转/NURBS 侧面），
-  其它曲面类型返回 `volume.unsupported`；
-- 不实现 sweep/rail revolve（M4.4）与实体布尔（M4.3）；不伪造闭合——
-  拓扑不水密时 `validate` 直接报错。
+- `solid_volume` 面向 M4.2/M4.4 构造的闭合实体（平面/拉伸/旋转/圆柱/NURBS
+  侧面），其它曲面类型返回 `volume.unsupported`；要求实体相对参考点星形；
+- sweep/rail revolve 已在 M4.4 实现（见下节）；实体布尔在 `geom-adv`（M4.3）；
+  不伪造闭合——拓扑不水密时 `validate` 直接报错。
+
+## M4.4 状态：sweep1 / sweep2 / rail revolve（已实现）
+
+在 M4.2 构造之上新增三族扫掠（纯 Rust，不依赖 `geom-mesh`）：
+
+| API | 行为 |
+|---|---|
+| `sweep1(profile, rail, &SweepOptions)` | 单轨扫掠：`S(u,v)=F(u)(profile(v))`，`u∈[0,1]`。默认平行传输（最小扭转）移动标架；`SweepOptions::up` 用「保持 up」模式。profile 闭合 → 两端平面端盖的封盖实体；开放 → 单张曲面（`solid=closed=false`）|
+| `sweep2(profile, rail1, rail2, &SweepOptions)` | 双轨扫掠（简化 MVP）：profile 两端贴合两轨起点，站位按 `Q=A_i+s_norm·(B_i−A_i)+λ_i(t·U_i+w·V_i)` 线性插值标架 + 统一尺度；只支持开放 profile（闭合截面 `sweep2.closed-profile`）|
+| `rail_revolve(profile, rail, axis_origin, axis_dir, &RailRevolveOptions)` | 轨道旋转：profile 绕轴旋转 `u∈[0,angle]`（默认整周），rail 的**轴向坐标**给出沿轴缩放 `k(u)=a(u)/a(0)`；恒定轴向坐标时 `k≡1`，直接输出精确的 `revolution` 解析曲面（=普通 revolve）；变化的 rail 用 NURBS 站网近似 |
+| `SweepOptions` | `stations`（曲轨站数，默认 48）、`up`、`tolerance` |
+| `RailRevolveOptions` | `stations`、`angle`（弧度）、`tolerance` |
+
+站参数规则：`Line` 轨道取 2 站、`Polyline` 取每个顶点（逐段精确）、`Arc`/NURBS
+取自然参数域内均匀 `stations` 站。扫掠曲面沿 u 方向是**一次**插值（站位之间
+直纹），曲轨精度由站数控制；`sweep1`/`sweep2` 的侧面是张量积 NURBS（v 方向
+继承 profile，含有理权重）。
+
+拓扑/校验：
+
+- 闭合 profile 的实体：侧面 + 2 个平面端盖，共享边复用（闭合 profile 的 v=0/v=1
+  边界共用一条 seam edge），输出 `naked_edges = 0` 且 `Brep::validate()`；
+- 整周 `rail_revolve` 强制末站回到首站几何，u=0/angle 的 profile 复用同一条 seam；
+- 显式错误码：`sweep.closed-rail`、`sweep.sharp-corner`（相邻切向 > 45°）、
+  `sweep.degenerate-frame`（零切向/up 平行/标架翻转）、
+  `sweep.self-intersection`（profile 越过曲率中心）、`sweep.open-profile`、
+  `sweep2.attachment`、`sweep2.closed-profile`、`sweep2.degenerate`、
+  `sweep2.flip`、`rail-revolve.axis`、`rail-revolve.angle`、
+  `rail-revolve.coplanar`、`rail-revolve.cross-axis`、`rail-revolve.rail-axial`、
+  `rail-revolve.seam`、`rail-revolve.not-watertight`。
+
+精度/性能（`tests/sweep.rs`；体积/面积对解析值）：
+
+- 半径 2 的圆沿 3 长直线扫掠 = 圆柱：体积 `12π`、面积 `20π`（体积 < 1e-6，
+  面积受有理 pcurve 的三角 Gauss 面积口径影响约 1e-4 相对误差）；
+- 1×0.5 矩形沿半径 5、90° 圆弧扫掠 = 等截面管：体积 `A·L = 3.927`（误差 < 2e-3）、
+  面积 = 周长·L + 端盖（误差 < 2e-2）；
+- 恒定轴向 rail 的 rail revolve = 圆柱 `πr²h` / 圆锥 `πr²h/3`（误差 < 1e-6）；
+  整周「腰部」rail（轴向缩放 1→0.5→1）水密闭合；
+- release 实测：sweep1 圆柱 2.54 ms/call、sweep1 矩形沿圆弧 0.12 ms/call、
+  rail_revolve 恒定轴向 0.05 ms/call（均低于 10 ms 目标）。
+
+限制：
+
+- 闭合轨道（首末点重合）未实现（`sweep.closed-rail`）；
+- sweep2 只支持开放 profile，且两轨必须同向/不交叉；闭合截面留 M5；
+- `rail_revolve` 的 rail 只影响**轴向缩放**，不做径向缩放/扭转；整周要求
+  `a(1)=a(0)`，否则 `rail-revolve.seam`；
+- 只检测局部折叠（profile 越过曲率中心），远处的整体自交（轨道自身打结）不检测。
 
 ## M4.1 状态：面 trim/untrim + split/join/explode + 面内孔（已实现）
 
@@ -144,8 +193,8 @@ cargo test -p geom-ops
 
 ## 未实现 / 下一步
 
-- 实体布尔/曲面-曲面求交（M4.3+）、圆角；sweep/rail revolve 与 smooth loft（M4.4）；
-  trim 暂不保留原内环（孔请用 `add_hole`）；
+- 实体布尔/曲面-曲面求交在 M4.3/`geom-adv` 实现；sweep/rail revolve 已在 M4.4
+  实现；smooth loft 与一般圆角/抽壳（M5）；trim 暂不保留原内环（孔请用 `add_hole`）；
 - UV 环跨周期 seam 未处理；join 只支持共享边逐段一致的无孔面；
 - 闭合曲线 trim 只支持“完全在面内”的区域，不支持闭合曲线与外环相交的平面布尔；
 - trim 后的边界以折线（`curve2d` + 3D 采样）重建，曲边面积精度为采样弦高量级；

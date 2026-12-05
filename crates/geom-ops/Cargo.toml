@@ -1,6 +1,6 @@
 [package]
 name = "geom-ops"
-description = "基础几何编辑与构造算子（M4.2：extrude/revolve/loft + 曲线 offset）"
+description = "基础几何编辑、构造与扫掠算子（M4.4：extrude/revolve/loft + sweep1/sweep2/rail revolve + 曲线 offset）"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

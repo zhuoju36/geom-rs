@@ -1165,7 +1165,11 @@ fn polyline_green(points: &[Uv]) -> f64 {
     total
 }
 
-/// NURBS pcurve 的 Green 积分：自适应 Simpson（被积函数在结点处连续）。
+/// NURBS pcurve 的 Green 积分：在结点处分段，每段自适应 Simpson。
+///
+/// **必须先在结点处分段**：整条有理圆弧的 Green 被积函数在等距结点上会被
+/// 自适应 Simpson 的初始 5 点误判为收敛（左右估计恰好抵消 `delta = 0`），
+/// 得到偏小的面积。分片后每片是光滑段，误差估计可靠。
 fn integrate_green_nurbs(nurbs: &geom_core::NurbsCurve) -> OpsResult<f64> {
     let domain = geom_nurbs::curve_domain(nurbs)?;
     if domain[1] <= domain[0] {
@@ -1177,7 +1181,22 @@ fn integrate_green_nurbs(nurbs: &geom_core::NurbsCurve) -> OpsResult<f64> {
         let tangent = values[1];
         Ok(point.x * tangent.y - point.y * tangent.x)
     };
-    adaptive_simpson(&integrand, domain[0], domain[1], 1e-13, 26)
+    let mut breaks: Vec<f64> = nurbs.knots.clone();
+    breaks.retain(|value| *value > domain[0] + 1e-12 && *value < domain[1] - 1e-12);
+    breaks.sort_by(|left, right| left.partial_cmp(right).unwrap_or(std::cmp::Ordering::Equal));
+    breaks.dedup_by(|left, right| (*left - *right).abs() <= 1e-12);
+    let mut edges = Vec::with_capacity(breaks.len() + 2);
+    edges.push(domain[0]);
+    edges.extend(breaks);
+    edges.push(domain[1]);
+    let mut total = 0.0;
+    for pair in edges.windows(2) {
+        if pair[1] <= pair[0] {
+            continue;
+        }
+        total += adaptive_simpson(&integrand, pair[0], pair[1], 1e-13, 26)?;
+    }
+    Ok(total)
 }
 
 fn adaptive_simpson<F>(function: &F, a: f64, b: f64, tolerance: f64, depth: usize) -> OpsResult<f64>
@@ -1819,6 +1838,26 @@ mod tests {
         });
         let area = 0.5 * green_integral_natural(&square).unwrap();
         assert!((area - 6.0).abs() < 1e-15);
+    }
+
+    #[test]
+    fn rational_nurbs_circle_green_integral_is_pi_r_squared() {
+        let radius = 2.0;
+        let circle = geom_nurbs::to_nurbs(&Curve::Arc(geom_core::ArcCurve {
+            reversed: false,
+            center: Point3::new(0.0, 0.0, 0.0),
+            radius,
+            normal: Vec3::Z,
+            x_axis: Vec3::X,
+            start_angle: 0.0,
+            end_angle: std::f64::consts::TAU,
+        }))
+        .unwrap();
+        let area = 0.5 * green_integral_natural(&Curve::Nurbs(circle)).unwrap();
+        assert!(
+            (area - std::f64::consts::PI * radius * radius).abs() < 1e-9,
+            "area {area}"
+        );
     }
 
     #[test]

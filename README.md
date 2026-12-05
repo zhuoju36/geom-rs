@@ -7,9 +7,9 @@
   （OpenNURBS）负责，Rust 侧只消费/产出中性结构；
 - 关联：ADR-0060 / `geom-kernel-plan.md`（主仓 `bio/docs`）。
 
-当前里程碑：**M4.3 曲面-曲面求交 + 平面体布尔**（在 M4.2 构造/封盖、M4.1
-面 trim、M4.0 C-S 求交、M3.5 水密之上）。M0/M1-A 的数据模型、完整拓扑与 3dm
-中性 JSON 闭环保持兼容。
+当前里程碑：**M4.4 sweep1/sweep2/rail revolve + 定半径圆角/倒角 + 基础抽壳**
+（在 M4.3 平面体布尔、M4.2 构造/封盖、M4.1 面 trim、M4.0 C-S 求交、M3.5 水密
+之上）。M0/M1-A 的数据模型、完整拓扑与 3dm 中性 JSON 闭环保持兼容。
 
 ## crate 列表
 
@@ -20,8 +20,8 @@
 | [`geom-mesh`](crates/geom-mesh) | **实现** | 逐面裁剪三角化、孔洞/周期接缝、焊接、质量检查、LOD |
 | [`geom-sidecar`](crates/geom-sidecar) | **M2 原型** | NDJSON：3dm Brep 行 → 校验 → 中性 JSON / `bio-geom-mesh` 网格 + 统计 |
 | [`geom-brep`](crates/geom-brep) | 空壳 | B-Rep 构建/编辑/缝合/质量属性（后续）；模型暂在 `geom-core` |
-| [`geom-ops`](crates/geom-ops) | **实现（曲线/面编辑 + 构造）** | 曲线 split/trim/join/extend/offset、面 trim/untrim/split/join/explode/孔、曲面投影与面积（M4.0/M4.1）、extrude/revolve/loft 构造与封盖实体（M4.2） |
-| [`geom-adv`](crates/geom-adv) | **实现（M4.3 平面体布尔）** | 平面体 union/intersection/difference（S-S 求交驱动）、Brep 装配/退化校验；NURBS 布尔/圆角/抽壳留 M5（M4–M5） |
+| [`geom-ops`](crates/geom-ops) | **实现（曲线/面编辑 + 构造 + 扫掠）** | 曲线 split/trim/join/extend/offset、面 trim/untrim/split/join/explode/孔、曲面投影与面积（M4.0/M4.1）、extrude/revolve/loft 构造与封盖实体（M4.2）、sweep1/sweep2/rail revolve（M4.4） |
+| [`geom-adv`](crates/geom-adv) | **实现（M4.3 布尔 + M4.4 圆角/倒角/抽壳）** | 平面体 union/intersection/difference（S-S 求交驱动）、定半径圆角/定距倒角/基础抽壳（凸平面体）、Brep 装配/退化校验；NURBS 布尔/变半径/复杂角部留 M5（M4–M5） |
 | [`geom-kernel`](crates/geom-kernel) | 空壳 | 算子注册、backend 路由/回退、能力协商（M3） |
 | [`geom-wasm`](crates/geom-wasm) | 空壳 | 可选 wasm 绑定（M3+） |
 
@@ -118,13 +118,61 @@ cargo run -p geom-sidecar --release -- --input /tmp/breps.ndjson \
 
 **不做/限制**（M4.3 明确跳过并报告，不伪造数据）：
 
-- NURBS/一般曲面 S-S、曲面体布尔、带孔平面面、圆角/抽壳（M5/M4.4）；
+- NURBS/一般曲面 S-S、曲面体布尔、带孔平面面（M5）；
+  定半径圆角/倒角/基础抽壳已在 M4.4 另行实现（仅凸平面体，见下节）；
 - 平面体布尔只接受平面面片；零厚度共边接触返回 `boolean.non-manifold`；
   共点接触输出两个共享顶点的壳（无共享边，naked_edges 仍为 0）；
 - 不合并共面碎片（输出面数偏多，但水密）；分类偏移 = 10×容差，更薄特征需
   调小偏移或放大模型单位。
 
 精度/支持矩阵/fuzz/性能详见 [`docs/m4.3-report.md`](docs/m4.3-report.md)。
+
+## M4.4 成果与边界
+
+**做**：
+
+- `geom-ops::sweep1(profile, rail, options)`：沿 rail 的移动标架扫掠。默认
+  **平行传输**（rotation-minimizing frame，最小扭转），也可给 `up` 用「保持 up」
+  模式；profile 每站按标架刚体变换。闭合 profile → 两端平面端盖的封盖实体
+  （`naked_edges=0`），开放 → 单张曲面。站参数：`Line` 2 站、`Polyline` 每顶点
+  （逐段精确）、`Arc`/NURBS 均匀 `stations`（默认 48）。尖角（>45°）、零切向、
+  up 平行、标架翻转、闭合轨道、profile 越过曲率中心都是可读错误。
+- `sweep2(profile, rail1, rail2, options)`：双轨简化 MVP。profile 两端贴合两轨
+  起点；站位用 `Q=A_i+s_norm·(B_i−A_i)+λ_i(t·U_i+w·V_i)` 的**线性插值标架 +
+  统一尺度**；只支持开放 profile（闭合截面显式 `sweep2.closed-profile`）。
+- `rail_revolve(profile, rail, axis_origin, axis_dir, options)`：语义显式定义为
+  「profile 绕轴旋转、rail 的**轴向坐标**控制沿轴缩放」：`k(u)=a(u)/a(0)`，
+  `Q=O+R((p−O)+axis·((k−1)(p−O)·axis), axis, u)`。轴向坐标恒定（rail 与轴垂直）
+  时 `k≡1`，直接输出精确的 `revolution` 解析曲面（=普通 revolve，圆柱/圆锥
+  解析对拍）；整周要求 `a(1)=a(0)`，否则接缝不闭合显式报错。
+- `geom-adv::fillet_edges(brep, edges, radius)`：平面-平面**直边**定半径圆角。
+  圆角轴 `C=e−r(n1+n2)/(1+n1·n2)`、半径 `r` 的圆柱面；两侧面沿切点直线修剪、
+  端面插入圆角弧；输出水密 Brep。单边/两条对边（不共享顶点）体积/面积对解析
+  值误差 < 1e-9。
+- `geom-adv::chamfer_edges(brep, edges, distance)`：平面-平面直边定距倒角；
+  倒角平面 `normal=normalize(n1+n2)` 过两侧退让点，Sutherland–Hodgman 裁剪 +
+  四边形倒角面，输出仍是平面体；体积/面积对解析值误差 < 1e-12。
+- `geom-adv::shell_solid(brep, thickness, open_faces)`：基础抽壳。`thickness>0`
+  向内、`<0` 向外；每顶点取关联面偏移平面求交，开口面用原平面（内腔在开口处
+  不收缩）；保留面生成原/偏移两张面，开口边补 rim 四边形。封闭抽壳
+  `1−0.8³`、一面开口 `1−0.8²·0.9`、`t=−0.1` 向外 `1.2³−1`，误差 < 1e-12。
+- 顺带修复 M4.1 潜在缺陷：`integrate_green_nurbs` 对有理圆弧 pcurve 的自适应
+  Simpson 会在等距结点上误判收敛（整圆面积只得到 90%），改为**按结点分片**
+  积分并新增回归测试。
+- 性能（release）：sweep1 圆柱 2.54 ms、sweep1 矩形沿圆弧 0.12 ms、
+  rail_revolve 恒定轴向 0.05 ms；fillet 0.24 ms、chamfer 0.21 ms、shell 0.27 ms。
+
+**不做/限制**（M4.4 明确跳过并报告，不伪造数据）：
+
+- 闭合轨道扫掠、sweep2 闭合截面、rail revolve 的径向缩放/扭转 → M5；
+- 圆角/倒角只支持**凸平面体**的**直线边**：变半径、角部相交（多条边共享顶点）、
+  凹边、斜端面圆角、一般曲面转接 → M5；抽壳只支持凸平面体/单 outer 环，
+  凹多面体/带孔面/一般曲面抽壳 → M5；
+- 抽壳输出是多壳/薄壁实体，`geom_ops::solid_volume` 的星形参考点假设不适用，
+  请用 `PlanarSolid::from_brep(..)?.volume()`；扫掠面沿 u 方向是一次插值
+  （站位直纹），曲轨精度由站数控制。
+
+细节（语义/算法/支持矩阵/精度与性能）见 [`docs/m4.4-report.md`](docs/m4.4-report.md)。
 
 ## M2-B 建议
 
