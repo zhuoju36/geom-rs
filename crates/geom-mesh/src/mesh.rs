@@ -155,6 +155,173 @@ impl Mesh {
     }
 }
 
+/// T 型接缝（zipper）：把一个落在边界边内部的顶点插入该边所在三角形。
+///
+/// 自适应细分会让相邻三角形/相邻面在共享边上取不同细分级别：一侧有额外顶点
+/// （T 顶点），另一侧仍是整段边，焊接后表现为“洞”（边界边）。这里**不删除**
+/// 任何三角形，只把 T 顶点插入对面三角形的边内部（原三角形二分），直到没有
+/// 顶点落在边界边内部。插入的点与细侧共用同一个顶点，因此缝合后边严格成对。
+impl Mesh {
+    /// 返回插入的 T 顶点次数。
+    pub fn stitch_t_junctions(&mut self, tolerance: f64) -> usize {
+        if tolerance <= 0.0 || self.indices.len() < 2 {
+            return 0;
+        }
+        let (min, max) = self.positions.iter().fold(
+            (
+                Point3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY),
+                Point3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY),
+            ),
+            |(min, max), point| {
+                (
+                    Point3::new(min.x.min(point.x), min.y.min(point.y), min.z.min(point.z)),
+                    Point3::new(max.x.max(point.x), max.y.max(point.y), max.z.max(point.z)),
+                )
+            },
+        );
+        let diagonal = (max - min).length().max(1.0);
+        let cell = (diagonal / 64.0).max(tolerance * 8.0);
+        let mut inserted = 0usize;
+        // 每轮每个三角形最多插入一个 T 顶点；嵌套深度有限，轮数有上限。
+        for _round in 0..64 {
+            let mut edge_tris: HashMap<(u32, u32), Vec<usize>> =
+                HashMap::with_capacity(self.indices.len() * 2);
+            for (index, triangle) in self.indices.iter().enumerate() {
+                for (a, b) in edge_pairs(*triangle) {
+                    edge_tris.entry(ordered(a, b)).or_default().push(index);
+                }
+            }
+            // 边界顶点空间网格：候选 T 顶点必然是某条边界边的端点。
+            let mut grid: HashMap<(i64, i64, i64), Vec<u32>> = HashMap::new();
+            for (edge, tris) in &edge_tris {
+                if tris.len() != 1 {
+                    continue;
+                }
+                for vertex in [edge.0, edge.1] {
+                    let point = self.positions[vertex as usize];
+                    let bucket = grid.entry(cell_of(point, cell)).or_default();
+                    if !bucket.contains(&vertex) {
+                        bucket.push(vertex);
+                    }
+                }
+            }
+            let mut insertions: HashMap<usize, (u32, u32, u32)> = HashMap::new();
+            for (edge, tris) in &edge_tris {
+                if tris.len() != 1 {
+                    continue;
+                }
+                let triangle_index = tris[0];
+                if insertions.contains_key(&triangle_index) {
+                    continue;
+                }
+                let a = self.positions[edge.0 as usize];
+                let b = self.positions[edge.1 as usize];
+                let length = a.distance_to(b);
+                if length <= 2.0 * tolerance {
+                    continue;
+                }
+                let steps = ((length / cell).ceil() as usize).clamp(1, 128);
+                'candidate: for step in 0..=steps {
+                    let t = step as f64 / steps as f64;
+                    let base = cell_of(a.lerp(b, t), cell);
+                    for dx in -1..=1 {
+                        for dy in -1..=1 {
+                            for dz in -1..=1 {
+                                let Some(candidates) =
+                                    grid.get(&(base.0 + dx, base.1 + dy, base.2 + dz))
+                                else {
+                                    continue;
+                                };
+                                for candidate in candidates {
+                                    if *candidate == edge.0 || *candidate == edge.1 {
+                                        continue;
+                                    }
+                                    let point = self.positions[*candidate as usize];
+                                    if point.distance_to(a) <= tolerance
+                                        || point.distance_to(b) <= tolerance
+                                    {
+                                        continue;
+                                    }
+                                    if point_segment_distance(point, a, b) <= tolerance {
+                                        insertions
+                                            .insert(triangle_index, (edge.0, edge.1, *candidate));
+                                        break 'candidate;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if insertions.is_empty() {
+                break;
+            }
+            let mut indices = Vec::with_capacity(self.indices.len() + insertions.len());
+            for (index, triangle) in self.indices.iter().enumerate() {
+                let Some((a, b, w)) = insertions.get(&index) else {
+                    indices.push(*triangle);
+                    continue;
+                };
+                let split = |first: u32, second: u32, other: u32| -> ([u32; 3], [u32; 3]) {
+                    ([first, *w, other], [*w, second, other])
+                };
+                let mut found = false;
+                for position in 0..3 {
+                    let first = triangle[position];
+                    let second = triangle[(position + 1) % 3];
+                    if (first == *a && second == *b) || (first == *b && second == *a) {
+                        let (left, right) = split(first, second, triangle[(position + 2) % 3]);
+                        indices.push(left);
+                        indices.push(right);
+                        found = true;
+                        break;
+                    }
+                }
+                if !found {
+                    indices.push(*triangle);
+                }
+            }
+            inserted += insertions.len();
+            self.indices = indices;
+        }
+        inserted
+    }
+}
+
+fn ordered(a: u32, b: u32) -> (u32, u32) {
+    if a < b {
+        (a, b)
+    } else {
+        (b, a)
+    }
+}
+
+fn edge_pairs(triangle: [u32; 3]) -> [(u32, u32); 3] {
+    [
+        (triangle[0], triangle[1]),
+        (triangle[1], triangle[2]),
+        (triangle[2], triangle[0]),
+    ]
+}
+
+fn cell_of(point: Point3, cell: f64) -> (i64, i64, i64) {
+    (
+        (point.x / cell).floor() as i64,
+        (point.y / cell).floor() as i64,
+        (point.z / cell).floor() as i64,
+    )
+}
+
+fn point_segment_distance(point: Point3, a: Point3, b: Point3) -> f64 {
+    let direction = b - a;
+    let length_squared = direction.dot(direction);
+    if !length_squared.is_finite() || length_squared == 0.0 {
+        return point.distance_to(a);
+    }
+    let t = ((point - a).dot(direction) / length_squared).clamp(0.0, 1.0);
+    point.distance_to(a + direction * t)
+}
+
 /// 单面三角化统计。
 #[derive(Clone, Debug, PartialEq)]
 pub struct FaceStats {
@@ -178,7 +345,9 @@ pub struct MeshStats {
     pub triangles: usize,
     pub vertices: usize,
     pub welded_vertices: usize,
-    /// 全局细分级别（`1→4` 的轮数）。
+    /// T 型接缝缝合时插入的顶点数。
+    pub stitched_vertices: usize,
+    /// 自适应细分达到的最大二分深度（`1→4` 时代为全局 K 轮数）。
     pub refinement_level: u32,
     pub elapsed: Duration,
 }

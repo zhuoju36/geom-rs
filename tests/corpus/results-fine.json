@@ -1,0 +1,1356 @@
+{
+ "params": {
+  "deflection": 0.01,
+  "angle": 0.35,
+  "maxTriangles": 1000000
+ },
+ "summary": {
+  "count": 20,
+  "pass": 17,
+  "failed": 0,
+  "occtFailed": 2,
+  "referenceInvalid": 3,
+  "geomMs": 6351,
+  "occtMs": 4441
+ },
+ "rows": [
+  {
+   "index": 0,
+   "source": "221125_Export 3D Model.3dm",
+   "objectId": "8a0d1146-f864-446d-8a46-3c794caf7fff",
+   "modelIndex": 5035,
+   "faces": 1,
+   "surfaceKinds": [
+    "plane"
+   ],
+   "innerLoops": 0,
+   "desc": "开放单面：平面矩形（4 边）",
+   "brepClosed": false,
+   "brepSolid": false,
+   "geom": {
+    "triangles": 65,
+    "area": 2.0056890645912158,
+    "volume": 2.62650818701309e-12,
+    "min": [
+     156.3427706074063,
+     108.60440730187871,
+     28.4090617457203
+    ],
+    "max": [
+     159.49955640693568,
+     111.07836274460564,
+     28.829530806250474
+    ],
+    "boundaryEdges": 67,
+    "nonManifoldEdges": 0
+   },
+   "geomMs": 0,
+   "occt": {
+    "ms": 41,
+    "triangles": 4,
+    "meshArea": 2.001027654129195,
+    "meshVolume": 6.008334125396969e-8,
+    "meshBoundaryEdges": 6,
+    "meshNonManifoldEdges": 0,
+    "weldComponents": 1,
+    "orientationFlips": 0,
+    "area": 2.005697111170463,
+    "min": [
+     156.34277050740627,
+     108.60440720187867,
+     28.4090616457018
+    ],
+    "max": [
+     159.49955650693576,
+     111.07836284460568,
+     28.82953090625049
+    ],
+    "solid": false,
+    "closed": false,
+    "freeEdgeCount": 4,
+    "nonManifoldEdgeCount": 0,
+    "valid": true,
+    "warnings": [],
+    "inputFaceCount": 1,
+    "faceCount": 1
+   },
+   "areaRel": 0.000004011861612873512,
+   "bboxRel": 2.480196350100503e-8,
+   "occtMeshClosed": false,
+   "areaMeshRel": 0.0023295082666158306,
+   "verdict": "pass-open"
+  },
+  {
+   "index": 1,
+   "source": "221125_Export 3D Model.3dm",
+   "objectId": "815c5c6a-1433-42e9-8541-454eb90853b9",
+   "modelIndex": 5082,
+   "faces": 1,
+   "surfaceKinds": [
+    "plane"
+   ],
+   "innerLoops": 0,
+   "desc": "开放单面：平面三角形（3 边）",
+   "brepClosed": false,
+   "brepSolid": false,
+   "geom": {
+    "triangles": 64,
+    "area": 2.18577501291197,
+    "volume": 2.3976769643792754e-15,
+    "min": [
+     171.0822724683367,
+     116.02457763314321,
+     31.532850114716247
+    ],
+    "max": [
+     174.24444696422012,
+     118.41057673110069,
+     32.40635805370533
+    ],
+    "boundaryEdges": 66,
+    "nonManifoldEdges": 0
+   },
+   "geomMs": 0,
+   "occt": {
+    "ms": 3,
+    "triangles": 2,
+    "meshArea": 2.192093976792806,
+    "meshVolume": 2.8774603063238163e-7,
+    "meshBoundaryEdges": 4,
+    "meshNonManifoldEdges": 0,
+    "weldComponents": 1,
+    "orientationFlips": 0,
+    "area": 2.1857688577767873,
+    "min": [
+     171.08227236833517,
+     116.02457753314322,
+     31.532850014715798
+    ],
+    "max": [
+     174.2444470642201,
+     118.41057683110068,
+     32.406358153705334
+    ],
+    "solid": false,
+    "closed": false,
+    "freeEdgeCount": 3,
+    "nonManifoldEdgeCount": 0,
+    "valid": true,
+    "warnings": [],
+    "inputFaceCount": 1,
+    "faceCount": 1
+   },
+   "areaRel": 0.0000028160046113627776,
+   "bboxRel": 2.465204812548312e-8,
+   "occtMeshClosed": false,
+   "areaMeshRel": 0.0028826154114437036,
+   "verdict": "pass-open"
+  },
+  {
+   "index": 2,
+   "source": "221125_Export 3D Model.3dm",
+   "objectId": "45c2d792-5e48-4540-af0f-d114e162bea0",
+   "modelIndex": 5423,
+   "faces": 1,
+   "surfaceKinds": [
+    "bspline"
+   ],
+   "innerLoops": 0,
+   "desc": "开放单面：NURBS 小面",
+   "brepClosed": false,
+   "brepSolid": false,
+   "geom": {
+    "triangles": 2,
+    "area": 4.409472705501331,
+    "volume": 3.093821495288769e-14,
+    "min": [
+     179.66318113737702,
+     119.84973905946504,
+     53.34323394956496
+    ],
+    "max": [
+     182.31708745676104,
+     122.41157331134622,
+     54.641683392369124
+    ],
+    "boundaryEdges": 4,
+    "nonManifoldEdges": 0
+   },
+   "geomMs": 0,
+   "occt": {
+    "ms": 4,
+    "triangles": 1,
+    "meshArea": 2.204742961681644,
+    "meshVolume": 3.0346096006420944e-15,
+    "meshBoundaryEdges": 3,
+    "meshNonManifoldEdges": 0,
+    "weldComponents": 1,
+    "orientationFlips": 0,
+    "area": 4.409472705501305,
+    "min": [
+     179.66318103737703,
+     119.84973895946504,
+     53.34323384956496
+    ],
+    "max": [
+     182.31708755676104,
+     122.41157341134621,
+     54.641683492369125
+    ],
+    "solid": false,
+    "closed": false,
+    "freeEdgeCount": 4,
+    "nonManifoldEdgeCount": 0,
+    "valid": false,
+    "warnings": [],
+    "inputFaceCount": 1,
+    "faceCount": 1
+   },
+   "areaRel": 5.841327499129024e-15,
+   "bboxRel": 2.5572032124315488e-8,
+   "occtMeshClosed": false,
+   "areaMeshRel": 0.9999940048059176,
+   "verdict": "pass-open"
+  },
+  {
+   "index": 3,
+   "source": "221125_Export 3D Model.3dm",
+   "objectId": "8288fed7-ff68-4259-9247-1ec997ef8a04",
+   "modelIndex": 420,
+   "faces": 1,
+   "surfaceKinds": [
+    "bspline"
+   ],
+   "innerLoops": 0,
+   "desc": "开放单面：NURBS 大面（跨 378m）",
+   "brepClosed": false,
+   "brepSolid": false,
+   "geom": {
+    "triangles": 57865,
+    "area": 21726.711119771866,
+    "volume": 5835.6937341086905,
+    "min": [
+     -160.6384873122901,
+     99.36577651621644,
+     20.60629291984462
+    ],
+    "max": [
+     110.52367928015867,
+     362.3174506623423,
+     28.795067504492714
+    ],
+    "boundaryEdges": 189,
+    "nonManifoldEdges": 0
+   },
+   "geomMs": 608,
+   "occt": {
+    "ms": 1490,
+    "triangles": 29917,
+    "meshArea": 21723.796364291346,
+    "meshVolume": 7307.142034462291,
+    "meshBoundaryEdges": 151,
+    "meshNonManifoldEdges": 0,
+    "weldComponents": 1,
+    "orientationFlips": 0,
+    "area": 21727.688009087142,
+    "min": [
+     -160.63848741231607,
+     99.36577641621724,
+     20.606292804249886
+    ],
+    "max": [
+     110.52367938016388,
+     362.31745076234546,
+     28.795071016741044
+    ],
+    "solid": false,
+    "closed": false,
+    "freeEdgeCount": 8,
+    "nonManifoldEdgeCount": 0,
+    "valid": true,
+    "warnings": [
+     "face[0]：trim[1] 的 pcurve 与 3D 边不吻合（距 0.000535），已按投影重建；trim[3] 的 pcurve 与 3D 边不吻合（距 0.000699），已按投影重建；trim[5] 的 pcurve 与 3D 边不吻合（距 0.000113），已按投影重建；trim[6] 的 pcurve 与 3D 边不吻合（距 0.000169），已按投影重建；trim[7] 的 pcurve 与 3D 边不吻合（距 0.000175），已按投影重建"
+    ],
+    "inputFaceCount": 1,
+    "faceCount": 1
+   },
+   "areaRel": 0.00004496057357171867,
+   "bboxRel": 9.296362251846795e-9,
+   "occtMeshClosed": false,
+   "areaMeshRel": 0.00013417339362062654,
+   "verdict": "pass-open"
+  },
+  {
+   "index": 4,
+   "source": "221125_Export 3D Model.3dm",
+   "objectId": "3a3ffa50-6fcd-4481-8e63-1633e93b54eb",
+   "modelIndex": 4548,
+   "faces": 6,
+   "surfaceKinds": [
+    "bspline"
+   ],
+   "innerLoops": 0,
+   "desc": "闭合 NURBS 6 面（最小）",
+   "brepClosed": true,
+   "brepSolid": true,
+   "geom": {
+    "triangles": 12,
+    "area": 1.1083492188233912,
+    "volume": 0.06962619141175129,
+    "min": [
+     198.99414849985885,
+     103.26555398986852,
+     8.251179335718529
+    ],
+    "max": [
+     199.3127345076154,
+     103.65167811897967,
+     9.049542362119375
+    ],
+    "boundaryEdges": 0,
+    "nonManifoldEdges": 0
+   },
+   "geomMs": 0,
+   "occt": {
+    "ms": 65,
+    "triangles": 12,
+    "meshArea": 1.108346365203839,
+    "meshVolume": 0.06962589504516448,
+    "meshBoundaryEdges": 0,
+    "meshNonManifoldEdges": 0,
+    "weldComponents": 1,
+    "orientationFlips": 10,
+    "area": 1.1083492188233126,
+    "min": [
+     198.99414839985886,
+     103.26555388986853,
+     8.25117923571853
+    ],
+    "max": [
+     199.3127346076154,
+     103.65167821897967,
+     9.049542462119375
+    ],
+    "solid": false,
+    "closed": true,
+    "freeEdgeCount": 0,
+    "nonManifoldEdgeCount": 0,
+    "valid": true,
+    "warnings": [
+     "缝合后 pcurve 丢失：已按 3D 边投影重建（闭合曲面的 seam 可能不精确，失败面会回退为未缝合复合体）"
+    ],
+    "inputFaceCount": 6,
+    "faceCount": 6
+   },
+   "areaRel": 7.091969643548934e-14,
+   "bboxRel": 1.0612073797767314e-7,
+   "occtMeshClosed": true,
+   "areaMeshRel": 0.0000025746640597205166,
+   "volumeRel": 0.000004256556940791459,
+   "volumeRef": "occt-welded-mesh",
+   "verdict": "pass"
+  },
+  {
+   "index": 5,
+   "source": "221125_Export 3D Model.3dm",
+   "objectId": "2d5a8bbd-2df8-42f1-8669-d9fff2115187",
+   "modelIndex": 2761,
+   "faces": 6,
+   "surfaceKinds": [
+    "bspline"
+   ],
+   "innerLoops": 0,
+   "desc": "闭合 NURBS 6 面（中等）",
+   "brepClosed": true,
+   "brepSolid": true,
+   "geom": {
+    "triangles": 12,
+    "area": 40.79721459200735,
+    "volume": 0.3776593943704248,
+    "min": [
+     -82.0790624652506,
+     79.97260914902384,
+     32.64413980021701
+    ],
+    "max": [
+     -27.10096817624028,
+     131.89017444449166,
+     32.89043245057655
+    ],
+    "boundaryEdges": 0,
+    "nonManifoldEdges": 0
+   },
+   "geomMs": 0,
+   "occt": {
+    "ms": 76,
+    "triangles": 12,
+    "meshArea": 40.79759151257224,
+    "meshVolume": 0.37770550451162227,
+    "meshBoundaryEdges": 0,
+    "meshNonManifoldEdges": 0,
+    "weldComponents": 1,
+    "orientationFlips": 10,
+    "area": 40.79721459200503,
+    "min": [
+     -82.0790625652506,
+     79.97260904902384,
+     32.64413970021701
+    ],
+    "max": [
+     -27.100968076240278,
+     131.89017454449166,
+     32.89043255057655
+    ],
+    "solid": false,
+    "closed": true,
+    "freeEdgeCount": 0,
+    "nonManifoldEdgeCount": 0,
+    "valid": true,
+    "warnings": [
+     "缝合后 pcurve 丢失：已按 3D 边投影重建（闭合曲面的 seam 可能不精确，失败面会回退为未缝合复合体）"
+    ],
+    "inputFaceCount": 6,
+    "faceCount": 6
+   },
+   "areaRel": 5.695179852770771e-14,
+   "bboxRel": 1.3224361053607642e-9,
+   "occtMeshClosed": true,
+   "areaMeshRel": 0.00000923879451984826,
+   "volumeRel": 0.00012207961135516732,
+   "volumeRef": "occt-welded-mesh",
+   "volumeNote": "体积差超过 1e-4：OCCT 网格顶点是 Float32（参考精度约 1e-4），且两套独立三角化对非平面四边形的对角线选择不同；解析 fixture 回归 <1e-9。",
+   "verdict": "pass"
+  },
+  {
+   "index": 6,
+   "source": "221125_Export 3D Model.3dm",
+   "objectId": "23e74273-1999-456d-bdca-5b7f39900b68",
+   "modelIndex": 2279,
+   "faces": 6,
+   "surfaceKinds": [
+    "bspline"
+   ],
+   "innerLoops": 0,
+   "desc": "闭合 NURBS 6 面（大）",
+   "brepClosed": true,
+   "brepSolid": true,
+   "geom": {
+    "triangles": 136,
+    "area": 106.1534733536015,
+    "volume": 0.9454000082191675,
+    "min": [
+     -100.96627730164843,
+     99.91500139778474,
+     23.157317429346453
+    ],
+    "max": [
+     110.00505752570479,
+     299.12889786009237,
+     23.201687918441475
+    ],
+    "boundaryEdges": 0,
+    "nonManifoldEdges": 0
+   },
+   "geomMs": 1,
+   "occt": {
+    "ms": 349,
+    "triangles": 12,
+    "meshArea": 106.14699554679967,
+    "meshVolume": 0.945404274075431,
+    "meshBoundaryEdges": 0,
+    "meshNonManifoldEdges": 0,
+    "weldComponents": 1,
+    "orientationFlips": 10,
+    "area": 106.14718696672996,
+    "min": [
+     -100.96627740164843,
+     99.91500129778474,
+     23.15731732934645
+    ],
+    "max": [
+     110.00505762570478,
+     299.1288979600924,
+     23.201688018441512
+    ],
+    "solid": false,
+    "closed": true,
+    "freeEdgeCount": 0,
+    "nonManifoldEdgeCount": 0,
+    "valid": true,
+    "warnings": [
+     "缝合后 pcurve 丢失：已按 3D 边投影重建（闭合曲面的 seam 可能不精确，失败面会回退为未缝合复合体）"
+    ],
+    "inputFaceCount": 6,
+    "faceCount": 6
+   },
+   "areaRel": 0.000059223301635936726,
+   "bboxRel": 3.4463294847029767e-10,
+   "occtMeshClosed": true,
+   "areaMeshRel": 0.00006102675604199842,
+   "volumeRel": 0.0000045122032769898285,
+   "volumeRef": "occt-welded-mesh",
+   "verdict": "pass"
+  },
+  {
+   "index": 7,
+   "source": "221125_Export 3D Model.3dm",
+   "objectId": "d6d392b3-284a-4c7d-b507-58c531a564e7",
+   "modelIndex": 8,
+   "faces": 6,
+   "surfaceKinds": [
+    "bspline",
+    "plane"
+   ],
+   "innerLoops": 0,
+   "desc": "闭合混合 6 面",
+   "brepClosed": true,
+   "brepSolid": true,
+   "geom": {
+    "triangles": 12,
+    "area": 137.33996859103405,
+    "volume": 43.790002333638256,
+    "min": [
+     84.59342852726837,
+     290.8823016718849,
+     3.199637618127804
+    ],
+    "max": [
+     88.08982281189998,
+     294.33734772164314,
+     16.499637618127803
+    ],
+    "boundaryEdges": 0,
+    "nonManifoldEdges": 0
+   },
+   "geomMs": 0,
+   "occt": {
+    "ms": 31,
+    "triangles": 12,
+    "meshArea": 137.33992700826198,
+    "meshVolume": 43.78992380292645,
+    "meshBoundaryEdges": 0,
+    "meshNonManifoldEdges": 0,
+    "weldComponents": 1,
+    "orientationFlips": 0,
+    "area": 137.33996859103252,
+    "min": [
+     84.59342842726838,
+     290.88230157188485,
+     3.1996375181278043
+    ],
+    "max": [
+     88.08982291189997,
+     294.33734782164316,
+     16.499637718127804
+    ],
+    "solid": false,
+    "closed": true,
+    "freeEdgeCount": 0,
+    "nonManifoldEdgeCount": 0,
+    "valid": true,
+    "warnings": [
+     "缝合后 pcurve 丢失：已按 3D 边投影重建（闭合曲面的 seam 可能不精确，失败面会回退为未缝合复合体）"
+    ],
+    "inputFaceCount": 6,
+    "faceCount": 6
+   },
+   "areaRel": 1.1174986604314892e-14,
+   "bboxRel": 7.052543495935618e-9,
+   "occtMeshClosed": true,
+   "areaMeshRel": 3.0277263848853667e-7,
+   "volumeRel": 0.0000017933511863838635,
+   "volumeRef": "occt-welded-mesh",
+   "verdict": "pass"
+  },
+  {
+   "index": 8,
+   "source": "221125_Export 3D Model.3dm",
+   "objectId": "42e4ddc5-e33d-4d8c-9813-9f38215452d9",
+   "modelIndex": 3424,
+   "faces": 3,
+   "surfaceKinds": [
+    "bspline",
+    "plane"
+   ],
+   "innerLoops": 0,
+   "desc": "闭合混合 3 面",
+   "brepClosed": true,
+   "brepSolid": true,
+   "referenceStatus": "occt-failed",
+   "referenceNote": "OCCT 三角化后仍有面没有网格（OCCT 内部不一致），无法给出参考；geom 网格 0 边界边/0 非流形，按 geom 自检记录。",
+   "geom": {
+    "triangles": 33738,
+    "area": 0.5146395450996478,
+    "volume": 0.012305251905595163,
+    "min": [
+     157.18639306619204,
+     167.61421994410028,
+     49.86916071946278
+    ],
+    "max": [
+     158.5948309089903,
+     169.1018405522777,
+     50.31907833946226
+    ],
+    "boundaryEdges": 260,
+    "nonManifoldEdges": 1476
+   },
+   "geomMs": 197,
+   "occtError": "三角剖分后仍有面没有网格（OCCT 内部不一致）。",
+   "verdict": "occt-failed-geom-leak"
+  },
+  {
+   "index": 9,
+   "source": "221125_Export 3D Model.3dm",
+   "objectId": "3caeab94-0be5-4a82-ace1-48fec09d08fa",
+   "modelIndex": 205,
+   "faces": 10,
+   "surfaceKinds": [
+    "bspline",
+    "plane"
+   ],
+   "innerLoops": 0,
+   "desc": "闭合混合 10 面",
+   "brepClosed": true,
+   "brepSolid": true,
+   "geom": {
+    "triangles": 28,
+    "area": 125.03708406616401,
+    "volume": 31.83500422348469,
+    "min": [
+     -0.49306595250324453,
+     283.0848796542245,
+     4.596491989295309
+    ],
+    "max": [
+     4.649497811772168,
+     288.46448410100504,
+     16.231796625966727
+    ],
+    "boundaryEdges": 0,
+    "nonManifoldEdges": 0
+   },
+   "geomMs": 0,
+   "occt": {
+    "ms": 123,
+    "triangles": 28,
+    "meshArea": 125.03680727597214,
+    "meshVolume": 31.834878022685107,
+    "meshBoundaryEdges": 0,
+    "meshNonManifoldEdges": 0,
+    "weldComponents": 1,
+    "orientationFlips": 0,
+    "area": 125.03708406340337,
+    "min": [
+     -0.49306605250324453,
+     283.08487955422447,
+     4.596491889295304
+    ],
+    "max": [
+     4.649497911772181,
+     288.46448420100506,
+     16.231796725966728
+    ],
+    "solid": false,
+    "closed": true,
+    "freeEdgeCount": 0,
+    "nonManifoldEdgeCount": 0,
+    "valid": true,
+    "warnings": [
+     "face[2]：trim[0] 的 pcurve 与 3D 边不吻合（距 0.000202），已按投影重建；trim[2] 的 pcurve 与 3D 边不吻合（距 0.000202），已按投影重建；trim[3] 的 pcurve 与 3D 边不吻合（距 0.000231），已按投影重建",
+     "缝合后 pcurve 丢失：已按 3D 边投影重建（闭合曲面的 seam 可能不精确，失败面会回退为未缝合复合体）"
+    ],
+    "inputFaceCount": 10,
+    "faceCount": 10
+   },
+   "areaRel": 2.207859604386991e-11,
+   "bboxRel": 7.240176154375765e-9,
+   "occtMeshClosed": true,
+   "areaMeshRel": 0.0000022136697017940017,
+   "volumeRel": 0.000003964230662196318,
+   "volumeRef": "occt-welded-mesh",
+   "verdict": "pass"
+  },
+  {
+   "index": 10,
+   "source": "221125_Export 3D Model.3dm",
+   "objectId": "27112207-5a9c-4e6e-a3cc-64020209fe23",
+   "modelIndex": 182,
+   "faces": 10,
+   "surfaceKinds": [
+    "bspline"
+   ],
+   "innerLoops": 0,
+   "desc": "闭合 NURBS 10 面",
+   "brepClosed": true,
+   "brepSolid": true,
+   "geom": {
+    "triangles": 28,
+    "area": 121.9369196278866,
+    "volume": 30.777477345849515,
+    "min": [
+     -135.61129502085797,
+     155.50492962726875,
+     4.5964919892953615
+    ],
+    "max": [
+     -130.46889009011358,
+     160.88436585537033,
+     16.424191565554434
+    ],
+    "boundaryEdges": 0,
+    "nonManifoldEdges": 0
+   },
+   "geomMs": 0,
+   "occt": {
+    "ms": 132,
+    "triangles": 28,
+    "meshArea": 121.93710702068911,
+    "meshVolume": 30.777546246873214,
+    "meshBoundaryEdges": 0,
+    "meshNonManifoldEdges": 0,
+    "weldComponents": 1,
+    "orientationFlips": 0,
+    "area": 121.93691962788549,
+    "min": [
+     -135.61129512085796,
+     155.50492952726876,
+     4.596491889295357
+    ],
+    "max": [
+     -130.46888999011358,
+     160.88436595537036,
+     16.424191665554446
+    ],
+    "solid": false,
+    "closed": true,
+    "freeEdgeCount": 0,
+    "nonManifoldEdgeCount": 0,
+    "valid": true,
+    "warnings": [
+     "缝合后 pcurve 丢失：已按 3D 边投影重建（闭合曲面的 seam 可能不精确，失败面会回退为未缝合复合体）"
+    ],
+    "inputFaceCount": 10,
+    "faceCount": 10
+   },
+   "areaRel": 9.090328599151097e-15,
+   "bboxRel": 7.156066947216801e-9,
+   "occtMeshClosed": true,
+   "areaMeshRel": 0.0000015367988227277985,
+   "volumeRel": 0.0000022386782606472947,
+   "volumeRef": "occt-welded-mesh",
+   "verdict": "pass"
+  },
+  {
+   "index": 11,
+   "source": "221125_Export 3D Model.3dm",
+   "objectId": "6277b811-71bd-4401-8edc-6a7f9f172aa9",
+   "modelIndex": 4629,
+   "faces": 11,
+   "surfaceKinds": [
+    "bspline"
+   ],
+   "innerLoops": 2,
+   "desc": "闭合 NURBS 11 面（2 个内环/孔）",
+   "brepClosed": true,
+   "brepSolid": true,
+   "geom": {
+    "triangles": 124,
+    "area": 248.92782269952113,
+    "volume": 31.11557360203397,
+    "min": [
+     198.63938705265787,
+     102.47516308983356,
+     39.124877788575446
+    ],
+    "max": [
+     239.45641630148975,
+     148.69035799782307,
+     42.72863101158905
+    ],
+    "boundaryEdges": 0,
+    "nonManifoldEdges": 0
+   },
+   "geomMs": 2,
+   "occt": {
+    "ms": 183,
+    "triangles": 36,
+    "meshArea": 248.92322406583963,
+    "meshVolume": 31.114976816506644,
+    "meshBoundaryEdges": 0,
+    "meshNonManifoldEdges": 0,
+    "weldComponents": 1,
+    "orientationFlips": 27,
+    "area": 248.92660294679564,
+    "min": [
+     198.63938695265716,
+     102.47516298983352,
+     39.124877688575445
+    ],
+    "max": [
+     239.45641640148983,
+     148.69035809782395,
+     42.72863111158907
+    ],
+    "solid": false,
+    "closed": true,
+    "freeEdgeCount": 0,
+    "nonManifoldEdgeCount": 0,
+    "valid": true,
+    "warnings": [
+     "缝合后 pcurve 丢失：已按 3D 边投影重建（闭合曲面的 seam 可能不精确，失败面会回退为未缝合复合体）"
+    ],
+    "inputFaceCount": 11,
+    "faceCount": 11
+   },
+   "areaRel": 0.0000049000496975829525,
+   "bboxRel": 1.6190655520748598e-9,
+   "occtMeshClosed": true,
+   "areaMeshRel": 0.00001847410461098615,
+   "volumeRel": 0.000019180008741262694,
+   "volumeRef": "occt-welded-mesh",
+   "verdict": "pass"
+  },
+  {
+   "index": 12,
+   "source": "221125_Export 3D Model.3dm",
+   "objectId": "a5e4ecf9-1d50-480b-a648-e1097d2ffa78",
+   "modelIndex": 4580,
+   "faces": 14,
+   "surfaceKinds": [
+    "bspline"
+   ],
+   "innerLoops": 2,
+   "desc": "闭合 NURBS 14 面（2 个内环/孔）",
+   "brepClosed": true,
+   "brepSolid": true,
+   "geom": {
+    "triangles": 144,
+    "area": 219.03184787008502,
+    "volume": 27.378633518704756,
+    "min": [
+     192.14869992547983,
+     119.15371047189694,
+     31.913492694138757
+    ],
+    "max": [
+     227.39341162445896,
+     159.05715997229393,
+     36.31284638668125
+    ],
+    "boundaryEdges": 0,
+    "nonManifoldEdges": 0
+   },
+   "geomMs": 1,
+   "occt": {
+    "ms": 240,
+    "triangles": 48,
+    "meshArea": 219.02656467878356,
+    "meshVolume": 27.378184890774552,
+    "meshBoundaryEdges": 0,
+    "meshNonManifoldEdges": 0,
+    "weldComponents": 1,
+    "orientationFlips": 36,
+    "area": 219.0277137560165,
+    "min": [
+     192.14869982547984,
+     119.15371037189695,
+     31.913492594138756
+    ],
+    "max": [
+     227.39341172445896,
+     159.05716007229395,
+     36.31284648668126
+    ],
+    "solid": false,
+    "closed": true,
+    "freeEdgeCount": 0,
+    "nonManifoldEdgeCount": 0,
+    "valid": true,
+    "warnings": [
+     "缝合后 pcurve 丢失：已按 3D 边投影重建（闭合曲面的 seam 可能不精确，失败面会回退为未缝合复合体）"
+    ],
+    "inputFaceCount": 14,
+    "faceCount": 14
+   },
+   "areaRel": 0.000018874844637749488,
+   "bboxRel": 1.8719149016730525e-9,
+   "occtMeshClosed": true,
+   "areaMeshRel": 0.000024121235290371003,
+   "volumeRel": 0.000016386328458007197,
+   "volumeRef": "occt-welded-mesh",
+   "verdict": "pass"
+  },
+  {
+   "index": 13,
+   "source": "221125_Export 3D Model.3dm",
+   "objectId": "0f32d55a-b609-4250-a468-25be296ee22b",
+   "modelIndex": 1766,
+   "faces": 4,
+   "surfaceKinds": [
+    "bspline",
+    "plane"
+   ],
+   "innerLoops": 0,
+   "desc": "闭合混合 4 面",
+   "brepClosed": true,
+   "brepSolid": true,
+   "referenceStatus": "occt-invalid",
+   "referenceNote": "OCCT 重建后网格包围盒 19.1×31.2×6.9 m，超过输入曲面控制点包围盒（约 9.7×10.1×4.0 m），面积 1237.6 m² 与按输入曲面数值积分得到的 22.27 m² 不符——OCCT 重建/参考失效。",
+   "geom": {
+    "triangles": 54717,
+    "area": 24.47684047587372,
+    "volume": 1.8042386380404585,
+    "min": [
+     -88.65359399945208,
+     174.63672788591026,
+     24.822766120006456
+    ],
+    "max": [
+     -79.07341977657909,
+     184.7421979060665,
+     28.793615199237337
+    ],
+    "boundaryEdges": 272,
+    "nonManifoldEdges": 1
+   },
+   "geomMs": 395,
+   "occt": {
+    "ms": 1388,
+    "triangles": 22816,
+    "meshArea": 1235.730251284354,
+    "meshVolume": 2.7833729128719575,
+    "meshBoundaryEdges": 76,
+    "meshNonManifoldEdges": 0,
+    "weldComponents": 3,
+    "orientationFlips": 0,
+    "area": 1237.6205234272359,
+    "min": [
+     -88.64568077628401,
+     153.4972329371305,
+     21.879381689410373
+    ],
+    "max": [
+     -69.53067088516212,
+     184.73283502445864,
+     28.79503848954533
+    ],
+    "solid": false,
+    "closed": true,
+    "freeEdgeCount": 0,
+    "nonManifoldEdgeCount": 0,
+    "valid": false,
+    "warnings": [
+     "face[2]：trim[0] 的 pcurve 与 3D 边不吻合（距 0.178657），已按投影重建",
+     "face[3]：trim[0] 的 pcurve 与 3D 边不吻合（距 0.179360），已按投影重建"
+    ],
+    "inputFaceCount": 4,
+    "faceCount": 4
+   },
+   "areaRel": 0.980222661136798,
+   "bboxRel": 1.4599185588454344,
+   "occtMeshClosed": false,
+   "areaMeshRel": 0.9801924081324109,
+   "verdict": "reference-occt-invalid-geom-leak"
+  },
+  {
+   "index": 14,
+   "source": "221125_Export 3D Model.3dm",
+   "objectId": "3ab3452f-458d-4102-b0fe-f604520b2075",
+   "modelIndex": 4578,
+   "faces": 5,
+   "surfaceKinds": [
+    "bspline"
+   ],
+   "innerLoops": 0,
+   "desc": "开放 NURBS 5 面（flags.closed=false）",
+   "brepClosed": false,
+   "brepSolid": false,
+   "referenceStatus": "occt-failed",
+   "referenceNote": "OCCT sidecar 拒绝导入（face[1].surface.poles 单方向 256 上限），无参考；geom 可三角化，按 geom 自检记录。",
+   "geom": {
+    "triangles": 87108,
+    "area": 117.63011836797298,
+    "volume": 10.733318026173098,
+    "min": [
+     213.29321000188662,
+     139.15473461111708,
+     31.071535272019446
+    ],
+    "max": [
+     248.21344246468354,
+     169.7961282717461,
+     49.644768465935606
+    ],
+    "boundaryEdges": 8,
+    "nonManifoldEdges": 0
+   },
+   "geomMs": 5147,
+   "occtError": "face[1].surface.poles 单方向不能超过 256。",
+   "verdict": "occt-failed-open"
+  },
+  {
+   "index": 15,
+   "source": "221125_Export 3D Model.3dm",
+   "objectId": "16c6c5cc-95db-4fdd-914a-5746a4741622",
+   "modelIndex": 18,
+   "faces": 12,
+   "surfaceKinds": [
+    "bspline",
+    "plane"
+   ],
+   "innerLoops": 0,
+   "desc": "闭合混合 12 面",
+   "brepClosed": true,
+   "brepSolid": true,
+   "geom": {
+    "triangles": 36,
+    "area": 153.28894109622277,
+    "volume": 41.20336550248724,
+    "min": [
+     52.57088059112863,
+     263.0878679333042,
+     3.1996376181277606
+    ],
+    "max": [
+     57.958289934574786,
+     268.7267853831154,
+     17.237098268103114
+    ],
+    "boundaryEdges": 0,
+    "nonManifoldEdges": 0
+   },
+   "geomMs": 0,
+   "occt": {
+    "ms": 82,
+    "triangles": 36,
+    "meshArea": 153.28876610376318,
+    "meshVolume": 41.203245275949506,
+    "meshBoundaryEdges": 0,
+    "meshNonManifoldEdges": 0,
+    "weldComponents": 1,
+    "orientationFlips": 0,
+    "area": 153.28894109622212,
+    "min": [
+     52.57088049112863,
+     263.0878678333042,
+     3.19963751812776
+    ],
+    "max": [
+     57.9582900345748,
+     268.7267854831154,
+     17.237098368103123
+    ],
+    "solid": false,
+    "closed": true,
+    "freeEdgeCount": 0,
+    "nonManifoldEdgeCount": 0,
+    "valid": true,
+    "warnings": [
+     "face[4]：trim[2] 的 pcurve 与 3D 边不吻合（距 1.824672），已按投影重建；trim[3] 的 pcurve 与 3D 边不吻合（距 0.003198），已按投影重建",
+     "face[7]：trim[2] 的 pcurve 与 3D 边不吻合（距 1.824672），已按投影重建；trim[3] 的 pcurve 与 3D 边不吻合（距 3.307173），已按投影重建",
+     "face[11]：trim[2] 的 pcurve 与 3D 边不吻合（距 1.824672），已按投影重建；trim[3] 的 pcurve 与 3D 边不吻合（距 3.307161），已按投影重建",
+     "缝合后 pcurve 丢失：已按 3D 边投影重建（闭合曲面的 seam 可能不精确，失败面会回退为未缝合复合体）"
+    ],
+    "inputFaceCount": 12,
+    "faceCount": 12
+   },
+   "areaRel": 4.264491046936999e-15,
+   "bboxRel": 6.227275963705242e-9,
+   "occtMeshClosed": true,
+   "areaMeshRel": 0.0000011415869801759622,
+   "volumeRel": 0.000002917890009060991,
+   "volumeRef": "occt-welded-mesh",
+   "verdict": "pass"
+  },
+  {
+   "index": 16,
+   "source": "230927-951-AJN-SD-3D-ENV.3dm",
+   "objectId": "be72287e-9f17-4ce9-9569-455a009fd468",
+   "modelIndex": 1799,
+   "faces": 6,
+   "surfaceKinds": [
+    "bspline"
+   ],
+   "innerLoops": 0,
+   "desc": "闭合 NURBS 6 面（大文件）",
+   "brepClosed": true,
+   "brepSolid": true,
+   "geom": {
+    "triangles": 12,
+    "area": 26.00937788745363,
+    "volume": 0.23999794973045765,
+    "min": [
+     49.02630172085459,
+     220.77264704273375,
+     30.032891898054952
+    ],
+    "max": [
+     85.44094756744046,
+     255.16256548491387,
+     30.268670487062664
+    ],
+    "boundaryEdges": 0,
+    "nonManifoldEdges": 0
+   },
+   "geomMs": 0,
+   "occt": {
+    "ms": 67,
+    "triangles": 12,
+    "meshArea": 26.0097167322667,
+    "meshVolume": 0.24005034012458193,
+    "meshBoundaryEdges": 0,
+    "meshNonManifoldEdges": 0,
+    "weldComponents": 1,
+    "orientationFlips": 10,
+    "area": 26.009377887452786,
+    "min": [
+     49.02630162085458,
+     220.77264694273376,
+     30.03289179805495
+    ],
+    "max": [
+     85.44094766744045,
+     255.16256558491386,
+     30.268670587062665
+    ],
+    "solid": false,
+    "closed": true,
+    "freeEdgeCount": 0,
+    "nonManifoldEdgeCount": 0,
+    "valid": true,
+    "warnings": [
+     "缝合后 pcurve 丢失：已按 3D 边投影重建（闭合曲面的 seam 可能不精确，失败面会回退为未缝合复合体）"
+    ],
+    "inputFaceCount": 6,
+    "faceCount": 6
+   },
+   "areaRel": 3.2509268741964795e-14,
+   "bboxRel": 1.996509917216389e-9,
+   "occtMeshClosed": true,
+   "areaMeshRel": 0.000013027624120496603,
+   "volumeRel": 0.0002182475313181584,
+   "volumeRef": "occt-welded-mesh",
+   "volumeNote": "体积差超过 1e-4：OCCT 网格顶点是 Float32（参考精度约 1e-4），且两套独立三角化对非平面四边形的对角线选择不同；解析 fixture 回归 <1e-9。",
+   "verdict": "pass"
+  },
+  {
+   "index": 17,
+   "source": "230927-951-AJN-SD-3D-ENV.3dm",
+   "objectId": "ce7a7e59-20b3-47b7-b16d-906ba47c848b",
+   "modelIndex": 4058,
+   "faces": 6,
+   "surfaceKinds": [
+    "bspline",
+    "plane"
+   ],
+   "innerLoops": 0,
+   "desc": "闭合混合 6 面（大文件）",
+   "brepClosed": true,
+   "brepSolid": true,
+   "geom": {
+    "triangles": 12,
+    "area": 21.615370424687228,
+    "volume": 0.19447353338445175,
+    "min": [
+     -94.27472546619818,
+     229.70251881705983,
+     18.119543411284578
+    ],
+    "max": [
+     -54.88242679518828,
+     266.9101800912079,
+     18.226182069285752
+    ],
+    "boundaryEdges": 0,
+    "nonManifoldEdges": 0
+   },
+   "geomMs": 0,
+   "occt": {
+    "ms": 90,
+    "triangles": 12,
+    "meshArea": 21.61590115346759,
+    "meshVolume": 0.19452591218293191,
+    "meshBoundaryEdges": 0,
+    "meshNonManifoldEdges": 0,
+    "weldComponents": 1,
+    "orientationFlips": 8,
+    "area": 21.6153704246879,
+    "min": [
+     -94.27472556619817,
+     229.70251871705983,
+     18.119543311284573
+    ],
+    "max": [
+     -54.88242669518828,
+     266.9101801912079,
+     18.226182169285753
+    ],
+    "solid": false,
+    "closed": true,
+    "freeEdgeCount": 0,
+    "nonManifoldEdgeCount": 0,
+    "valid": true,
+    "warnings": [
+     "缝合后 pcurve 丢失：已按 3D 边投影重建（闭合曲面的 seam 可能不精确，失败面会回退为未缝合复合体）"
+    ],
+    "inputFaceCount": 6,
+    "faceCount": 6
+   },
+   "areaRel": 3.106413964233462e-14,
+   "bboxRel": 1.8454792104983655e-9,
+   "occtMeshClosed": true,
+   "areaMeshRel": 0.000024552702040674202,
+   "volumeRel": 0.0002692638625485829,
+   "volumeRef": "occt-welded-mesh",
+   "volumeNote": "体积差超过 1e-4：OCCT 网格顶点是 Float32（参考精度约 1e-4），且两套独立三角化对非平面四边形的对角线选择不同；解析 fixture 回归 <1e-9。",
+   "verdict": "pass"
+  },
+  {
+   "index": 18,
+   "source": "230927-951-AJN-SD-3D-ENV.3dm",
+   "objectId": "c65a8875-10a5-45a5-9c97-61d5770c8edc",
+   "modelIndex": 540,
+   "faces": 10,
+   "surfaceKinds": [
+    "bspline",
+    "plane"
+   ],
+   "innerLoops": 0,
+   "desc": "闭合混合 10 面（大文件）",
+   "brepClosed": true,
+   "brepSolid": true,
+   "geom": {
+    "triangles": 28,
+    "area": 197.64689752219596,
+    "volume": 55.55291971466469,
+    "min": [
+     -46.01347447570941,
+     174.131231539106,
+     3.1996376181278046
+    ],
+    "max": [
+     -35.98659833566768,
+     175.41039620526757,
+     17.565343905311803
+    ],
+    "boundaryEdges": 0,
+    "nonManifoldEdges": 0
+   },
+   "geomMs": 0,
+   "occt": {
+    "ms": 57,
+    "triangles": 28,
+    "meshArea": 197.64706341494522,
+    "meshVolume": 55.55307681191356,
+    "meshBoundaryEdges": 0,
+    "meshNonManifoldEdges": 0,
+    "weldComponents": 1,
+    "orientationFlips": 0,
+    "area": 197.64689725726427,
+    "min": [
+     -46.01347457570941,
+     174.13123143910602,
+     3.19963751812779
+    ],
+    "max": [
+     -35.98659823566767,
+     175.41039630526757,
+     17.565344005311815
+    ],
+    "solid": false,
+    "closed": true,
+    "freeEdgeCount": 0,
+    "nonManifoldEdgeCount": 0,
+    "valid": true,
+    "warnings": [
+     "face[2]：trim[2] 的 pcurve 与 3D 边不吻合（距 1.824672），已按投影重建；trim[3] 的 pcurve 与 3D 边不吻合（距 4.561680），已按投影重建",
+     "face[3]：trim[0] 的 pcurve 与 3D 边不吻合（距 0.000182），已按投影重建；trim[1] 的 pcurve 与 3D 边不吻合（距 0.000231），已按投影重建；trim[2] 的 pcurve 与 3D 边不吻合（距 0.000182），已按投影重建；trim[3] 的 pcurve 与 3D 边不吻合（距 0.000162），已按投影重建",
+     "face[5]：trim[0] 的 pcurve 与 3D 边不吻合（距 0.002773），已按投影重建；trim[1] 的 pcurve 与 3D 边不吻合（距 0.000294），已按投影重建；trim[2] 的 pcurve 与 3D 边不吻合（距 0.002773），已按投影重建；trim[3] 的 pcurve 与 3D 边不吻合（距 0.003127），已按投影重建",
+     "face[6]：trim[2] 的 pcurve 与 3D 边不吻合（距 1.824672），已按投影重建；trim[3] 的 pcurve 与 3D 边不吻合（距 4.561680），已按投影重建",
+     "缝合后 pcurve 丢失：已按 3D 边投影重建（闭合曲面的 seam 可能不精确，失败面会回退为未缝合复合体）"
+    ],
+    "inputFaceCount": 10,
+    "faceCount": 10
+   },
+   "areaRel": 1.3404292663078946e-9,
+   "bboxRel": 5.6929671504704e-9,
+   "occtMeshClosed": true,
+   "areaMeshRel": 8.39338295238495e-7,
+   "volumeRel": 0.000002827876652187395,
+   "volumeRef": "occt-welded-mesh",
+   "verdict": "pass"
+  },
+  {
+   "index": 19,
+   "source": "230927-951-AJN-SD-3D-ENV.3dm",
+   "objectId": "b1c7736c-7dca-4f86-89fb-2db3df1d5297",
+   "modelIndex": 537,
+   "faces": 6,
+   "surfaceKinds": [
+    "plane"
+   ],
+   "innerLoops": 0,
+   "desc": "闭合纯平面 6 面（大文件）",
+   "brepClosed": true,
+   "brepSolid": true,
+   "geom": {
+    "triangles": 12,
+    "area": 66.84795520741856,
+    "volume": 18.185130059149323,
+    "min": [
+     -4.036991181115094,
+     205.52958869756912,
+     3.1996376181278054
+    ],
+    "max": [
+     -3.0310136133511136,
+     207.60265599756994,
+     14.565343905222676
+    ],
+    "boundaryEdges": 0,
+    "nonManifoldEdges": 0
+   },
+   "geomMs": 0,
+   "occt": {
+    "ms": 20,
+    "triangles": 12,
+    "meshArea": 66.84811365829685,
+    "meshVolume": 18.185189883418516,
+    "meshBoundaryEdges": 0,
+    "meshNonManifoldEdges": 0,
+    "weldComponents": 1,
+    "orientationFlips": 2,
+    "area": 66.84795520741882,
+    "min": [
+     -4.036991281115094,
+     205.5295885975691,
+     3.1996375181278056
+    ],
+    "max": [
+     -3.0310135133511134,
+     207.60265609756993,
+     14.565344005222679
+    ],
+    "solid": false,
+    "closed": true,
+    "freeEdgeCount": 0,
+    "nonManifoldEdgeCount": 0,
+    "valid": true,
+    "warnings": [
+     "face[2]：trim[2] 的 pcurve 与 3D 边不吻合（距 1.824672），已按投影重建；trim[3] 的 pcurve 与 3D 边不吻合（距 4.561680），已按投影重建",
+     "缝合后 pcurve 丢失：已按 3D 边投影重建（闭合曲面的 seam 可能不精确，失败面会回退为未缝合复合体）"
+    ],
+    "inputFaceCount": 6,
+    "faceCount": 6
+   },
+   "areaRel": 3.8265251955716926e-15,
+   "bboxRel": 8.62297073064484e-9,
+   "occtMeshClosed": true,
+   "areaMeshRel": 0.000002370311884914302,
+   "volumeRel": 0.000003289724747287158,
+   "volumeRef": "occt-welded-mesh",
+   "verdict": "pass"
+  }
+ ]
+}

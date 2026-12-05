@@ -1,0 +1,295 @@
+[
+ {
+  "index": 0,
+  "source": "221125_Export 3D Model.3dm",
+  "objectId": "8a0d1146-f864-446d-8a46-3c794caf7fff",
+  "modelIndex": 5035,
+  "faces": 1,
+  "surfaceKinds": [
+   "plane"
+  ],
+  "innerLoops": 0,
+  "desc": "开放单面：平面矩形（4 边）",
+  "brepClosed": false,
+  "brepSolid": false
+ },
+ {
+  "index": 1,
+  "source": "221125_Export 3D Model.3dm",
+  "objectId": "815c5c6a-1433-42e9-8541-454eb90853b9",
+  "modelIndex": 5082,
+  "faces": 1,
+  "surfaceKinds": [
+   "plane"
+  ],
+  "innerLoops": 0,
+  "desc": "开放单面：平面三角形（3 边）",
+  "brepClosed": false,
+  "brepSolid": false
+ },
+ {
+  "index": 2,
+  "source": "221125_Export 3D Model.3dm",
+  "objectId": "45c2d792-5e48-4540-af0f-d114e162bea0",
+  "modelIndex": 5423,
+  "faces": 1,
+  "surfaceKinds": [
+   "bspline"
+  ],
+  "innerLoops": 0,
+  "desc": "开放单面：NURBS 小面",
+  "brepClosed": false,
+  "brepSolid": false
+ },
+ {
+  "index": 3,
+  "source": "221125_Export 3D Model.3dm",
+  "objectId": "8288fed7-ff68-4259-9247-1ec997ef8a04",
+  "modelIndex": 420,
+  "faces": 1,
+  "surfaceKinds": [
+   "bspline"
+  ],
+  "innerLoops": 0,
+  "desc": "开放单面：NURBS 大面（跨 378m）",
+  "brepClosed": false,
+  "brepSolid": false
+ },
+ {
+  "index": 4,
+  "source": "221125_Export 3D Model.3dm",
+  "objectId": "3a3ffa50-6fcd-4481-8e63-1633e93b54eb",
+  "modelIndex": 4548,
+  "faces": 6,
+  "surfaceKinds": [
+   "bspline"
+  ],
+  "innerLoops": 0,
+  "desc": "闭合 NURBS 6 面（最小）",
+  "brepClosed": true,
+  "brepSolid": true
+ },
+ {
+  "index": 5,
+  "source": "221125_Export 3D Model.3dm",
+  "objectId": "2d5a8bbd-2df8-42f1-8669-d9fff2115187",
+  "modelIndex": 2761,
+  "faces": 6,
+  "surfaceKinds": [
+   "bspline"
+  ],
+  "innerLoops": 0,
+  "desc": "闭合 NURBS 6 面（中等）",
+  "brepClosed": true,
+  "brepSolid": true
+ },
+ {
+  "index": 6,
+  "source": "221125_Export 3D Model.3dm",
+  "objectId": "23e74273-1999-456d-bdca-5b7f39900b68",
+  "modelIndex": 2279,
+  "faces": 6,
+  "surfaceKinds": [
+   "bspline"
+  ],
+  "innerLoops": 0,
+  "desc": "闭合 NURBS 6 面（大）",
+  "brepClosed": true,
+  "brepSolid": true
+ },
+ {
+  "index": 7,
+  "source": "221125_Export 3D Model.3dm",
+  "objectId": "d6d392b3-284a-4c7d-b507-58c531a564e7",
+  "modelIndex": 8,
+  "faces": 6,
+  "surfaceKinds": [
+   "bspline",
+   "plane"
+  ],
+  "innerLoops": 0,
+  "desc": "闭合混合 6 面",
+  "brepClosed": true,
+  "brepSolid": true
+ },
+ {
+  "index": 8,
+  "source": "221125_Export 3D Model.3dm",
+  "objectId": "42e4ddc5-e33d-4d8c-9813-9f38215452d9",
+  "modelIndex": 3424,
+  "faces": 3,
+  "surfaceKinds": [
+   "bspline",
+   "plane"
+  ],
+  "innerLoops": 0,
+  "desc": "闭合混合 3 面",
+  "brepClosed": true,
+  "brepSolid": true,
+  "referenceStatus": "occt-failed",
+  "referenceNote": "OCCT 三角化后仍有面没有网格（OCCT 内部不一致），无法给出参考；geom 网格 0 边界边/0 非流形，按 geom 自检记录。"
+ },
+ {
+  "index": 9,
+  "source": "221125_Export 3D Model.3dm",
+  "objectId": "3caeab94-0be5-4a82-ace1-48fec09d08fa",
+  "modelIndex": 205,
+  "faces": 10,
+  "surfaceKinds": [
+   "bspline",
+   "plane"
+  ],
+  "innerLoops": 0,
+  "desc": "闭合混合 10 面",
+  "brepClosed": true,
+  "brepSolid": true
+ },
+ {
+  "index": 10,
+  "source": "221125_Export 3D Model.3dm",
+  "objectId": "27112207-5a9c-4e6e-a3cc-64020209fe23",
+  "modelIndex": 182,
+  "faces": 10,
+  "surfaceKinds": [
+   "bspline"
+  ],
+  "innerLoops": 0,
+  "desc": "闭合 NURBS 10 面",
+  "brepClosed": true,
+  "brepSolid": true
+ },
+ {
+  "index": 11,
+  "source": "221125_Export 3D Model.3dm",
+  "objectId": "6277b811-71bd-4401-8edc-6a7f9f172aa9",
+  "modelIndex": 4629,
+  "faces": 11,
+  "surfaceKinds": [
+   "bspline"
+  ],
+  "innerLoops": 2,
+  "desc": "闭合 NURBS 11 面（2 个内环/孔）",
+  "brepClosed": true,
+  "brepSolid": true
+ },
+ {
+  "index": 12,
+  "source": "221125_Export 3D Model.3dm",
+  "objectId": "a5e4ecf9-1d50-480b-a648-e1097d2ffa78",
+  "modelIndex": 4580,
+  "faces": 14,
+  "surfaceKinds": [
+   "bspline"
+  ],
+  "innerLoops": 2,
+  "desc": "闭合 NURBS 14 面（2 个内环/孔）",
+  "brepClosed": true,
+  "brepSolid": true
+ },
+ {
+  "index": 13,
+  "source": "221125_Export 3D Model.3dm",
+  "objectId": "0f32d55a-b609-4250-a468-25be296ee22b",
+  "modelIndex": 1766,
+  "faces": 4,
+  "surfaceKinds": [
+   "bspline",
+   "plane"
+  ],
+  "innerLoops": 0,
+  "desc": "闭合混合 4 面",
+  "brepClosed": true,
+  "brepSolid": true,
+  "referenceStatus": "occt-invalid",
+  "referenceNote": "OCCT 重建后网格包围盒 19.1×31.2×6.9 m，超过输入曲面控制点包围盒（约 9.7×10.1×4.0 m），面积 1237.6 m² 与按输入曲面数值积分得到的 22.27 m² 不符——OCCT 重建/参考失效。"
+ },
+ {
+  "index": 14,
+  "source": "221125_Export 3D Model.3dm",
+  "objectId": "3ab3452f-458d-4102-b0fe-f604520b2075",
+  "modelIndex": 4578,
+  "faces": 5,
+  "surfaceKinds": [
+   "bspline"
+  ],
+  "innerLoops": 0,
+  "desc": "开放 NURBS 5 面（flags.closed=false）",
+  "brepClosed": false,
+  "brepSolid": false,
+  "referenceStatus": "occt-failed",
+  "referenceNote": "OCCT sidecar 拒绝导入（face[1].surface.poles 单方向 256 上限），无参考；geom 可三角化，按 geom 自检记录。"
+ },
+ {
+  "index": 15,
+  "source": "221125_Export 3D Model.3dm",
+  "objectId": "16c6c5cc-95db-4fdd-914a-5746a4741622",
+  "modelIndex": 18,
+  "faces": 12,
+  "surfaceKinds": [
+   "bspline",
+   "plane"
+  ],
+  "innerLoops": 0,
+  "desc": "闭合混合 12 面",
+  "brepClosed": true,
+  "brepSolid": true
+ },
+ {
+  "index": 16,
+  "source": "230927-951-AJN-SD-3D-ENV.3dm",
+  "objectId": "be72287e-9f17-4ce9-9569-455a009fd468",
+  "modelIndex": 1799,
+  "faces": 6,
+  "surfaceKinds": [
+   "bspline"
+  ],
+  "innerLoops": 0,
+  "desc": "闭合 NURBS 6 面（大文件）",
+  "brepClosed": true,
+  "brepSolid": true
+ },
+ {
+  "index": 17,
+  "source": "230927-951-AJN-SD-3D-ENV.3dm",
+  "objectId": "ce7a7e59-20b3-47b7-b16d-906ba47c848b",
+  "modelIndex": 4058,
+  "faces": 6,
+  "surfaceKinds": [
+   "bspline",
+   "plane"
+  ],
+  "innerLoops": 0,
+  "desc": "闭合混合 6 面（大文件）",
+  "brepClosed": true,
+  "brepSolid": true
+ },
+ {
+  "index": 18,
+  "source": "230927-951-AJN-SD-3D-ENV.3dm",
+  "objectId": "c65a8875-10a5-45a5-9c97-61d5770c8edc",
+  "modelIndex": 540,
+  "faces": 10,
+  "surfaceKinds": [
+   "bspline",
+   "plane"
+  ],
+  "innerLoops": 0,
+  "desc": "闭合混合 10 面（大文件）",
+  "brepClosed": true,
+  "brepSolid": true
+ },
+ {
+  "index": 19,
+  "source": "230927-951-AJN-SD-3D-ENV.3dm",
+  "objectId": "b1c7736c-7dca-4f86-89fb-2db3df1d5297",
+  "modelIndex": 537,
+  "faces": 6,
+  "surfaceKinds": [
+   "plane"
+  ],
+  "innerLoops": 0,
+  "desc": "闭合纯平面 6 面（大文件）",
+  "brepClosed": true,
+  "brepSolid": true
+ }
+]
