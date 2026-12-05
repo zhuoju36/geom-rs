@@ -1,12 +1,19 @@
 #![doc = include_str!("../README.md")]
 #![forbid(unsafe_code)]
 
+pub mod construct;
 pub mod curve;
 pub mod error;
 pub mod face;
+pub mod offset;
 pub mod surface_edit;
 pub mod uv;
 
+pub use construct::{
+    edge_trim_counts, extrude_solid, extrude_surface, loft_solid, loft_solid_with_options,
+    loft_surface, loft_surface_with_options, naked_edges, revolve_solid, revolve_surface,
+    solid_area, solid_volume, LoftOptions, CONSTRUCT_TOLERANCE,
+};
 pub use curve::{
     curve_domain, curve_evaluate, curve_is_closed, curve_is_periodic, curve_tangent, extend_curve,
     join_curves, reverse_curve, safe_domain, split_curve, trim_curve, CurveEnd, ExtendMode,
@@ -17,6 +24,9 @@ pub use face::{
     add_circle_hole, add_hole, explode, join_faces, split_face, trim_face, untrim_face,
     HoleOptions, JoinReport, SplitDirection, SplitOptions, SplitReport, SplitSpec, TrimCurve,
     TrimOptions, TrimSide, UntrimReport,
+};
+pub use offset::{
+    offset_curve, offset_curve_with_options, OffsetOptions, OffsetReport, OffsetSide,
 };
 pub use surface_edit::{
     curve_to_uv_curve, face_area, face_natural_domain, face_outer_uv_loop, face_uv_loops,

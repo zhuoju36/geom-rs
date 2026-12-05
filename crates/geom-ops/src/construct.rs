@@ -1,0 +1,1841 @@
+//! M4.2 构造曲面与封盖实体：extrude / revolve / loft，以及基础体积/面积统计。
+//!
+//! 设计约定：
+//! - 所有算子**不可变**：输入曲线/向量不被修改，返回新 `Brep`；失败返回
+//!   [`OpsError`](crate::error::OpsError)（稳定错误码 + 中文说明），绝不返回伪造拓扑；
+//! - **构造曲面**（`*_surface`）是单面、无封盖的开放 Brep：一张曲面 + 一个外环
+//!   （4 条 trim），`flags.solid = flags.closed = false`；
+//! - **封盖实体**（`*_solid`）在构造曲面的基础上加平面端盖、共享边界 edge，闭合
+//!   shell + `flags.solid/closed = true`；结束前调用 [`Brep::validate`]；
+//! - 参数约定：
+//!   - extrude：`u = 0..1` 对应整条 `vector`，`v` 为 profile 自然参数；
+//!   - revolve：`u = 0..angle`（角度制），`v` 为 profile 自然参数；
+//!   - loft：`u = 0..(截面数 - 1)`，`v = 0..1`（截面参数均匀重采样）；
+//! - **周期/闭合**：截面闭合时 v 方向的两条边界在几何上重合，复用同一条 edge
+//!   （两条 trim 方向相反）；这正是水密实体「每条 edge 恰好两条 trim」的来源；
+//! - **成本**：一次构造包含邻域采样（自交/共面检查）与一次 `validate`，典型
+//!   尺寸下 < 5 ms（见 README M4.2 实测）。
+//!
+//! 限制：
+//! - 端盖必须是**平面**（闭合截面必须共面），否则显式报错；
+//! - revolve 轴必须与 profile 共面，profile 不能穿越轴（可触碰）；
+//! - loft 目前是 ruled（u/v 均一次曲线）；非 `Polyline` 截面按参数均匀重采样，
+//!   点数不一致默认报错，可用 [`LoftOptions::resample`] 显式重采样；
+//!   smooth loft 未实现（M4.4）；
+//! - [`solid_volume`] 用散度定理 + 平面/解析曲面分片 Gauss 积分，要求实体相对
+//!   内部参考点星形（M4.2 构造的凸/楔形实体满足）；一般实体请等 M4.3 的
+//!   通用质量属性。
+
+use std::f64::consts::TAU;
+
+use geom_core::brep::{
+    Brep, Edge, Face, FaceAttributes, Loop, LoopKind, NaturalDomain, Shell, Trim, Vertex,
+};
+use geom_core::curve::{ArcCurve, Curve, LineCurve, NurbsCurve, PolylineCurve};
+use geom_core::math::{Point3, Vec3};
+use geom_core::surface::{ExtrusionSurface, NurbsSurface, PlaneSurface, RevolutionSurface};
+use geom_core::Surface;
+use geom_nurbs::{
+    adaptive_polyline, any_domain, evaluate_any, evaluate_surface, surface_derivatives,
+    surface_domain, to_nurbs, PolylineOptions,
+};
+
+use crate::error::{OpsError, OpsResult};
+use crate::surface_edit::{
+    curve_to_uv_curve, natural_domain_from_polygon, sample_pcurve, surface_breaks_u,
+    surface_breaks_v, ProjectionOptions,
+};
+use crate::uv::{distance, segment_cross, signed_area, Uv};
+
+/// 构造算子使用的全局建模容差（与 `Brep::default()` 一致）。
+pub const CONSTRUCT_TOLERANCE: f64 = 1e-6;
+
+/* ───────────────────────── 公共选项/报告 ───────────────────────── */
+
+/// loft 选项。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LoftOptions {
+    /// 非 `Polyline` 截面（Arc/NURBS）的默认采样站数（含闭合重复点前的唯一站数）。
+    pub section_samples: usize,
+    /// `Some(n)`：把所有截面按参数均匀重采样成 `n` 个唯一站（闭合截面再补闭合点）。
+    /// 默认 `None`，要求各截面站点数一致，否则报 `loft.point-count`。
+    pub resample: Option<usize>,
+    /// 构造/检查容差（模型单位）。
+    pub tolerance: f64,
+}
+
+impl Default for LoftOptions {
+    fn default() -> Self {
+        Self {
+            section_samples: 33,
+            resample: None,
+            tolerance: CONSTRUCT_TOLERANCE,
+        }
+    }
+}
+
+/* ───────────────────────── 内部构造器 ───────────────────────── */
+
+/// 内部拓扑构造器：只做「追加对象 + 返回索引」，保证生成的 Brep 自洽。
+struct Builder {
+    brep: Brep,
+}
+
+impl Builder {
+    fn new() -> Self {
+        let mut brep = Brep::new(CONSTRUCT_TOLERANCE);
+        brep.flags.topology_complete = true;
+        Self { brep }
+    }
+
+    fn add_surface(&mut self, surface: Surface) -> usize {
+        let index = self.brep.surfaces.len();
+        self.brep.surfaces.push(surface);
+        index
+    }
+
+    fn add_curve(&mut self, curve: Curve) -> usize {
+        let index = self.brep.curves.len();
+        self.brep.curves.push(curve);
+        index
+    }
+
+    fn add_vertex(&mut self, point: Point3) -> usize {
+        let index = self.brep.vertices.len();
+        self.brep.vertices.push(Vertex {
+            point,
+            tolerance: self.brep.tolerance,
+        });
+        index
+    }
+
+    fn add_edge(&mut self, curve: usize, start: usize, end: usize) -> usize {
+        let index = self.brep.edges.len();
+        self.brep.edges.push(Edge {
+            curve,
+            vertex_start: Some(start),
+            vertex_end: Some(end),
+            tolerance: self.brep.tolerance,
+            domain: None,
+        });
+        index
+    }
+
+    fn add_trim(&mut self, curve_2d: usize, edge: usize, reversed: bool) -> usize {
+        let index = self.brep.trims.len();
+        self.brep.trims.push(Trim {
+            curve_2d: Some(curve_2d),
+            curve_3d: self.brep.edges[edge].curve.into(),
+            edge: Some(edge),
+            reversed,
+            tolerance: self.brep.tolerance,
+            start: None,
+            end: None,
+        });
+        index
+    }
+
+    fn add_uv_trim(&mut self, from: Uv, to: Uv, edge: usize, reversed: bool) -> usize {
+        let curve = self.add_curve(uv_line(from, to));
+        self.add_trim(curve, edge, reversed)
+    }
+
+    fn add_loop(&mut self, kind: LoopKind, trims: Vec<usize>) -> usize {
+        let index = self.brep.loops.len();
+        self.brep.loops.push(Loop { kind, trims });
+        index
+    }
+
+    fn add_face(&mut self, surface: usize, loops: Vec<usize>) -> usize {
+        let index = self.brep.faces.len();
+        self.brep.faces.push(Face {
+            surface,
+            loops,
+            reversed: false,
+        });
+        index
+    }
+
+    fn set_natural_domain(&mut self, face: usize, domain: NaturalDomain) {
+        self.brep.ensure_face_attributes();
+        self.brep.face_attributes[face] = FaceAttributes {
+            natural_domain: Some(domain),
+            trim_history: None,
+        };
+    }
+
+    fn finish(self) -> Brep {
+        self.brep
+    }
+}
+
+/// 封盖实体收尾：拓扑校验 + 水密检查（每 edge 恰好两条 trim）。
+fn validate_solid(brep: &Brep, operation: &'static str) -> OpsResult<()> {
+    validate_constructed(brep, operation)?;
+    let naked = naked_edges(brep);
+    if !naked.is_empty() {
+        return Err(OpsError::new(
+            "construct.not-watertight",
+            format!(
+                "{operation} 生成的实体存在裸边（edge 使用次数 != 2）：{naked:?}；拒绝伪造闭合"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_constructed(brep: &Brep, operation: &'static str) -> OpsResult<()> {
+    brep.validate().map_err(|errors| {
+        OpsError::new(
+            operation,
+            format!("{operation} 生成的 Brep 未通过拓扑校验，已放弃结果：\n{errors}"),
+        )
+    })
+}
+
+/* ───────────────────────── 曲线/几何小工具 ───────────────────────── */
+
+fn uv_line(from: Uv, to: Uv) -> Curve {
+    Curve::Line(LineCurve {
+        reversed: false,
+        start: Point3::new(from[0], from[1], 0.0),
+        end: Point3::new(to[0], to[1], 0.0),
+    })
+}
+
+fn polyline_curve(points: Vec<Point3>, closed: bool) -> Curve {
+    Curve::Polyline(PolylineCurve {
+        reversed: false,
+        points,
+        closed,
+    })
+}
+
+/// 折线实际参与几何的点列（闭合时补闭合点）。
+pub(crate) fn polyline_points(polyline: &PolylineCurve) -> Vec<Point3> {
+    let mut points = polyline.points.clone();
+    if polyline.closed {
+        if let (Some(first), Some(last)) = (points.first().copied(), points.last().copied()) {
+            if first.distance_to(last) > 0.0 {
+                points.push(first);
+            }
+        }
+    }
+    points
+}
+
+fn translate_curve(curve: &Curve, offset: Vec3) -> Curve {
+    match curve {
+        Curve::Line(line) => Curve::Line(LineCurve {
+            reversed: line.reversed,
+            start: line.start + offset,
+            end: line.end + offset,
+        }),
+        Curve::Arc(arc) => Curve::Arc(ArcCurve {
+            center: arc.center + offset,
+            ..arc.clone()
+        }),
+        Curve::Polyline(polyline) => Curve::Polyline(PolylineCurve {
+            reversed: polyline.reversed,
+            points: polyline
+                .points
+                .iter()
+                .map(|point| *point + offset)
+                .collect(),
+            closed: polyline.closed,
+        }),
+        Curve::Nurbs(nurbs) => Curve::Nurbs(NurbsCurve {
+            control_points: nurbs
+                .control_points
+                .iter()
+                .map(|point| *point + offset)
+                .collect(),
+            ..nurbs.clone()
+        }),
+    }
+}
+
+fn rotate_vector(vector: Vec3, axis: Vec3, angle: f64) -> Vec3 {
+    let (sine, cosine) = angle.sin_cos();
+    vector * cosine + axis.cross(vector) * sine + axis * (axis.dot(vector) * (1.0 - cosine))
+}
+
+fn rotate_point(point: Point3, origin: Point3, axis: Vec3, angle: f64) -> Point3 {
+    origin + rotate_vector(point - origin, axis, angle)
+}
+
+fn rotate_curve(curve: &Curve, origin: Point3, axis: Vec3, angle: f64) -> Curve {
+    let point = |value: Point3| rotate_point(value, origin, axis, angle);
+    let vector = |value: Vec3| rotate_vector(value, axis, angle);
+    match curve {
+        Curve::Line(line) => Curve::Line(LineCurve {
+            reversed: line.reversed,
+            start: point(line.start),
+            end: point(line.end),
+        }),
+        Curve::Arc(arc) => Curve::Arc(ArcCurve {
+            reversed: arc.reversed,
+            center: point(arc.center),
+            radius: arc.radius,
+            normal: vector(arc.normal),
+            x_axis: vector(arc.x_axis),
+            start_angle: arc.start_angle,
+            end_angle: arc.end_angle,
+        }),
+        Curve::Polyline(polyline) => Curve::Polyline(PolylineCurve {
+            reversed: polyline.reversed,
+            points: polyline.points.iter().map(|value| point(*value)).collect(),
+            closed: polyline.closed,
+        }),
+        Curve::Nurbs(nurbs) => Curve::Nurbs(NurbsCurve {
+            control_points: nurbs
+                .control_points
+                .iter()
+                .map(|value| point(*value))
+                .collect(),
+            ..nurbs.clone()
+        }),
+    }
+}
+
+/// 曲线的大致尺寸（包围盒对角线，至少 1），用于相对容差。
+pub(crate) fn curve_scale(curve: &Curve) -> OpsResult<f64> {
+    let domain = any_domain(curve).ok_or_else(|| {
+        OpsError::new(
+            "construct.curve-domain",
+            "曲线参数域非法（NURBS 结点/控制点数量不足）",
+        )
+    })?;
+    let mut minimum = Point3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+    let mut maximum = Point3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for index in 0..=32 {
+        let parameter = domain[0] + (domain[1] - domain[0]) * index as f64 / 32.0;
+        let point = evaluate_any(curve, parameter)?;
+        minimum = Point3::new(
+            minimum.x.min(point.x),
+            minimum.y.min(point.y),
+            minimum.z.min(point.z),
+        );
+        maximum = Point3::new(
+            maximum.x.max(point.x),
+            maximum.y.max(point.y),
+            maximum.z.max(point.z),
+        );
+    }
+    Ok((maximum - minimum).length().max(1.0))
+}
+
+/// 采样一条曲线（自适应弦高）。
+pub(crate) fn sample_curve_points(curve: &Curve, chord_tolerance: f64) -> OpsResult<Vec<Point3>> {
+    match curve {
+        Curve::Line(line) => Ok(vec![line.start, line.end]),
+        Curve::Polyline(polyline) => Ok(polyline_points(polyline)),
+        _ => {
+            let nurbs = to_nurbs(curve)?;
+            let polyline = adaptive_polyline(
+                &nurbs,
+                PolylineOptions {
+                    chord_tolerance: chord_tolerance.max(1e-12),
+                    angle_tolerance: 0.2,
+                    max_depth: 16,
+                    min_segments: 1,
+                },
+            )?;
+            Ok(polyline.points)
+        }
+    }
+}
+
+/* ───────────────────────── 平面轮廓分析 ───────────────────────── */
+
+/// 平面轮廓分析结果（用于封盖/共面/自交检查）。
+struct PlanarProfile {
+    /// 投影到平面基 `(u, v)` 的坐标（闭合时去掉了重复首点）。
+    uv: Vec<Uv>,
+    origin: Point3,
+    normal: Vec3,
+    x_axis: Vec3,
+    closed: bool,
+    self_intersects: bool,
+    signed_area: f64,
+}
+
+/// 由一组三维点求最佳近似平面：`(origin, unit normal, scale)`。
+pub(crate) fn fit_plane(points: &[Point3]) -> OpsResult<(Point3, Vec3, f64)> {
+    let Some(&origin) = points.first() else {
+        return Err(OpsError::new("profile.empty", "轮廓没有采样点"));
+    };
+    let mut far_index = 0;
+    let mut far_distance = 0.0_f64;
+    for (index, point) in points.iter().enumerate() {
+        let value = point.distance_to(origin);
+        if value > far_distance {
+            far_distance = value;
+            far_index = index;
+        }
+    }
+    let far = points[far_index];
+    let direction = far - origin;
+    if direction.length() <= 0.0 {
+        return Err(OpsError::new("profile.degenerate", "轮廓退化成一个点"));
+    }
+    let axis = direction
+        .normalized()
+        .ok_or_else(|| OpsError::new("profile.degenerate", "轮廓首尾点重合，无法确定平面方向"))?;
+    let mut best_width = 0.0_f64;
+    let mut best = Vec3::ZERO;
+    for point in points {
+        let relative = *point - origin;
+        let perpendicular = relative - axis * relative.dot(axis);
+        if perpendicular.length() > best_width {
+            best_width = perpendicular.length();
+            best = perpendicular;
+        }
+    }
+    if best_width <= 1e-12 * far_distance.max(1.0) {
+        return Err(OpsError::new(
+            "profile.degenerate",
+            "轮廓共线（所有采样点落在同一直线上），无法确定平面",
+        ));
+    }
+    let normal = axis
+        .cross(best)
+        .normalized()
+        .ok_or_else(|| OpsError::new("profile.degenerate", "轮廓平面法向退化"))?;
+    let mut minimum = origin;
+    let mut maximum = origin;
+    for point in points {
+        minimum = Point3::new(
+            minimum.x.min(point.x),
+            minimum.y.min(point.y),
+            minimum.z.min(point.z),
+        );
+        maximum = Point3::new(
+            maximum.x.max(point.x),
+            maximum.y.max(point.y),
+            maximum.z.max(point.z),
+        );
+    }
+    Ok((
+        (minimum + (maximum - minimum) * 0.5),
+        normal,
+        (maximum - minimum).length().max(1.0),
+    ))
+}
+
+/// 点到平面基的二维坐标。
+fn project_to_basis(point: Point3, origin: Point3, x_axis: Vec3, y_axis: Vec3) -> Uv {
+    let relative = point - origin;
+    [relative.dot(x_axis), relative.dot(y_axis)]
+}
+
+/// 折线自交检查（相邻段跳过；闭合时首末段也视为相邻）。
+pub(crate) fn polyline_self_intersects(points: &[Uv], closed: bool, tolerance: f64) -> bool {
+    let count = points.len();
+    if count < 3 {
+        return false;
+    }
+    let segments = if closed { count } else { count - 1 };
+    for first in 0..segments {
+        let a0 = points[first];
+        let a1 = points[(first + 1) % count];
+        for second in (first + 1)..segments {
+            if second == first + 1 || (closed && first == 0 && second == segments - 1) {
+                continue;
+            }
+            let b0 = points[second];
+            let b1 = points[(second + 1) % count];
+            if let Some(hit) = segment_cross(a0, a1, b0, b1, tolerance) {
+                // 只把“内部相交”算自交；共享端点的接触交给容差处理。
+                let interior =
+                    hit.t > 1e-9 && hit.t < 1.0 - 1e-9 && hit.s > 1e-9 && hit.s < 1.0 - 1e-9;
+                if interior {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// 分析一个平面轮廓（可给定平面基，否则自动拟合）。
+///
+/// `tolerance` 同时用于共面容差与自交判定容差（绝对量，模型单位）。
+fn analyze_planar_profile(
+    curve: &Curve,
+    plane: Option<(Point3, Vec3, Vec3)>,
+    tolerance: f64,
+) -> OpsResult<PlanarProfile> {
+    let scale = curve_scale(curve)?;
+    let chord = (scale * 1e-4).max(1e-9);
+    let points = sample_curve_points(curve, chord)?;
+    analyze_polygon(points, plane, tolerance.max(scale * 1e-9), scale)
+}
+
+/// 分析一组已采样的轮廓点。
+fn analyze_polygon(
+    points: Vec<Point3>,
+    plane: Option<(Point3, Vec3, Vec3)>,
+    tolerance: f64,
+    scale: f64,
+) -> OpsResult<PlanarProfile> {
+    if points.len() < 2 {
+        return Err(OpsError::new(
+            "profile.degenerate",
+            "轮廓采样点少于 2 个，无法构造",
+        ));
+    }
+    let first = points[0];
+    let last = *points.last().unwrap();
+    let closed = first.distance_to(last) <= scale * 1e-9;
+    let (origin, normal, x_hint) = match plane {
+        Some((origin, normal, hint)) => {
+            let normal = normal
+                .normalized()
+                .ok_or_else(|| OpsError::new("profile.plane", "轮廓平面法向退化（零向量）"))?;
+            let hint = hint
+                .normalized()
+                .ok_or_else(|| OpsError::new("profile.plane", "轮廓平面参考轴退化（零向量）"))?;
+            (origin, normal, Some(hint))
+        }
+        None => {
+            let (origin, normal, fitted_scale) = fit_plane(&points)?;
+            let fitted_scale = fitted_scale.max(scale);
+            let mut far = 0usize;
+            let mut far_distance = 0.0_f64;
+            for (index, point) in points.iter().enumerate() {
+                let value = point.distance_to(origin);
+                if value > far_distance {
+                    far_distance = value;
+                    far = index;
+                }
+            }
+            let hint = (points[far] - origin)
+                .normalized()
+                .ok_or_else(|| OpsError::new("profile.degenerate", "轮廓参考轴退化"))?;
+            let _ = fitted_scale;
+            (origin, normal, Some(hint))
+        }
+    };
+    let x_axis = match x_hint {
+        Some(hint) => {
+            let perpendicular = hint - normal * hint.dot(normal);
+            perpendicular.normalized().ok_or_else(|| {
+                OpsError::new("profile.plane", "轮廓平面参考轴与法向平行，无法构造基")
+            })?
+        }
+        None => Vec3::X,
+    };
+    let y_axis = normal.cross(x_axis);
+    let mut max_deviation = 0.0_f64;
+    for point in &points {
+        max_deviation = max_deviation.max((*point - origin).dot(normal).abs());
+    }
+    if max_deviation > tolerance {
+        return Err(OpsError::new(
+            "profile.non-planar",
+            format!("轮廓不在同一平面内：最大离面距离 {max_deviation} 超过容差 {tolerance}"),
+        ));
+    }
+    let mut uv: Vec<Uv> = points
+        .iter()
+        .map(|point| project_to_basis(*point, origin, x_axis, y_axis))
+        .collect();
+    if closed {
+        // 去掉用于表达闭合的重复点，同时避免退化。
+        while uv.len() > 1 && distance(uv[0], *uv.last().unwrap()) <= scale * 1e-9 {
+            uv.pop();
+        }
+    }
+    if uv.len() < 2 {
+        return Err(OpsError::new(
+            "profile.degenerate",
+            "轮廓投影到平面后少于 2 个点",
+        ));
+    }
+    let self_intersects = polyline_self_intersects(&uv, closed, scale * 1e-9);
+    let signed_area = if closed { signed_area(&uv) } else { 0.0 };
+    Ok(PlanarProfile {
+        uv,
+        origin,
+        normal,
+        x_axis,
+        closed,
+        self_intersects,
+        signed_area,
+    })
+}
+
+/* ───────────────────────── 平面端盖 ───────────────────────── */
+
+/// 构造一个平面端盖：`cap_curve` 必须落在 `plane` 上，边界 edge 由调用方提供。
+///
+/// `reversed` 表示端盖沿 edge 的使用方向是否与 edge 曲线自然方向相反；同一
+/// 条共享 edge 的两张面必须一正一反（实体可定向的必要条件）。
+fn add_planar_cap(
+    builder: &mut Builder,
+    plane: PlaneSurface,
+    cap_curve: &Curve,
+    edge: usize,
+    edge_curve: usize,
+    reversed: bool,
+    tolerance: f64,
+) -> OpsResult<usize> {
+    let surface = Surface::Plane(plane);
+    let surface_index = builder.add_surface(surface.clone());
+    let options = ProjectionOptions {
+        tolerance: tolerance.max(1e-9),
+        chord_tolerance: tolerance.max(1e-9),
+        require_on_surface: true,
+        intersection_seeds: false,
+        ..ProjectionOptions::default()
+    };
+    let mapped = curve_to_uv_curve(cap_curve, &surface, &options)?;
+    let mapped = if reversed {
+        crate::curve::reverse_curve(&mapped)?
+    } else {
+        mapped
+    };
+    let domain = natural_domain_from_polygon(&sample_pcurve(&mapped, tolerance.max(1e-9))?)
+        .ok_or_else(|| OpsError::new("cap.degenerate", "端盖投影到参数域后面积退化"))?;
+    let curve_2d = builder.add_curve(mapped);
+    let trim = builder.add_trim(curve_2d, edge, reversed);
+    let loop_index = builder.add_loop(LoopKind::Outer, vec![trim]);
+    let face = builder.add_face(surface_index, vec![loop_index]);
+    // trim 的 curve3d 必须就是 edge 的曲线（topology 一致性校验要求）。
+    builder.brep.trims[trim].curve_3d = Some(edge_curve);
+    builder.set_natural_domain(face, domain);
+    Ok(face)
+}
+
+fn cap_plane(basis: &PlanarProfile, origin: Point3) -> PlaneSurface {
+    PlaneSurface {
+        origin,
+        normal: basis.normal,
+        x_axis: basis.x_axis,
+    }
+}
+
+/* ───────────────────────── extrude ───────────────────────── */
+
+/// 拉伸**曲面**（单面、不封盖）：`S(u, v) = profile(v) + u * vector`。
+///
+/// profile 闭合/开放都支持；闭合时 v 方向两条边界几何重合（共享 seam edge）。
+/// 返回的 Brep 只有一张面、4 条 trim，并且已通过 `validate`。
+pub fn extrude_surface(profile: &Curve, vector: Vec3) -> OpsResult<Brep> {
+    build_extrude(profile, vector, false)
+}
+
+/// 拉伸**实体**：侧面 + 2 个平面端盖，闭合 shell。
+///
+/// 要求 profile 是闭合、共面、无自交的平面轮廓；否则返回
+/// `extrude.open-profile` / `profile.non-planar` / `profile.self-intersection`。
+pub fn extrude_solid(profile: &Curve, vector: Vec3) -> OpsResult<Brep> {
+    build_extrude(profile, vector, true)
+}
+
+fn build_extrude(profile: &Curve, vector: Vec3, solid: bool) -> OpsResult<Brep> {
+    if !vector.is_finite() {
+        return Err(OpsError::new("extrude.vector", "拉伸向量分量必须是有限数"));
+    }
+    if vector.length() <= 0.0 {
+        return Err(OpsError::new("extrude.vector", "拉伸向量不能是零向量"));
+    }
+    let scale = curve_scale(profile)?;
+    let (profile_start, profile_end) = curve_endpoints(profile)?;
+    let closed = profile_start.distance_to(profile_end) <= scale * 1e-9;
+    if solid && !closed {
+        return Err(OpsError::new(
+            "extrude.open-profile",
+            "拉伸实体要求 profile 闭合（首末点距离超过容差）",
+        ));
+    }
+    let analysis = if solid {
+        let analysis =
+            analyze_planar_profile(profile, None, CONSTRUCT_TOLERANCE.max(scale * 1e-7))?;
+        if analysis.self_intersects {
+            return Err(OpsError::new(
+                "profile.self-intersection",
+                "profile 在平面内自交，无法生成合法实体",
+            ));
+        }
+        if analysis.signed_area.abs() <= scale * scale * 1e-12 {
+            return Err(OpsError::new(
+                "profile.degenerate",
+                "profile 围成的面积为零（退化轮廓），无法生成实体",
+            ));
+        }
+        Some(analysis)
+    } else {
+        None
+    };
+    let mut builder = Builder::new();
+    let surface = builder.add_surface(Surface::Extrusion(ExtrusionSurface {
+        profile: profile.clone(),
+        vector,
+    }));
+
+    // 四条 3D 边界：profile、平移 profile、两条纵向直边（闭合时共用一条）。
+    let (start, end) = curve_endpoints(profile)?;
+    let v_start_vertex = builder.add_vertex(start);
+    let v_end_vertex = if closed {
+        v_start_vertex
+    } else {
+        builder.add_vertex(end)
+    };
+    let translated_start = start + vector;
+    let translated_end = end + vector;
+    let v_start_top = builder.add_vertex(translated_start);
+    let v_end_top = if closed {
+        v_start_top
+    } else {
+        builder.add_vertex(translated_end)
+    };
+    let profile_curve = builder.add_curve(profile.clone());
+    let translated_curve = builder.add_curve(translate_curve(profile, vector));
+    let profile_edge = builder.add_edge(profile_curve, v_start_vertex, v_end_vertex);
+    let translated_edge = builder.add_edge(translated_curve, v_start_top, v_end_top);
+    let seam_at_start = builder.add_curve(polyline_curve(vec![start, translated_start], false));
+    let seam_start_edge = builder.add_edge(seam_at_start, v_start_vertex, v_start_top);
+    let seam_at_end = if closed {
+        None
+    } else {
+        let curve = builder.add_curve(polyline_curve(vec![end, translated_end], false));
+        Some(builder.add_edge(curve, v_end_vertex, v_end_top))
+    };
+
+    let domain = any_domain(profile)
+        .ok_or_else(|| OpsError::new("extrude.profile", "profile 参数域非法（NURBS 结构错误）"))?;
+    let [v0, v1] = domain;
+    // 环：u=0 的 profile（正）→ v=v1 纵向边（u 0→1）→ u=1 的平移 profile（反）
+    // → v=v0 纵向边（u 1→0）。
+    let trim_a = builder.add_uv_trim([0.0, v0], [0.0, v1], profile_edge, false);
+    let trim_b = {
+        let edge = seam_at_end.unwrap_or(seam_start_edge);
+        builder.add_uv_trim([0.0, v1], [1.0, v1], edge, false)
+    };
+    let trim_c = builder.add_uv_trim([1.0, v1], [1.0, v0], translated_edge, true);
+    let trim_d = builder.add_uv_trim([1.0, v0], [0.0, v0], seam_start_edge, true);
+    let loop_index = builder.add_loop(LoopKind::Outer, vec![trim_a, trim_b, trim_c, trim_d]);
+    let side = builder.add_face(surface, vec![loop_index]);
+    builder.set_natural_domain(side, NaturalDomain::new([0.0, 1.0], [v0, v1]));
+
+    if solid {
+        let analysis = analysis.expect("solid 分支已分析平面轮廓");
+        let plane_start = cap_plane(&analysis, analysis.origin);
+        let cap_start = add_planar_cap(
+            &mut builder,
+            plane_start,
+            profile,
+            profile_edge,
+            profile_curve,
+            true,
+            CONSTRUCT_TOLERANCE,
+        )?;
+        let translated = translate_curve(profile, vector);
+        let plane_end = cap_plane(&analysis, analysis.origin + vector);
+        let cap_end = add_planar_cap(
+            &mut builder,
+            plane_end,
+            &translated,
+            translated_edge,
+            translated_curve,
+            false,
+            CONSTRUCT_TOLERANCE,
+        )?;
+        let mut brep = builder.finish();
+        brep.shells.push(Shell {
+            faces: vec![side, cap_start, cap_end],
+            closed: true,
+        });
+        brep.flags.closed = true;
+        brep.flags.solid = true;
+        validate_solid(&brep, "extrude")?;
+        Ok(brep)
+    } else {
+        let brep = builder.finish();
+        validate_constructed(&brep, "extrude")?;
+        Ok(brep)
+    }
+}
+
+fn curve_endpoints(curve: &Curve) -> OpsResult<(Point3, Point3)> {
+    let domain = any_domain(curve)
+        .ok_or_else(|| OpsError::new("construct.curve-domain", "曲线参数域非法"))?;
+    Ok((
+        evaluate_any(curve, domain[0])?,
+        evaluate_any(curve, domain[1])?,
+    ))
+}
+
+/* ───────────────────────── revolve ───────────────────────── */
+
+/// 旋转**曲面**（单面、不封盖）：profile 绕 `axis_origin + t * axis_direction` 旋转。
+///
+/// `angle` 单位为弧度，必须位于 `(0, 2π]`；整周时把 profile 的 u=0/u=2π 两条
+/// 边界合并成同一条 seam edge。轴必须与 profile 共面（`revolve.coplanar`）。
+#[allow(clippy::too_many_arguments)]
+pub fn revolve_surface(
+    profile: &Curve,
+    axis_origin: Point3,
+    axis_direction: Vec3,
+    angle: f64,
+) -> OpsResult<Brep> {
+    build_revolve(profile, axis_origin, axis_direction, angle, false)
+}
+
+/// 旋转**实体**：整周时无端盖（闭合实体）；部分角度时 2 个平面端盖。
+///
+/// 要求 profile 闭合、与轴共面、不穿越轴且无自交；否则返回
+/// `revolve.open-profile` / `revolve.coplanar` / `revolve.cross-axis` /
+/// `profile.self-intersection` 等可读错误。
+#[allow(clippy::too_many_arguments)]
+pub fn revolve_solid(
+    profile: &Curve,
+    axis_origin: Point3,
+    axis_direction: Vec3,
+    angle: f64,
+) -> OpsResult<Brep> {
+    build_revolve(profile, axis_origin, axis_direction, angle, true)
+}
+
+/// 轴附近的标量坐标：返回 `(径向距离, 轴向坐标)`。
+fn axis_coordinates(point: Point3, origin: Point3, axis: Vec3) -> (f64, f64) {
+    let relative = point - origin;
+    let axial = relative.dot(axis);
+    let radial = (relative - axis * axial).length();
+    (radial, axial)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_revolve(
+    profile: &Curve,
+    axis_origin: Point3,
+    axis_direction: Vec3,
+    angle: f64,
+    solid: bool,
+) -> OpsResult<Brep> {
+    if !axis_origin.is_finite() {
+        return Err(OpsError::new("revolve.axis", "旋转轴起点必须是有限数"));
+    }
+    if !axis_direction.is_finite() {
+        return Err(OpsError::new("revolve.axis", "旋转轴方向分量必须是有限数"));
+    }
+    let axis = axis_direction
+        .normalized()
+        .ok_or_else(|| OpsError::new("revolve.axis", "旋转轴方向不能是零向量"))?;
+    if !angle.is_finite() {
+        return Err(OpsError::new("revolve.angle", "旋转角度必须是有限数"));
+    }
+    if angle <= 0.0 {
+        return Err(OpsError::new(
+            "revolve.angle",
+            format!("旋转角度必须大于 0，实际为 {angle}（0 角退化）"),
+        ));
+    }
+    if angle > TAU + 1e-12 {
+        return Err(OpsError::new(
+            "revolve.angle",
+            format!("旋转角度不能超过 2π（实际 {angle} 弧度）"),
+        ));
+    }
+    let angle = if (TAU - angle).abs() <= 1e-12 {
+        TAU
+    } else {
+        angle
+    };
+    let full = (TAU - angle).abs() <= 1e-12;
+    let scale = curve_scale(profile)?;
+    let tolerance = CONSTRUCT_TOLERANCE.max(scale * 1e-7);
+    let points = sample_curve_points(profile, (scale * 1e-4).max(1e-9))?;
+    if points.len() < 2 {
+        return Err(OpsError::new(
+            "revolve.profile-degenerate",
+            "profile 采样点少于 2 个",
+        ));
+    }
+
+    // 共面性：找一个离轴最远的点确定包含轴的平面。
+    let mut reference_index = 0;
+    let mut reference_radius = 0.0_f64;
+    for (index, point) in points.iter().enumerate() {
+        let (radius, _) = axis_coordinates(*point, axis_origin, axis);
+        if radius > reference_radius {
+            reference_radius = radius;
+            reference_index = index;
+        }
+    }
+    if reference_radius <= scale * 1e-9 {
+        return Err(OpsError::new(
+            "revolve.profile-degenerate",
+            "profile 整体落在旋转轴上（径向尺寸为 0），无法生成旋转曲面",
+        ));
+    }
+    let reference = points[reference_index];
+    let relative = reference - axis_origin;
+    let radial_direction = (relative - axis * relative.dot(axis))
+        .normalized()
+        .ok_or_else(|| OpsError::new("revolve.axis", "profile 参考点径向方向退化"))?;
+    let plane_normal = axis.cross(radial_direction).normalized().ok_or_else(|| {
+        OpsError::new(
+            "revolve.axis",
+            "旋转轴与 profile 参考方向平行，无法确定端盖平面",
+        )
+    })?;
+    let mut max_deviation = 0.0_f64;
+    for point in &points {
+        max_deviation = max_deviation.max((*point - axis_origin).dot(plane_normal).abs());
+    }
+    if max_deviation > tolerance {
+        return Err(OpsError::new(
+            "revolve.coplanar",
+            format!("profile 与旋转轴不共面：最大离面距离 {max_deviation} 超过容差 {tolerance}"),
+        ));
+    }
+
+    let domain = any_domain(profile)
+        .ok_or_else(|| OpsError::new("revolve.profile", "profile 参数域非法（NURBS 结构错误）"))?;
+    let [v0, v1] = domain;
+    let (start, end) = curve_endpoints(profile)?;
+    let closed = start.distance_to(end) <= scale * 1e-9;
+
+    let analysis = if solid {
+        if !closed {
+            return Err(OpsError::new(
+                "revolve.open-profile",
+                "旋转实体要求 profile 闭合（首末点距离超过容差）",
+            ));
+        }
+        let analysis = analyze_polygon(
+            points.clone(),
+            Some((axis_origin, plane_normal, radial_direction)),
+            tolerance,
+            scale,
+        )?;
+        if analysis.self_intersects {
+            return Err(OpsError::new(
+                "profile.self-intersection",
+                "profile 在包含轴的平面内自交，无法生成合法实体",
+            ));
+        }
+        // 在 (径向, 轴向) 基下，u 坐标即径向坐标；穿过轴 (u < 0) 会让旋转面自交。
+        let minimum_u = analysis
+            .uv
+            .iter()
+            .map(|point| point[0])
+            .fold(f64::INFINITY, f64::min);
+        if minimum_u < -tolerance {
+            return Err(OpsError::new(
+                "revolve.cross-axis",
+                format!("profile 穿过旋转轴（最小径向坐标 {minimum_u}），无法生成合法实体"),
+            ));
+        }
+        if analysis.signed_area.abs() <= scale * scale * 1e-12 {
+            return Err(OpsError::new(
+                "profile.degenerate",
+                "profile 围成的面积为零（退化轮廓），无法生成实体",
+            ));
+        }
+        Some(analysis)
+    } else {
+        None
+    };
+
+    let mut builder = Builder::new();
+    let surface = builder.add_surface(Surface::Revolution(RevolutionSurface {
+        curve: profile.clone(),
+        axis_origin,
+        axis_direction: axis,
+    }));
+
+    // 顶点：profile 两端（闭合时共用一个）+ 旋转后的对应端点。
+    let v_start = builder.add_vertex(start);
+    let v_end = if closed {
+        v_start
+    } else {
+        builder.add_vertex(end)
+    };
+    let profile_curve = builder.add_curve(profile.clone());
+    let profile_edge = builder.add_edge(profile_curve, v_start, v_end);
+
+    let (seam_curve, seam_edge) = if full {
+        // 整周：u=0 与 u=2π 是同一条 seam edge。
+        (profile_curve, profile_edge)
+    } else {
+        let rotated = rotate_curve(profile, axis_origin, axis, angle);
+        let rotated_curve = builder.add_curve(rotated);
+        let rotated_start = builder.add_vertex(rotate_point(start, axis_origin, axis, angle));
+        let rotated_end = if closed {
+            rotated_start
+        } else {
+            builder.add_vertex(rotate_point(end, axis_origin, axis, angle))
+        };
+        let rotated_edge = builder.add_edge(rotated_curve, rotated_start, rotated_end);
+        (rotated_curve, rotated_edge)
+    };
+
+    // v = v0 / v = v1 的圆弧边界（闭合 profile 时两者几何重合，共用一条 edge）。
+    let circle_at_start =
+        build_axis_arc_edge(&mut builder, start, axis_origin, axis, angle, v_start, full)?;
+    let circle_at_end = if closed {
+        circle_at_start
+    } else {
+        build_axis_arc_edge(&mut builder, end, axis_origin, axis, angle, v_end, full)?
+    };
+
+    let trim_a = builder.add_uv_trim([0.0, v0], [0.0, v1], profile_edge, false);
+    let trim_b = builder.add_uv_trim([0.0, v1], [angle, v1], circle_at_end, false);
+    let trim_c = builder.add_uv_trim([angle, v1], [angle, v0], seam_edge, true);
+    let trim_d = builder.add_uv_trim([angle, v0], [0.0, v0], circle_at_start, true);
+    let loop_index = builder.add_loop(LoopKind::Outer, vec![trim_a, trim_b, trim_c, trim_d]);
+    let side = builder.add_face(surface, vec![loop_index]);
+    builder.set_natural_domain(side, NaturalDomain::new([0.0, angle], [v0, v1]));
+
+    if solid {
+        let analysis = analysis.expect("solid 分支已分析平面轮廓");
+        let mut faces = vec![side];
+        if !full {
+            let plane_start = PlaneSurface {
+                origin: analysis.origin,
+                normal: analysis.normal,
+                x_axis: analysis.x_axis,
+            };
+            faces.push(add_planar_cap(
+                &mut builder,
+                plane_start,
+                profile,
+                profile_edge,
+                profile_curve,
+                true,
+                CONSTRUCT_TOLERANCE,
+            )?);
+            // 旋转后的 profile 曲线就是 seam edge 的曲线；端盖复用它，保证
+            // trim.curve3d 与 edge.curve 完全一致。
+            let rotated = builder.brep.curves[seam_curve].clone();
+            let plane_end = PlaneSurface {
+                origin: analysis.origin,
+                normal: rotate_vector(analysis.normal, axis, angle),
+                x_axis: rotate_vector(analysis.x_axis, axis, angle),
+            };
+            faces.push(add_planar_cap(
+                &mut builder,
+                plane_end,
+                &rotated,
+                seam_edge,
+                seam_curve,
+                false,
+                CONSTRUCT_TOLERANCE,
+            )?);
+        }
+        let mut brep = builder.finish();
+        brep.shells.push(Shell {
+            faces,
+            closed: true,
+        });
+        brep.flags.closed = true;
+        brep.flags.solid = true;
+        validate_solid(&brep, "revolve")?;
+        Ok(brep)
+    } else {
+        let brep = builder.finish();
+        validate_constructed(&brep, "revolve")?;
+        Ok(brep)
+    }
+}
+
+/// 构造 profile 端点绕轴旋转形成的圆弧 edge；半径退化为 0 时用退化折线。
+fn build_axis_arc_edge(
+    builder: &mut Builder,
+    point: Point3,
+    axis_origin: Point3,
+    axis: Vec3,
+    angle: f64,
+    start_vertex: usize,
+    full: bool,
+) -> OpsResult<usize> {
+    let relative = point - axis_origin;
+    let axial = relative.dot(axis);
+    let center = axis_origin + axis * axial;
+    let radial = relative - axis * axial;
+    let radius = radial.length();
+    let end_vertex = if full {
+        start_vertex
+    } else {
+        builder.add_vertex(rotate_point(point, axis_origin, axis, angle))
+    };
+    if radius <= CONSTRUCT_TOLERANCE * 1e-3 {
+        // 轮廓端点落在轴上：旋转轨迹退化成一个点。
+        let curve = builder.add_curve(polyline_curve(vec![point, point], false));
+        return Ok(builder.add_edge(curve, start_vertex, end_vertex));
+    }
+    let x_axis = radial
+        .normalized()
+        .ok_or_else(|| OpsError::new("revolve.axis", "圆弧边界径向方向退化"))?;
+    let curve = builder.add_curve(Curve::Arc(ArcCurve {
+        reversed: false,
+        center,
+        radius,
+        normal: axis,
+        x_axis,
+        start_angle: 0.0,
+        end_angle: angle,
+    }));
+    Ok(builder.add_edge(curve, start_vertex, end_vertex))
+}
+
+/* ───────────────────────── loft ───────────────────────── */
+
+/// loft **曲面**（单面、不封盖）：≥2 个截面之间做 ruled（直纹）张量积曲面。
+///
+/// 各截面站点数必须一致（`Polyline` 用自身顶点，`Arc`/NURBS 默认按参数采样
+/// 33 站），否则报 `loft.point-count`；方向不一致会尝试对齐，无法判定时
+/// 报 `loft.direction`。闭合截面复用 v 方向 seam edge。
+pub fn loft_surface(sections: &[Curve]) -> OpsResult<Brep> {
+    build_loft(sections, &LoftOptions::default(), false)
+}
+
+/// 带选项的 loft 曲面（可显式重采样站点数）。
+pub fn loft_surface_with_options(sections: &[Curve], options: &LoftOptions) -> OpsResult<Brep> {
+    build_loft(sections, options, false)
+}
+
+/// loft **实体**：侧面 + 首尾两个平面端盖，闭合 shell。
+///
+/// 要求每个截面闭合；首尾截面必须共面（否则平面端盖不成立），
+/// 失败返回 `loft.closed-mismatch` / `loft.cap-not-planar` / `profile.self-intersection`。
+pub fn loft_solid(sections: &[Curve]) -> OpsResult<Brep> {
+    build_loft(sections, &LoftOptions::default(), true)
+}
+
+/// 带选项的 loft 实体。
+pub fn loft_solid_with_options(sections: &[Curve], options: &LoftOptions) -> OpsResult<Brep> {
+    build_loft(sections, options, true)
+}
+
+struct Stations {
+    points: Vec<Point3>,
+    closed: bool,
+}
+
+/// 生成截面站点：`Polyline` 用顶点，其它曲线按参数均匀采样。
+fn section_stations(curve: &Curve, samples: usize) -> OpsResult<Stations> {
+    let domain = any_domain(curve)
+        .ok_or_else(|| OpsError::new("loft.section-domain", "loft 截面参数域非法"))?;
+    match curve {
+        Curve::Line(line) => Ok(Stations {
+            points: vec![line.start, line.end],
+            closed: false,
+        }),
+        Curve::Polyline(polyline) => Ok(Stations {
+            points: polyline_points(polyline),
+            closed: polyline.closed,
+        }),
+        _ => {
+            let start = evaluate_any(curve, domain[0])?;
+            let end = evaluate_any(curve, domain[1])?;
+            let scale = curve_scale(curve)?;
+            let closed = start.distance_to(end) <= scale * 1e-9;
+            let unique = samples.max(2);
+            let count = if closed { unique + 1 } else { unique };
+            let mut points = Vec::with_capacity(count);
+            for index in 0..count {
+                let denominator = if closed { unique } else { unique - 1 };
+                let parameter =
+                    domain[0] + (domain[1] - domain[0]) * index as f64 / denominator as f64;
+                points.push(evaluate_any(curve, parameter)?);
+            }
+            Ok(Stations { points, closed })
+        }
+    }
+}
+
+/// 按参数均匀重采样截面站点。
+fn resample_stations(curve: &Curve, count: usize) -> OpsResult<Stations> {
+    let domain = any_domain(curve)
+        .ok_or_else(|| OpsError::new("loft.section-domain", "loft 截面参数域非法"))?;
+    let start = evaluate_any(curve, domain[0])?;
+    let end = evaluate_any(curve, domain[1])?;
+    let scale = curve_scale(curve)?;
+    let closed = start.distance_to(end) <= scale * 1e-9;
+    let unique = count.max(2);
+    let total = if closed { unique + 1 } else { unique };
+    let mut points = Vec::with_capacity(total);
+    for index in 0..total {
+        let denominator = if closed { unique } else { unique - 1 };
+        let parameter = domain[0] + (domain[1] - domain[0]) * index as f64 / denominator as f64;
+        points.push(evaluate_any(curve, parameter)?);
+    }
+    Ok(Stations { points, closed })
+}
+
+/// 闭合站点反转（保留起始站，方向相反）。
+fn reverse_stations(stations: &mut Stations) {
+    if stations.closed {
+        if stations.points.len() < 3 {
+            return;
+        }
+        let first = stations.points[0];
+        stations.points.pop();
+        let mut middle: Vec<Point3> = stations.points[1..].to_vec();
+        middle.reverse();
+        let mut result = vec![first];
+        result.extend(middle);
+        result.push(first);
+        stations.points = result;
+    } else {
+        stations.points.reverse();
+    }
+}
+
+/// 闭合截面方向对齐：在「起点循环位移 × 正/反方向」里找与前一截面
+/// 总对应距离最小的组合，并把候选站点重排成对齐形式。
+fn align_closed_stations(
+    reference: &Stations,
+    candidate: &mut Stations,
+    scale: f64,
+) -> OpsResult<()> {
+    let unique = candidate.points.len().saturating_sub(1);
+    if unique < 3 || reference.points.len() != candidate.points.len() {
+        return Err(OpsError::new(
+            "loft.direction",
+            "闭合截面站点数不足以做方向对齐",
+        ));
+    }
+    let mut best_score = f64::INFINITY;
+    let mut best_start = 0usize;
+    let mut best_direction = 1i64;
+    let mut best_forward = f64::INFINITY;
+    let mut best_reverse = f64::INFINITY;
+    for start in 0..unique {
+        for direction in [1i64, -1i64] {
+            let mut score = 0.0;
+            for (index, reference_point) in reference.points.iter().enumerate() {
+                let position =
+                    (start as i64 + direction * index as i64).rem_euclid(unique as i64) as usize;
+                score += reference_point.distance_to(candidate.points[position]);
+            }
+            if direction > 0 {
+                best_forward = best_forward.min(score);
+            } else {
+                best_reverse = best_reverse.min(score);
+            }
+            if score < best_score {
+                best_score = score;
+                best_start = start;
+                best_direction = direction;
+            }
+        }
+    }
+    if (best_forward - best_reverse).abs() <= scale * 1e-9 {
+        return Err(OpsError::new(
+            "loft.direction",
+            format!(
+                "loft 闭合截面方向无法判定（正/反最小对应距离差 {} 在容差内）",
+                (best_forward - best_reverse).abs()
+            ),
+        ));
+    }
+    let mut points = Vec::with_capacity(unique + 1);
+    for index in 0..unique {
+        let position =
+            (best_start as i64 + best_direction * index as i64).rem_euclid(unique as i64) as usize;
+        points.push(candidate.points[position]);
+    }
+    points.push(points[0]);
+    candidate.points = points;
+    Ok(())
+}
+
+/// 两套站点在「正/反」方向下的总对应距离。
+fn station_direction_distance(first: &Stations, second: &Stations, reversed: bool) -> f64 {
+    let count = second.points.len();
+    let mut total = 0.0;
+    for index in 0..count {
+        let other = if reversed {
+            if second.closed {
+                let unique = count - 1;
+                second.points[(unique - index % unique) % unique]
+            } else {
+                second.points[count - 1 - index]
+            }
+        } else {
+            second.points[index]
+        };
+        total += first.points[index].distance_to(other);
+    }
+    total
+}
+
+fn build_loft(sections: &[Curve], options: &LoftOptions, solid: bool) -> OpsResult<Brep> {
+    if sections.len() < 2 {
+        return Err(OpsError::new(
+            "loft.section-count",
+            format!("loft 至少需要 2 个截面，实际 {}", sections.len()),
+        ));
+    }
+    if !options.tolerance.is_finite() || options.tolerance <= 0.0 {
+        return Err(OpsError::new(
+            "loft.tolerance",
+            format!("loft 容差必须是有限正数，实际 {}", options.tolerance),
+        ));
+    }
+    // 站点：默认各截面按自身结构采样；显式 resample 时统一按参数重采样。
+    let mut station_sets: Vec<Stations> = Vec::with_capacity(sections.len());
+    let mut scales = Vec::with_capacity(sections.len());
+    for section in sections {
+        scales.push(curve_scale(section)?);
+        let stations = match options.resample {
+            Some(count) => resample_stations(section, count)?,
+            None => section_stations(section, options.section_samples.max(2))?,
+        };
+        if stations.points.len() < 2 {
+            return Err(OpsError::new(
+                "loft.section-degenerate",
+                "loft 截面退化（站点少于 2 个）",
+            ));
+        }
+        station_sets.push(stations);
+    }
+    let closed = station_sets[0].closed;
+    for (index, stations) in station_sets.iter().enumerate() {
+        if stations.closed != closed {
+            return Err(OpsError::new(
+                "loft.closed-mismatch",
+                format!(
+                    "loft 截面 {} 的闭合状态与第一个截面不一致（闭合 = {closed}）",
+                    index + 1
+                ),
+            ));
+        }
+    }
+    let station_count = station_sets[0].points.len();
+    for (index, stations) in station_sets.iter().enumerate() {
+        if stations.points.len() != station_count {
+            return Err(OpsError::new(
+                "loft.point-count",
+                format!(
+                    "loft 截面站点数不一致：第 {} 个有 {} 站，第一个有 {station_count} 站；\
+                     可把 `LoftOptions::resample` 设为统一点数后重采样",
+                    index + 1,
+                    stations.points.len()
+                ),
+            ));
+        }
+    }
+    // 方向对齐：以第一个截面为基准，逐个选择正/反（闭合截面还允许起点循环
+    // 位移）中总对应距离最小的组合。
+    let alignment_scale = scales
+        .iter()
+        .fold(1.0_f64, |accumulator, value| accumulator.max(*value));
+    for index in 1..station_sets.len() {
+        if closed {
+            let (reference, candidate) = station_sets.split_at_mut(index);
+            align_closed_stations(&reference[index - 1], &mut candidate[0], alignment_scale)?;
+        } else {
+            let forward = {
+                let reference = &station_sets[index - 1];
+                station_direction_distance(reference, &station_sets[index], false)
+            };
+            let reversed = {
+                let reference = &station_sets[index - 1];
+                station_direction_distance(reference, &station_sets[index], true)
+            };
+            if (forward - reversed).abs() <= alignment_scale * 1e-9 {
+                return Err(OpsError::new(
+                    "loft.direction",
+                    format!(
+                        "loft 截面 {} 与前一截面方向无法判定（正/反距离差 {} 在容差内），\
+                         请显式调整截面方向",
+                        index + 1,
+                        (forward - reversed).abs()
+                    ),
+                ));
+            }
+            if reversed < forward {
+                reverse_stations(&mut station_sets[index]);
+            }
+        }
+    }
+
+    let scale = scales
+        .iter()
+        .fold(1.0_f64, |accumulator, value| accumulator.max(*value));
+    let unique_count = if closed {
+        station_count.saturating_sub(1)
+    } else {
+        station_count
+    };
+    if unique_count < if closed { 3 } else { 2 } {
+        return Err(OpsError::new(
+            "loft.section-degenerate",
+            "loft 截面的唯一站点数不足以构造曲面",
+        ));
+    }
+
+    let mut builder = Builder::new();
+    let section_count = sections.len();
+    let degree_u = 1usize;
+    let degree_v = 1usize;
+    let mut knots_u: Vec<f64> = Vec::with_capacity(section_count + 2);
+    knots_u.extend(std::iter::repeat(0.0).take(degree_u + 1));
+    for index in 1..=section_count.saturating_sub(2) {
+        knots_u.push(index as f64);
+    }
+    knots_u.extend(std::iter::repeat((section_count - 1) as f64).take(degree_u + 1));
+    let mut knots_v: Vec<f64> = Vec::with_capacity(station_count + 2);
+    knots_v.extend(std::iter::repeat(0.0).take(degree_v + 1));
+    for index in 1..station_count.saturating_sub(1) {
+        knots_v.push(index as f64 / (station_count - 1) as f64);
+    }
+    knots_v.extend(std::iter::repeat(1.0).take(degree_v + 1));
+    let control_points: Vec<Vec<Point3>> = station_sets
+        .iter()
+        .map(|stations| stations.points.clone())
+        .collect();
+    let nurbs = NurbsSurface {
+        degree_u,
+        degree_v,
+        knots_u,
+        knots_v,
+        control_points,
+        weights: Vec::new(),
+        rational: false,
+        periodic_u: false,
+        periodic_v: false,
+    };
+    let surface_index = builder.add_surface(Surface::Nurbs(nurbs));
+    let u_max = (section_count - 1) as f64;
+
+    // 四条边界：首截面、v=1 连接线、末截面、v=0 连接线。
+    let first_section = polyline_curve(station_sets[0].points.clone(), closed);
+    let last_section = polyline_curve(station_sets[section_count - 1].points.clone(), closed);
+    let connector_start: Vec<Point3> = station_sets
+        .iter()
+        .map(|stations| stations.points[0])
+        .collect();
+    let connector_end: Vec<Point3> = station_sets
+        .iter()
+        .map(|stations| *stations.points.last().unwrap())
+        .collect();
+
+    let first_vertex = builder.add_vertex(station_sets[0].points[0]);
+    let first_end_vertex = if closed {
+        first_vertex
+    } else {
+        builder.add_vertex(*station_sets[0].points.last().unwrap())
+    };
+    let last_vertex = builder.add_vertex(station_sets[section_count - 1].points[0]);
+    let last_end_vertex = if closed {
+        last_vertex
+    } else {
+        builder.add_vertex(*station_sets[section_count - 1].points.last().unwrap())
+    };
+    let first_curve = builder.add_curve(first_section);
+    let last_curve = builder.add_curve(last_section);
+    let first_edge = builder.add_edge(first_curve, first_vertex, first_end_vertex);
+    let last_edge = builder.add_edge(last_curve, last_vertex, last_end_vertex);
+    let connector_v0_curve = builder.add_curve(polyline_curve(connector_start.clone(), false));
+    let connector_v0_edge = builder.add_edge(connector_v0_curve, first_vertex, last_vertex);
+    let connector_v1_edge = if closed {
+        connector_v0_edge
+    } else {
+        let curve = builder.add_curve(polyline_curve(connector_end, false));
+        builder.add_edge(curve, first_end_vertex, last_end_vertex)
+    };
+
+    let trim_a = builder.add_uv_trim([0.0, 0.0], [0.0, 1.0], first_edge, false);
+    let trim_b = builder.add_uv_trim([0.0, 1.0], [u_max, 1.0], connector_v1_edge, false);
+    let trim_c = builder.add_uv_trim([u_max, 1.0], [u_max, 0.0], last_edge, true);
+    let trim_d = builder.add_uv_trim([u_max, 0.0], [0.0, 0.0], connector_v0_edge, true);
+    let loop_index = builder.add_loop(LoopKind::Outer, vec![trim_a, trim_b, trim_c, trim_d]);
+    let side = builder.add_face(surface_index, vec![loop_index]);
+    builder.set_natural_domain(side, NaturalDomain::new([0.0, u_max], [0.0, 1.0]));
+
+    if solid {
+        if !closed {
+            return Err(OpsError::new(
+                "loft.closed-mismatch",
+                "loft 实体的截面必须闭合",
+            ));
+        }
+        // 首尾截面必须共面（平面端盖），并做自交检查。
+        let first_analysis = analyze_polygon(
+            station_sets[0].points.clone(),
+            None,
+            options.tolerance,
+            scale,
+        )?;
+        let last_analysis = analyze_polygon(
+            station_sets[section_count - 1].points.clone(),
+            None,
+            options.tolerance,
+            scale,
+        )?;
+        for (label, analysis) in [("首", &first_analysis), ("尾", &last_analysis)] {
+            if !analysis.closed {
+                return Err(OpsError::new(
+                    "loft.closed-mismatch",
+                    format!("loft {label}截面不闭合，无法封盖"),
+                ));
+            }
+            if analysis.self_intersects {
+                return Err(OpsError::new(
+                    "profile.self-intersection",
+                    format!("loft {label}截面自交，无法生成合法实体"),
+                ));
+            }
+        }
+        let first_plane = PlaneSurface {
+            origin: first_analysis.origin,
+            normal: first_analysis.normal,
+            x_axis: first_analysis.x_axis,
+        };
+        let last_plane = PlaneSurface {
+            origin: last_analysis.origin,
+            normal: last_analysis.normal,
+            x_axis: last_analysis.x_axis,
+        };
+        let first_curve_copy = builder.brep.curves[first_curve].clone();
+        let last_curve_copy = builder.brep.curves[last_curve].clone();
+        let first_cap = add_planar_cap(
+            &mut builder,
+            first_plane,
+            &first_curve_copy,
+            first_edge,
+            first_curve,
+            true,
+            options.tolerance,
+        )?;
+        let last_cap = add_planar_cap(
+            &mut builder,
+            last_plane,
+            &last_curve_copy,
+            last_edge,
+            last_curve,
+            false,
+            options.tolerance,
+        )?;
+        let mut brep = builder.finish();
+        brep.shells.push(Shell {
+            faces: vec![side, first_cap, last_cap],
+            closed: true,
+        });
+        brep.flags.closed = true;
+        brep.flags.solid = true;
+        validate_solid(&brep, "loft")?;
+        Ok(brep)
+    } else {
+        let brep = builder.finish();
+        validate_constructed(&brep, "loft")?;
+        Ok(brep)
+    }
+}
+
+/* ───────────────────────── 拓扑/质量属性 ───────────────────────── */
+
+/// 每条 edge 被多少条 trim 使用（下标与 `edges` 平行）。
+pub fn edge_trim_counts(brep: &Brep) -> Vec<usize> {
+    let mut counts = vec![0usize; brep.edges.len()];
+    for trim in &brep.trims {
+        if let Some(edge) = trim.edge {
+            if let Some(slot) = counts.get_mut(edge) {
+                *slot += 1;
+            }
+        }
+    }
+    counts
+}
+
+/// 裸边：使用次数不等于 2 的 edge（水密实体应为空）。
+pub fn naked_edges(brep: &Brep) -> Vec<usize> {
+    edge_trim_counts(brep)
+        .into_iter()
+        .enumerate()
+        .filter(|(_, count)| *count != 2)
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// 实体表面积：所有面 `face_area` 之和。
+pub fn solid_area(brep: &Brep, tolerance: f64) -> OpsResult<f64> {
+    let mut total = 0.0;
+    for face in 0..brep.faces.len() {
+        total += crate::surface_edit::face_area(brep, face, tolerance)?;
+    }
+    Ok(total)
+}
+
+/* ───────────────────────── 体积 ───────────────────────── */
+
+#[derive(Clone, Copy)]
+struct GaussNode {
+    x: f64,
+    weight: f64,
+}
+
+/// 8 点 Gauss-Legendre（公开标准节点/权重）。
+fn gauss8() -> [GaussNode; 8] {
+    const NODES: [f64; 4] = [
+        0.183_434_642_495_649_8,
+        0.525_532_409_916_329,
+        0.796_666_477_413_626_7,
+        0.960_289_856_497_536_3,
+    ];
+    const WEIGHTS: [f64; 4] = [
+        0.362_683_783_378_362,
+        0.313_706_645_877_887_3,
+        0.222_381_034_453_374_5,
+        0.101_228_536_290_376_3,
+    ];
+    let mut nodes = [GaussNode {
+        x: 0.0,
+        weight: 0.0,
+    }; 8];
+    for index in 0..4 {
+        nodes[index * 2] = GaussNode {
+            x: -NODES[index],
+            weight: WEIGHTS[index],
+        };
+        nodes[index * 2 + 1] = GaussNode {
+            x: NODES[index],
+            weight: WEIGHTS[index],
+        };
+    }
+    nodes
+}
+
+/// 面的参数域：优先 `faceAttributes.naturalDomain`，否则用曲面自然域/环包围盒。
+fn face_parameter_domain(brep: &Brep, face: usize) -> OpsResult<([f64; 2], [f64; 2])> {
+    if let Some(domain) = brep.face_natural_domain(face) {
+        if domain.is_valid() {
+            return Ok((domain.u, domain.v));
+        }
+    }
+    let face_object = brep
+        .faces
+        .get(face)
+        .ok_or_else(|| OpsError::new("volume.face", format!("面索引 {face} 越界")))?;
+    let surface = brep
+        .surfaces
+        .get(face_object.surface)
+        .ok_or_else(|| OpsError::new("volume.surface", format!("面 {face} 的曲面索引越界")))?;
+    let (u, v) = surface_domain(surface).ok_or_else(|| {
+        OpsError::new(
+            "volume.domain",
+            format!("曲面 {} 没有有限参数域，无法做质量属性积分", surface.kind()),
+        )
+    })?;
+    if !u[0].is_finite() || !u[1].is_finite() || !v[0].is_finite() || !v[1].is_finite() {
+        return Err(OpsError::new(
+            "volume.domain",
+            format!("曲面 {} 参数域无界，无法积分", surface.kind()),
+        ));
+    }
+    Ok((u, v))
+}
+
+fn knot_edges(breaks: Vec<f64>, domain: [f64; 2]) -> Vec<f64> {
+    let mut edges = Vec::with_capacity(breaks.len() + 2);
+    edges.push(domain[0]);
+    edges.extend(breaks);
+    edges.push(domain[1]);
+    edges
+}
+
+/// 内部参考点：对所有面按自然域粗采样后取平均（M4.2 星形实体的内点）。
+fn interior_reference(brep: &Brep) -> OpsResult<Point3> {
+    let mut sum = Vec3::ZERO;
+    let mut count = 0usize;
+    for face in 0..brep.faces.len() {
+        let surface = brep
+            .surfaces
+            .get(brep.faces[face].surface)
+            .ok_or_else(|| OpsError::new("volume.surface", "面曲面索引越界"))?;
+        let Ok((u, v)) = face_parameter_domain(brep, face) else {
+            continue;
+        };
+        let samples = 5;
+        for i in 0..samples {
+            for j in 0..samples {
+                let u_value = u[0] + (u[1] - u[0]) * (i as f64 + 0.5) / samples as f64;
+                let v_value = v[0] + (v[1] - v[0]) * (j as f64 + 0.5) / samples as f64;
+                if let Ok(point) = evaluate_surface(surface, u_value, v_value) {
+                    if point.is_finite() {
+                        sum += point.to_vec3();
+                        count += 1;
+                    }
+                }
+            }
+        }
+    }
+    if count == 0 {
+        return Err(OpsError::new(
+            "volume.reference",
+            "无法从曲面采样得到实体内部参考点",
+        ));
+    }
+    Ok(Point3::new(
+        sum.x / count as f64,
+        sum.y / count as f64,
+        sum.z / count as f64,
+    ))
+}
+
+/// 平面面片对体积的精确贡献 `(1/3) * S·n * Area`。
+fn planar_volume_contribution(
+    brep: &Brep,
+    face: usize,
+    plane: &PlaneSurface,
+    reference: Point3,
+    tolerance: f64,
+) -> OpsResult<f64> {
+    let area = crate::surface_edit::face_area(brep, face, tolerance)?;
+    let origin = plane.origin;
+    let mut normal = plane.normal;
+    if (origin - reference).dot(normal) < 0.0 {
+        normal = -normal;
+    }
+    Ok(area * origin.to_vec3().dot(normal) / 3.0)
+}
+
+/// 非平面面片的分片 Gauss 体积贡献。
+///
+/// 曲面参数化的法向在同一张面上方向一致（拉伸/旋转/张量积 NURBS 都满足），
+/// 但可能整体朝内（例如逆时针 profile 的拉伸曲面）。因此先用「相对内部参考
+/// 点的加权定向分数」确定这张面的整体定向，再归一化积分；凹面（如圆环扇段的
+/// 内柱面）不会被逐点符号翻转，从而避免逐点定向在非星形区域出错。
+fn curved_volume_contribution(
+    brep: &Brep,
+    face: usize,
+    surface: &Surface,
+    reference: Point3,
+) -> OpsResult<f64> {
+    let (u_domain, v_domain) = face_parameter_domain(brep, face)?;
+    let u_edges = knot_edges(surface_breaks_u(surface, u_domain), u_domain);
+    let v_edges = knot_edges(surface_breaks_v(surface, v_domain), v_domain);
+    let nodes = gauss8();
+    // 第一遍：加权定向分数（权重 = 节点体积权 × |S-G| 的投影）。
+    let mut orientation_score = 0.0_f64;
+    for u_pair in u_edges.windows(2) {
+        let (u0, u1) = (u_pair[0], u_pair[1]);
+        if u1 <= u0 {
+            continue;
+        }
+        for v_pair in v_edges.windows(2) {
+            let (v0, v1) = (v_pair[0], v_pair[1]);
+            if v1 <= v0 {
+                continue;
+            }
+            let scale = (u1 - u0) * (v1 - v0) / 4.0;
+            for node_u in &nodes {
+                let u = 0.5 * (u0 + u1) + 0.5 * (u1 - u0) * node_u.x;
+                for node_v in &nodes {
+                    let v = 0.5 * (v0 + v1) + 0.5 * (v1 - v0) * node_v.x;
+                    let partials = surface_derivatives(surface, u, v)?;
+                    let normal = partials.du.cross(partials.dv);
+                    let Some(unit) = normal.normalized() else {
+                        continue;
+                    };
+                    orientation_score += (partials.point - reference).dot(unit)
+                        * node_u.weight
+                        * node_v.weight
+                        * scale;
+                }
+            }
+        }
+    }
+    if orientation_score.abs() <= 1e-14 {
+        return Err(OpsError::new(
+            "volume.orientation",
+            "曲面片相对内部参考点的定向分数为 0，无法判定内外方向",
+        ));
+    }
+    let orientation = orientation_score.signum();
+    // 第二遍：按整体定向积分 S·(S_u × S_v)。
+    let mut total = 0.0;
+    for u_pair in u_edges.windows(2) {
+        let (u0, u1) = (u_pair[0], u_pair[1]);
+        if u1 <= u0 {
+            continue;
+        }
+        for v_pair in v_edges.windows(2) {
+            let (v0, v1) = (v_pair[0], v_pair[1]);
+            if v1 <= v0 {
+                continue;
+            }
+            let scale = (u1 - u0) * (v1 - v0) / 4.0;
+            for node_u in &nodes {
+                let u = 0.5 * (u0 + u1) + 0.5 * (u1 - u0) * node_u.x;
+                for node_v in &nodes {
+                    let v = 0.5 * (v0 + v1) + 0.5 * (v1 - v0) * node_v.x;
+                    let partials = surface_derivatives(surface, u, v)?;
+                    let normal = partials.du.cross(partials.dv);
+                    if normal.length() <= 1e-300 {
+                        continue;
+                    }
+                    total += partials.point.to_vec3().dot(normal)
+                        * orientation
+                        * node_u.weight
+                        * node_v.weight
+                        * scale;
+                }
+            }
+        }
+    }
+    Ok(total / 3.0)
+}
+
+/// 闭合实体体积（散度定理）。
+///
+/// 说明：对平面端盖用 `face_area` 的精确 Green 积分；对旋转/拉伸/NURBS 侧面
+/// 在参数域的分片 8×8 Gauss 上积分 `S·(S_u × S_v) / 3`，断点取曲线结点/折线
+/// 分段，因此多段线轮廓不会跨折角积分。每张面先用「相对内部参考点的加权定向
+/// 分数」确定整体法向（同一张参数曲面的法向方向一致），再统一积分；因此凹面
+/// （空心圆柱内壁、圆环扇段）不会因逐点符号翻转而算错。
+pub fn solid_volume(brep: &Brep, tolerance: f64) -> OpsResult<f64> {
+    if !tolerance.is_finite() || tolerance <= 0.0 {
+        return Err(OpsError::new(
+            "volume.tolerance",
+            format!("体积积分容差必须是有限正数，实际 {tolerance}"),
+        ));
+    }
+    if !brep.flags.closed || brep.shells.iter().any(|shell| !shell.closed) {
+        return Err(OpsError::new(
+            "volume.open",
+            "体积只对闭合实体有意义（flags.closed=false 或存在开放 shell）",
+        ));
+    }
+    if !naked_edges(brep).is_empty() {
+        return Err(OpsError::new(
+            "volume.naked-edge",
+            "实体存在裸边（edge 使用次数 != 2），无法计算体积",
+        ));
+    }
+    let reference = interior_reference(brep)?;
+    let mut total = 0.0;
+    for face in 0..brep.faces.len() {
+        let surface = brep
+            .surfaces
+            .get(brep.faces[face].surface)
+            .ok_or_else(|| OpsError::new("volume.surface", "面曲面索引越界"))?
+            .clone();
+        match &surface {
+            Surface::Plane(plane) => {
+                total += planar_volume_contribution(brep, face, plane, reference, tolerance)?;
+            }
+            Surface::Extrusion(_) | Surface::Revolution(_) | Surface::Nurbs(_) => {
+                total += curved_volume_contribution(brep, face, &surface, reference)?;
+            }
+            other => {
+                return Err(OpsError::new(
+                    "volume.unsupported",
+                    format!(
+                        "M4.2 体积积分暂不支持曲面类型 {}（仅 plane/extrusion/revolution/nurbs）",
+                        other.kind()
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(total.abs())
+}

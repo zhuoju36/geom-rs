@@ -1223,36 +1223,174 @@ where
     )
 }
 
+/// 曲线参数方向上的结点/折线分段断点。
+///
+/// 供面积/体积的分片 Gauss 积分使用：轮廓在折角处 `|S_u × S_v|` 只有 C0，
+/// 跨折角积分会损失精度，因此在断点处拆片。
+pub(crate) fn curve_breaks(curve: &Curve) -> Vec<f64> {
+    let Some(domain) = geom_nurbs::any_domain(curve) else {
+        return Vec::new();
+    };
+    let mut breaks = vec![domain[0], domain[1]];
+    match curve {
+        Curve::Line(_) | Curve::Arc(_) => {}
+        Curve::Polyline(polyline) => {
+            let points = crate::construct::polyline_points(polyline);
+            let segments = points.len().saturating_sub(1);
+            if segments > 1 {
+                for index in 1..segments {
+                    breaks
+                        .push(domain[0] + (domain[1] - domain[0]) * index as f64 / segments as f64);
+                }
+            }
+        }
+        Curve::Nurbs(nurbs) => {
+            for knot in &nurbs.knots {
+                if *knot > domain[0] && *knot < domain[1] {
+                    breaks.push(*knot);
+                }
+            }
+        }
+    }
+    breaks.sort_by(|first, second| {
+        first
+            .partial_cmp(second)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    breaks.dedup_by(|first, second| (*first - *second).abs() <= 1e-12);
+    breaks
+}
+
+/// 曲面 u 方向断点（落在 `domain` 内部）。
+pub(crate) fn surface_breaks_u(surface: &Surface, domain: [f64; 2]) -> Vec<f64> {
+    let mut breaks: Vec<f64> = match surface {
+        Surface::Nurbs(nurbs) => nurbs.knots_u.clone(),
+        _ => Vec::new(),
+    };
+    breaks.retain(|knot| *knot > domain[0] + 1e-12 && *knot < domain[1] - 1e-12);
+    breaks.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    breaks.dedup_by(|a, b| (*a - *b).abs() <= 1e-12);
+    breaks
+}
+
+/// 曲面 v 方向断点（落在 `domain` 内部）。
+pub(crate) fn surface_breaks_v(surface: &Surface, domain: [f64; 2]) -> Vec<f64> {
+    let mut breaks: Vec<f64> = match surface {
+        Surface::Nurbs(nurbs) => nurbs.knots_v.clone(),
+        Surface::Revolution(revolution) => curve_breaks(&revolution.curve),
+        Surface::Extrusion(extrusion) => curve_breaks(&extrusion.profile),
+        _ => Vec::new(),
+    };
+    breaks.retain(|knot| *knot > domain[0] + 1e-12 && *knot < domain[1] - 1e-12);
+    breaks.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    breaks.dedup_by(|a, b| (*a - *b).abs() <= 1e-12);
+    breaks
+}
+
+/// Sutherland–Hodgman 半平面裁剪（`axis = 0` 裁 u、`1` 裁 v）。
+fn clip_half_plane(polygon: &[Uv], axis: usize, value: f64, keep_less: bool) -> Vec<Uv> {
+    if polygon.len() < 3 {
+        return Vec::new();
+    }
+    let inside = |point: Uv| {
+        if keep_less {
+            point[axis] <= value
+        } else {
+            point[axis] >= value
+        }
+    };
+    let mut result = Vec::with_capacity(polygon.len() + 1);
+    for index in 0..polygon.len() {
+        let current = polygon[index];
+        let next = polygon[(index + 1) % polygon.len()];
+        let current_inside = inside(current);
+        let next_inside = inside(next);
+        if current_inside {
+            result.push(current);
+        }
+        if current_inside != next_inside {
+            let denominator = next[axis] - current[axis];
+            if denominator.abs() > 1e-300 {
+                let t = (value - current[axis]) / denominator;
+                result.push([
+                    current[0] + (next[0] - current[0]) * t,
+                    current[1] + (next[1] - current[1]) * t,
+                ]);
+            }
+        }
+    }
+    result
+}
+
+/// 用 u/v 断点把参数多边形拆成单调小区间，避免跨折角积分。
+fn split_uv_polygon(
+    polygon: &[Uv],
+    u_breaks: &[f64],
+    v_breaks: &[f64],
+    tolerance: f64,
+) -> Vec<Vec<Uv>> {
+    let mut cells = vec![polygon.to_vec()];
+    for (axis, breaks) in [(0usize, u_breaks), (1usize, v_breaks)] {
+        for value in breaks {
+            let mut next = Vec::with_capacity(cells.len() * 2);
+            for cell in &cells {
+                for keep_less in [true, false] {
+                    let clipped = clip_half_plane(cell, axis, *value, keep_less);
+                    let cleaned = crate::uv::clean_polygon(&clipped, tolerance.max(1e-12));
+                    if cleaned.len() >= 3 {
+                        next.push(cleaned);
+                    }
+                }
+            }
+            cells = next;
+        }
+    }
+    cells
+}
+
 /// 曲面上参数多边形的数值面积 `∬|S_u × S_v| du dv`。
+///
+/// 先在曲面断点（NURBS 结点 / 拉伸-旋转轮廓的折角）处把多边形拆片，再逐片
+/// 耳切 + 7 点 Gauss；对分片多项式被积函数可以到机器精度（多段线拉伸/旋转
+/// 的侧面积即属此类）。
 fn integrate_uv_polygon(surface: &Surface, polygon: &[Uv], tolerance: f64) -> OpsResult<f64> {
-    let triangles = triangulate_uv(polygon);
-    if triangles.is_empty() {
+    let Some((minimum, maximum)) = crate::uv::bounding_box(polygon) else {
+        return Err(OpsError::new(
+            "area.degenerate",
+            "参数多边形为空，无法积分面积",
+        ));
+    };
+    let u_breaks = surface_breaks_u(surface, [minimum[0], maximum[0]]);
+    let v_breaks = surface_breaks_v(surface, [minimum[1], maximum[1]]);
+    let cells = split_uv_polygon(polygon, &u_breaks, &v_breaks, tolerance.max(1e-12));
+    let nodes = triangle_gauss_nodes();
+    let mut total = 0.0;
+    for cell in cells {
+        for triangle in triangulate_uv(&cell) {
+            let area = polygon_area(&triangle);
+            if area <= 0.0 {
+                continue;
+            }
+            let mut average = 0.0;
+            for (weight, r, s) in &nodes {
+                let u = triangle[0][0]
+                    + (triangle[1][0] - triangle[0][0]) * r
+                    + (triangle[2][0] - triangle[0][0]) * s;
+                let v = triangle[0][1]
+                    + (triangle[1][1] - triangle[0][1]) * r
+                    + (triangle[2][1] - triangle[0][1]) * s;
+                let partials = surface_derivatives(surface, u, v)?;
+                average += weight * partials.du.cross(partials.dv).length();
+            }
+            total += area * average;
+        }
+    }
+    if total <= 0.0 {
         return Err(OpsError::new(
             "area.degenerate",
             "参数多边形退化，无法三角化积分面积",
         ));
     }
-    let nodes = triangle_gauss_nodes();
-    let mut total = 0.0;
-    for triangle in triangles {
-        let area = polygon_area(&triangle);
-        if area <= 0.0 {
-            continue;
-        }
-        let mut average = 0.0;
-        for (weight, r, s) in &nodes {
-            let u = triangle[0][0]
-                + (triangle[1][0] - triangle[0][0]) * r
-                + (triangle[2][0] - triangle[0][0]) * s;
-            let v = triangle[0][1]
-                + (triangle[1][1] - triangle[0][1]) * r
-                + (triangle[2][1] - triangle[0][1]) * s;
-            let partials = surface_derivatives(surface, u, v)?;
-            average += weight * partials.du.cross(partials.dv).length();
-        }
-        total += area * average;
-    }
-    let _ = tolerance;
     Ok(total)
 }
 

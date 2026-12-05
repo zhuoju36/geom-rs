@@ -4,7 +4,69 @@
 
 ## 职责
 
-变换、控制点/节点/权重编辑、trim/延伸/join/split/explode、基础 2D/3D 偏移、子对象选择、不可变编辑模型。
+变换、控制点/节点/权重编辑、trim/延伸/join/split/explode、基础 2D 曲线偏移、
+拉伸/旋转/loft 构造与封盖实体、子对象选择、不可变编辑模型。
+
+## M4.2 状态：extrude/revolve/loft 构造 + 封盖实体 + 曲线 offset（已实现）
+
+在 M4.1 面编辑与 M3.5 网格之上，新增纯 Rust 的构造几何与平面曲线偏移（不依赖
+`geom-mesh`，不改 `geom-core` 结构体字段）：
+
+| API | 行为 |
+|---|---|
+| `extrude_surface(profile, vector)` | 直纹拉伸曲面：`S(u,v) = profile(v) + u·vector`，`u ∈ [0,1]`；profile 闭合/开放都支持；单面 + 4 trim，闭合时复用一条 seam edge |
+| `extrude_solid(profile, vector)` | 拉伸实体：侧面 + 2 个平面端盖；要求 profile 闭合、共面、无自交；闭合 shell + `solid/closed` |
+| `revolve_surface(profile, axis_origin, axis_direction, angle)` | 旋转曲面：`u ∈ (0, 2π]` 为弧度；整周时 u=0/2π 合并成 seam edge；轴必须与 profile 共面 |
+| `revolve_solid(...)` | 旋转实体：整周无端盖（闭合），部分角度时加 2 个平面端盖；profile 必须闭合、共面、不穿越轴、无自交 |
+| `loft_surface(sections)` / `loft_surface_with_options` | ≥2 截面 ruled 直纹曲面（u/v 均一次）；`Polyline` 用自身顶点、其它曲线按参数采样；点数不一致报 `loft.point-count`，可用 `LoftOptions::resample` 显式重采样；方向自动对齐，无法判定报 `loft.direction` |
+| `loft_solid(...)` / `loft_solid_with_options` | 直纹实体：侧面 + 首尾平面端盖；要求截面闭合、首尾截面共面 |
+| `solid_volume(brep, tol)` / `solid_area(brep, tol)` | 闭合实体体积/表面积：平面端盖用精确 Green 积分；拉伸/旋转/NURBS 侧面在断点处分片 8×8 Gauss 积分；`solid_area` 逐面 `face_area` |
+| `naked_edges(brep)` / `edge_trim_counts(brep)` | 拓扑水密检查：每条 edge 被多少条 trim 使用；裸边 = 使用次数 ≠ 2 |
+| `offset_curve(curve, side, distance)` / `offset_curve_with_options` | 平面曲线左/右偏移：Line/Polyline 斜接（miter）保型；Arc 半径增减；NURBS 采样 + 弦长参数化三次 B 样条插值，报告 `max_error`；自交/半径退化/非平面曲线显式报错 |
+| `OffsetSide` / `OffsetOptions` / `OffsetReport` | 偏移方向、平面法向/容差/采样数/拟合次数；报告前后长度、闭合面积、近似标志与偏差 |
+
+约定：
+
+- 构造算子是**不可变**的；失败返回 `OpsError`（稳定错误码 + 中文说明），
+  每个实体在返回前调用 `Brep::validate()`；
+- **周期/闭合 seam**：闭合截面在 v 方向的两条边界几何重合，复用同一条 edge
+  （两条 trim 方向相反）；整周旋转的 u=0/2π 也复用 seam edge。这是实体
+  「每条 edge 恰好两条 trim、无裸边」的来源；
+- 构造曲面 `flags.solid = flags.closed = false`；封盖实体 `true`，并带一个
+  `closed = true` 的 shell；
+- 平面端盖通过 `curve_to_uv_curve` 把边界仿射映射到端盖参数域（Line/Arc/
+  Polyline/NURBS 均精确），`face_area` 走解析 Green 积分；
+- 稳定错误码：`extrude.vector`、`extrude.open-profile`、`revolve.axis`、
+  `revolve.angle`、`revolve.coplanar`、`revolve.cross-axis`、
+  `revolve.open-profile`、`profile.non-planar`、`profile.self-intersection`、
+  `profile.degenerate`、`loft.section-count`、`loft.point-count`、
+  `loft.direction`、`loft.closed-mismatch`、`cap.degenerate`、
+  `volume.open`、`volume.naked-edge`、`volume.orientation`、`volume.unsupported`、
+  `offset.distance`、`offset.radius`、`offset.unsupported`、
+  `offset.self-intersection`、`offset.fit` 等。
+
+精度/性能（debug 实测，`tests/construct_solid.rs`）：
+
+- 拉伸长方体 2×3×4：体积 24、面积 52，误差 < 1e-9；
+- 圆柱 `πr²h` / `2πrh+2πr²`、半圆柱体积减半、圆锥 `πr²h/3` / `πrL+πr²`、
+  空心圆柱 `π(R²−r²)h`、圆环扇段 `α·A·形心半径`，误差均 < 1e-9；
+- 两矩形 loft 棱柱体积 24、面积 52，误差 < 1e-9；
+- 一次构造（含自交/共面检查 + `validate`）debug 实测：extrude ≈ 0.16 ms、
+  revolve ≈ 0.11 ms、loft ≈ 0.21 ms，均远低于 5 ms 目标；
+- 直线偏移长度误差 < 1e-12；圆/矩形偏移长度/面积误差 < 1e-12；NURBS 偏移
+  在 `max_error` 报告几何偏差（实测 < 1e-3）。
+
+限制：
+
+- 端盖必须是平面；`revolve`/`loft` 的闭合截面必须共面，否则报错；
+- loft 目前只实现 ruled（u/v 一次），smooth loft 留到 M4.4；非 `Polyline`
+  截面按参数均匀重采样（默认 33 站），重采样会带来弦高量级近似；
+- 曲线 offset 只支持平面曲线；NURBS 偏移返回拟合 NURBS（近似），不保持原
+  曲线次数/结点；自交不裁剪，显式报 `offset.self-intersection`；
+- `solid_volume` 面向 M4.2 构造的闭合实体（平面/拉伸/旋转/NURBS 侧面），
+  其它曲面类型返回 `volume.unsupported`；
+- 不实现 sweep/rail revolve（M4.4）与实体布尔（M4.3）；不伪造闭合——
+  拓扑不水密时 `validate` 直接报错。
 
 ## M4.1 状态：面 trim/untrim + split/join/explode + 面内孔（已实现）
 
@@ -62,6 +124,13 @@ cargo test -p geom-ops
 
 - `tests/curve_edit.rs`（21 个）：split/trim 长度守恒、跨周期、join G0、
   extend G1/曲率、reverse 往返；
+- `tests/construct_solid.rs`（15 个）：拉伸长方体/开放 profile 面积、
+  圆柱/半圆柱/圆锥/空心圆柱/圆环扇段体积面积、loft 棱柱、点数不匹配、
+  开放 profile / 零向量 / 不共面 / 角度越界 / 自交错误路径、部分旋转端盖
+  拓扑（无裸边）、构造性能；
+- `tests/curve_offset.rs`（11 个）：直线/圆/矩形/开放折线偏移的长度与面积
+  解析对拍（< 1e-12）、NURBS 偏移拟合精度、非平面曲线 unsupported、
+  超量内缩自交、距离/半径错误路径；
 - `tests/face_edit.rs`（20 个）：
   - 平面矩形 trim 成 L 形，面积 9 与解析差 < 1e-12；左右两侧互补；
   - 闭合区域 trim：保留圆内（≈πr²）/ 保留圆外（12−πr²，内环）/ 圆在面外报错；
@@ -75,11 +144,13 @@ cargo test -p geom-ops
 
 ## 未实现 / 下一步
 
-- 实体布尔/曲面-曲面求交（M4.3+）、圆角；trim 暂不保留原内环（孔请用 `add_hole`）；
+- 实体布尔/曲面-曲面求交（M4.3+）、圆角；sweep/rail revolve 与 smooth loft（M4.4）；
+  trim 暂不保留原内环（孔请用 `add_hole`）；
 - UV 环跨周期 seam 未处理；join 只支持共享边逐段一致的无孔面；
 - 闭合曲线 trim 只支持“完全在面内”的区域，不支持闭合曲线与外环相交的平面布尔；
 - trim 后的边界以折线（`curve2d` + 3D 采样）重建，曲边面积精度为采样弦高量级；
   需要解析 pcurve 精度的场景（本文件里的直边/圆孔）走精确路径；
+- 3D 曲线 offset 未实现（显式 `offset.unsupported`）；offset 自交不做裁剪；
 - 与 `bio` UI / sidecar 的导出留到 M4.x。
 
 ## 许可
