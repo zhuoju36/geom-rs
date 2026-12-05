@@ -25,10 +25,19 @@ version = "0.1.0"
 [[package]]
 name = "geom-mesh"
 version = "0.1.0"
+dependencies = [
+ "geom-core",
+ "geom-nurbs",
+ "serde_json",
+]
 
 [[package]]
 name = "geom-nurbs"
 version = "0.1.0"
+dependencies = [
+ "geom-core",
+ "serde_json",
+]
 
 [[package]]
 name = "geom-ops"
@@ -39,6 +48,9 @@ name = "geom-sidecar"
 version = "0.1.0"
 dependencies = [
  "geom-core",
+ "geom-mesh",
+ "geom-nurbs",
+ "serde",
  "serde_json",
 ]
 

@@ -1,6 +1,6 @@
 [package]
 name = "geom-sidecar"
-description = "geom-sidecar：3dm Brep 中性 JSON 规范化命令行原型（M0）"
+description = "geom-sidecar：3dm Brep 中性 JSON 规范化/三角化命令行（M2-A）"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,4 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 geom-core.workspace = true
+geom-mesh = { path = "../geom-mesh", version = "0.1.0" }
+geom-nurbs = { path = "../geom-nurbs", version = "0.1.0" }
+serde.workspace = true
 serde_json.workspace = true

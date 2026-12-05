@@ -23,7 +23,9 @@
 - 2D 曲线控制点存为 `Point3`，`z = 0`；
 - 3dm sidecar 不输出全局 edges/vertices/shells，导入后 `flags.topologyComplete=false`，
   详见仓库 `docs/schema.md`；
-- 错误码 + JSON 路径（如 `faces[2].loops[0].trims[3]`）。
+- 错误码 + JSON 路径（如 `faces[2].loops[0].trims[3]`）；
+- **有理控制点**：中性 `controlPoints` 是欧氏坐标，3dm sidecar 的齐次 `poles`
+  在导入时除以 `w`、回写时乘回 `w`（M2-A 修正，见 `docs/schema.md`）。
 
 ## 测试
 

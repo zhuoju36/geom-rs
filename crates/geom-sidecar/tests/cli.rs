@@ -146,3 +146,124 @@ fn non_brep_lines_are_skipped() {
     assert_eq!(stats["skippedLines"], 2);
     assert_eq!(stats["breps"], 1);
 }
+
+/* ───────────────────────── M2-A 三角化模式 ───────────────────────── */
+
+#[test]
+fn tessellate_mode_emits_mesh_line() {
+    let input = format!("{}\n", fixture_line());
+    let output = run(&input, &["--tessellate", "--stats"]);
+    assert!(output.status.success(), "stderr: {}", stderr_text(&output));
+    let stdout = String::from_utf8(output.stdout.clone()).expect("stdout 应为 UTF-8");
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 1, "每个 Brep 输出一行网格");
+    let value: Value = serde_json::from_str(lines[0]).expect("网格行应是 JSON");
+    assert_eq!(value["format"], "bio-geom-mesh");
+    assert_eq!(value["version"], 1);
+    let positions = value["positions"].as_array().expect("positions");
+    let normals = value["normals"].as_array().expect("normals");
+    let indices = value["indices"].as_array().expect("indices");
+    assert_eq!(positions.len(), normals.len());
+    assert!(indices
+        .iter()
+        .all(|index| index.as_array().unwrap().len() == 3));
+    assert_eq!(
+        value["triangleCount"].as_u64().unwrap() as usize,
+        indices.len()
+    );
+    assert!(value["triangleCount"].as_u64().unwrap() > 0);
+    assert_eq!(value["stats"]["faces"], 10);
+    assert_eq!(value["stats"]["skippedFaces"], 0);
+
+    let stderr = stderr_text(&output);
+    let stats: Value = serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
+    assert_eq!(stats["breps"], 1);
+    assert_eq!(stats["tessellatedBreps"], 1);
+    assert_eq!(stats["triangles"], value["triangleCount"]);
+    assert_eq!(stats["meshVertices"], positions.len());
+    assert_eq!(stats["skippedFaces"], 0);
+    assert!(stats["peakMemoryMb"].is_number());
+}
+
+#[test]
+fn tessellate_mode_respects_triangle_budget() {
+    let input = format!("{}\n", fixture_line());
+    let loose = run(
+        &input,
+        &[
+            "--tessellate",
+            "--deflection",
+            "1.0",
+            "--max-triangles",
+            "100000",
+        ],
+    );
+    let tight = run(
+        &input,
+        &[
+            "--tessellate",
+            "--deflection",
+            "1.0",
+            "--max-triangles",
+            "30",
+        ],
+    );
+    assert!(loose.status.success() && tight.status.success());
+    let loose_count: Value =
+        serde_json::from_str(String::from_utf8(loose.stdout).unwrap().trim()).unwrap();
+    let tight_count: Value =
+        serde_json::from_str(String::from_utf8(tight.stdout).unwrap().trim()).unwrap();
+    assert!(tight_count["triangleCount"].as_u64().unwrap() <= 30);
+    assert!(
+        loose_count["triangleCount"].as_u64().unwrap()
+            >= tight_count["triangleCount"].as_u64().unwrap()
+    );
+}
+
+#[test]
+fn mesh_out_writes_file_and_keeps_stdout_empty() {
+    let input = format!("{}\n", fixture_line());
+    let path = std::env::temp_dir().join(format!(
+        "geom-sidecar-mesh-{}-{}.ndjson",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let output = run(
+        &input,
+        &[
+            "--tessellate",
+            "--mesh-out",
+            path.to_str().unwrap(),
+            "--stats",
+        ],
+    );
+    assert!(output.status.success(), "stderr: {}", stderr_text(&output));
+    assert!(
+        output.stdout.is_empty(),
+        "指定 --mesh-out 时 stdout 不应有网格"
+    );
+    let text = std::fs::read_to_string(&path).expect("应生成网格文件");
+    assert_eq!(text.lines().count(), 1);
+    let value: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+    assert_eq!(value["format"], "bio-geom-mesh");
+    let stats: Value = serde_json::from_str(stderr_text(&output).lines().last().unwrap()).unwrap();
+    assert_eq!(stats["tessellatedBreps"], 1);
+    assert_eq!(stats["outputBytes"], text.len() as u64);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn tessellate_mode_batches_multiple_breps() {
+    let input = format!("{}\n{}\n", fixture_line(), fixture_line());
+    let output = run(&input, &["--tessellate", "--stats"]);
+    assert!(output.status.success(), "stderr: {}", stderr_text(&output));
+    let stderr = stderr_text(&output);
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(stdout.lines().count(), 2, "两行输入应得两行网格");
+    let stats: Value = serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
+    assert_eq!(stats["tessellatedBreps"], 2);
+    assert_eq!(stats["breps"], 2);
+}

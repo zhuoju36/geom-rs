@@ -1,6 +1,6 @@
 [package]
 name = "geom-nurbs"
-description = "NURBS 曲线/曲面算法"
+description = "NURBS 曲线/曲面求值、导数、弧长、投影、折线化、分裂与求交"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,3 +8,7 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+geom-core.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

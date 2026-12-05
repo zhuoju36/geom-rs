@@ -1,1 +1,28 @@
-#![doc = include_str!("../README.md")]
+//! `geom-mesh`：B-Rep 逐面裁剪三角化、焊接、质量检查与 LOD（M2-A）。
+//!
+//! 算法概要：
+//! 1. 每个 face 把 trim 的 2D pcurve 采样成参数域环（outer + inner）；
+//! 2. 用耳切法在参数域三角化（inner 环经桥接并入 outer，得到带孔的简单多边形）；
+//! 3. 按曲面二阶导/法向变化估计所需细分级别 `K`（全局统一，保证跨面边界顶点
+//!    在同一细分下对齐），对每个三角形做 `1→4` 均匀细分；
+//! 4. 把参数三角形映射到 3D（解析曲面或 NURBS 求值），剔除退化/翻转三角形；
+//! 5. 跨 face 按容差焊接顶点，输出 `positions / indices / normals`。
+//!
+//! 设计取舍（M2-A）：
+//! - 参数域三角化用耳切而不是约束 Delaunay：边界严格取自 pcurve，孔洞由桥接
+//!   处理，三角形覆盖区域与裁剪区域一致；
+//! - 细分用**全局** `K`：相邻面共享边在同一细分级别下参数中点一致，便于焊接；
+//!   代价是平面/低曲率面也会被细分（由 `maxTriangles` 预算约束）；
+//! - 某类面缺 2D pcurve、环退化或耳切失败时**跳过该面并记录原因**，不伪造网格；
+//! - 质量检查（洞/翻转/自交）在 [`check_mesh`] 里单独做，默认不阻塞三角化。
+
+#![forbid(unsafe_code)]
+
+pub mod mesh;
+pub mod quality;
+pub mod tessellate;
+pub mod trim;
+
+pub use mesh::{FaceStats, Mesh, MeshStats, TessellationOptions, TessellationResult};
+pub use quality::{check_mesh, MeshCheck};
+pub use tessellate::tessellate;

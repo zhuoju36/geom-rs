@@ -35,6 +35,8 @@ PY
 
 ## 注意
 
-- 原始 3dm 不提交，fixture 足以复现 M0 数字；
+- `brep-rational-circle.json`：协议 fixture（单位有理圆 + 闭合 edge），
+  用于验证 3dm 齐次 `poles` → 中性欧氏控制点；
+- 原始 3dm 不提交，fixture 足以复现 M0/M2-A 数字；
 - 3dm sidecar 解析约 35 s，fixture 生成只需一次；
 - 若 M1 扩展 sidecar 输出完整拓扑，需要重新生成 fixture 并更新期望数字。

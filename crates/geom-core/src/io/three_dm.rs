@@ -1094,11 +1094,67 @@ fn parse_surface(value: &Value, path: &str) -> Result<Surface, ThreeDmError> {
 fn parse_nurbs_surface(dto: ThreeDmNurbsSurface, path: &str) -> Result<NurbsSurface, ThreeDmError> {
     let rows = dto.poles.len();
     let columns = dto.poles.first().map_or(0, Vec::len);
-    let control_points: Vec<Vec<Point3>> = dto
-        .poles
-        .iter()
-        .map(|row| row.iter().map(|point| Point3::from_array(*point)).collect())
-        .collect();
+    if rows == 0 || columns == 0 {
+        return Err(ThreeDmError::invalid(
+            "nurbs.control-points",
+            format!("{path}.poles"),
+            "NURBS 曲面控制点网格不能为空",
+        ));
+    }
+    let rational = dto.weights.is_some();
+    let weights = dto.weights.unwrap_or_default();
+    let mut control_points: Vec<Vec<Point3>> = Vec::with_capacity(rows);
+    for (row, points) in dto.poles.iter().enumerate() {
+        if points.len() != columns {
+            return Err(ThreeDmError::invalid(
+                "nurbs.control-points",
+                format!("{path}.poles[{row}]"),
+                format!(
+                    "控制点网格不是矩形：第 {row} 行有 {} 个点，期望 {columns}",
+                    points.len()
+                ),
+            ));
+        }
+        let mut decoded = Vec::with_capacity(columns);
+        for (column, pole) in points.iter().enumerate() {
+            let weight = if rational {
+                Some(
+                    *weights
+                        .get(row)
+                        .and_then(|values| values.get(column))
+                        .ok_or_else(|| {
+                            ThreeDmError::invalid(
+                                "nurbs.weights",
+                                format!("{path}.weights[{row}][{column}]"),
+                                format!("权重网格必须与 {rows}×{columns} 控制点网格同形"),
+                            )
+                        })?,
+                )
+            } else {
+                None
+            };
+            let (point, _) = decode_homogeneous_pole(
+                pole,
+                3,
+                weight,
+                &format!("{path}.poles[{row}][{column}]"),
+            )?;
+            decoded.push(point);
+        }
+        control_points.push(decoded);
+    }
+    if rational
+        && (weights.len() != rows
+            || weights
+                .iter()
+                .any(|row_weights| row_weights.len() != columns))
+    {
+        return Err(ThreeDmError::invalid(
+            "nurbs.weights",
+            format!("{path}.weights"),
+            format!("权重网格必须与 {rows}×{columns} 控制点网格同形"),
+        ));
+    }
 
     let knots_u = expand_knots(
         &dto.knots_u,
@@ -1135,8 +1191,6 @@ fn parse_nurbs_surface(dto: ThreeDmNurbsSurface, path: &str) -> Result<NurbsSurf
         ));
     }
 
-    let rational = dto.weights.is_some();
-    let weights = dto.weights.unwrap_or_default();
     Ok(NurbsSurface {
         degree_u: dto.degree_u,
         degree_v: dto.degree_v,
@@ -1148,6 +1202,62 @@ fn parse_nurbs_surface(dto: ThreeDmNurbsSurface, path: &str) -> Result<NurbsSurf
         periodic_u: false,
         periodic_v: false,
     })
+}
+
+/// 解码 3dm sidecar 的控制点。
+///
+/// 口径（见 `docs/schema.md`）：sidecar 的 `poles` 对有理曲线/曲面是**齐次坐标**
+/// （`[w*x, w*y, (w*z)]`，可能把 `w` 追加成第 4 个分量），欧氏坐标需要除以 `w`。
+/// - `pole.len() == dimension` 且带 `weight`：坐标已乘过 `w`，除回去；
+/// - `pole.len() == dimension + 1`：最后一个分量就是 `w`；
+/// - 非有理：坐标原样使用。
+fn decode_homogeneous_pole(
+    pole: &[f64],
+    dimension: usize,
+    weight: Option<f64>,
+    path: &str,
+) -> Result<(Point3, f64), ThreeDmError> {
+    let (coordinates, weight) = if pole.len() == dimension + 1 {
+        (pole[..dimension].to_vec(), pole[dimension])
+    } else if pole.len() == dimension {
+        (pole.to_vec(), weight.unwrap_or(1.0))
+    } else {
+        return Err(ThreeDmError::invalid(
+            "value.dimension",
+            path,
+            format!(
+                "控制点维度 {} 与期望的 {dimension}（或带权重的 {}）不一致",
+                pole.len(),
+                dimension + 1
+            ),
+        ));
+    };
+    if !weight.is_finite() || weight == 0.0 {
+        return Err(ThreeDmError::invalid(
+            "nurbs.weights",
+            path,
+            format!("齐次控制点的权重必须是有限非零数，实际为 {weight}"),
+        ));
+    }
+    for (axis, value) in coordinates.iter().enumerate() {
+        if !value.is_finite() {
+            return Err(ThreeDmError::invalid(
+                "value.non-finite",
+                path,
+                format!("控制点第 {axis} 个分量必须是有限数，实际为 {value}"),
+            ));
+        }
+    }
+    let point = Point3::new(
+        coordinates[0] / weight,
+        coordinates[1] / weight,
+        if dimension == 3 {
+            coordinates[2] / weight
+        } else {
+            0.0
+        },
+    );
+    Ok((point, weight))
 }
 
 fn parse_curve(value: &Value, path: &str, dimension: usize) -> Result<Curve, ThreeDmError> {
@@ -1173,20 +1283,27 @@ fn parse_curve(value: &Value, path: &str, dimension: usize) -> Result<Curve, Thr
             "NURBS 曲线控制点不能为空",
         ));
     }
+    let rational = dto.weights.is_some();
+    if rational && dto.weights.as_ref().map_or(0, Vec::len) != dto.poles.len() {
+        return Err(ThreeDmError::invalid(
+            "nurbs.weights",
+            format!("{path}.weights"),
+            format!(
+                "权重数 {} 与控制点数 {} 不一致",
+                dto.weights.as_ref().map_or(0, Vec::len),
+                dto.poles.len()
+            ),
+        ));
+    }
     let mut control_points = Vec::with_capacity(dto.poles.len());
     for (index, pole) in dto.poles.iter().enumerate() {
-        if pole.len() != dimension {
-            return Err(ThreeDmError::invalid(
-                "value.dimension",
-                format!("{path}.poles[{index}]"),
-                format!("控制点维度 {} 与期望的 {dimension} 不一致", pole.len()),
-            ));
-        }
-        let point = if dimension == 2 {
-            Point3::new(pole[0], pole[1], 0.0)
+        let weight = if rational {
+            Some(dto.weights.as_ref().expect("rational 已确认有 weights")[index])
         } else {
-            Point3::new(pole[0], pole[1], pole[2])
+            None
         };
+        let (point, _) =
+            decode_homogeneous_pole(pole, dimension, weight, &format!("{path}.poles[{index}]"))?;
         control_points.push(point);
     }
 
@@ -1228,7 +1345,6 @@ fn parse_curve(value: &Value, path: &str, dimension: usize) -> Result<Curve, Thr
         }
     }
 
-    let rational = dto.weights.is_some();
     Ok(Curve::Nurbs(NurbsCurve {
         reversed: dto.reversed,
         degree: dto.degree,
@@ -1359,9 +1475,19 @@ fn nurbs_surface_to_value(nurbs: &NurbsSurface, path: &str) -> Result<Value, Thr
             ));
         }
         let mut row_values = Vec::with_capacity(columns);
-        for point in points {
+        for (column, point) in points.iter().enumerate() {
             ensure_finite_point(*point, path)?;
-            row_values.push(point3_value(*point));
+            let weight = if nurbs.rational {
+                nurbs.weights[row][column]
+            } else {
+                1.0
+            };
+            // sidecar 的 `poles` 是齐次坐标：回写时把欧氏控制点乘回权重。
+            row_values.push(json!([
+                point.x * weight,
+                point.y * weight,
+                point.z * weight
+            ]));
         }
         poles.push(Value::Array(row_values));
     }
@@ -1446,19 +1572,25 @@ fn curve_to_value(curve: &Curve, dimension: usize, path: &str) -> Result<Value, 
     }
 
     let mut poles = Vec::with_capacity(nurbs.control_points.len());
-    for point in &nurbs.control_points {
+    for (index, point) in nurbs.control_points.iter().enumerate() {
         ensure_finite_point(*point, path)?;
-        let value = if dimension == 2 {
-            if point.z != 0.0 {
-                return Err(ThreeDmError::invalid(
-                    "curve.2d-z",
-                    format!("{path}.controlPoints"),
-                    format!("2D 曲线控制点的 z 必须为 0，实际为 {}", point.z),
-                ));
-            }
-            json!([point.x, point.y])
+        if dimension == 2 && point.z != 0.0 {
+            return Err(ThreeDmError::invalid(
+                "curve.2d-z",
+                format!("{path}.controlPoints"),
+                format!("2D 曲线控制点的 z 必须为 0，实际为 {}", point.z),
+            ));
+        }
+        // sidecar 的 `poles` 是齐次坐标：回写时把欧氏控制点乘回权重。
+        let weight = if nurbs.rational {
+            nurbs.weights[index]
         } else {
-            point3_value(*point)
+            1.0
+        };
+        let value = if dimension == 2 {
+            json!([point.x * weight, point.y * weight])
+        } else {
+            json!([point.x * weight, point.y * weight, point.z * weight])
         };
         poles.push(value);
     }
@@ -1693,7 +1825,8 @@ struct ThreeDmNurbsSurface {
     degree_u: usize,
     #[serde(rename = "degreeV")]
     degree_v: usize,
-    poles: Vec<Vec<[f64; 3]>>,
+    /// 每行是控制点数组；有理曲面的点是齐次坐标（见 `decode_homogeneous_pole`）。
+    poles: Vec<Vec<Vec<f64>>>,
     #[serde(default)]
     weights: Option<Vec<Vec<f64>>>,
     #[serde(rename = "knotsU")]

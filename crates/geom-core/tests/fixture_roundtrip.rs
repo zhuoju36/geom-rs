@@ -445,3 +445,67 @@ fn reversed_edge_domain_roundtrips_and_keeps_orientation() {
         import_line(&serde_json::to_string(&written).unwrap()).expect("回写应能重新导入");
     assert_eq!(reimported.brep, imported.brep);
 }
+
+/* ─────────────────── 有理控制点：3dm 齐次 → 中性欧氏 ─────────────────── */
+
+#[test]
+fn rational_circle_fixture_poles_are_converted_to_euclidean() {
+    let path = fixture_path("brep-rational-circle.json");
+    let text = fs::read_to_string(path).expect("读不到有理圆 fixture");
+    let imported = import_line(text.trim()).expect("有理圆 fixture 应能导入");
+    imported.brep.validate().expect("有理圆 fixture 应通过校验");
+
+    let curve = match &imported.brep.curves[0] {
+        geom_core::Curve::Nurbs(curve) => curve,
+        other => panic!("期望 NURBS 曲线，实际 {}", other.kind()),
+    };
+    assert!(curve.rational);
+    assert_eq!(curve.degree, 2);
+    assert_eq!(curve.control_points.len(), 9);
+    assert_eq!(curve.weights.len(), 9);
+    // 3dm sidecar 的 poles 是齐次坐标；导入后应是单位圆控制点（欧氏）。
+    assert_eq!(
+        curve.control_points[0],
+        geom_core::Point3::new(1.0, 0.0, 0.0)
+    );
+    let root_half = std::f64::consts::FRAC_PI_4.cos();
+    assert!((curve.weights[1] - root_half).abs() < 1e-15);
+    assert!((curve.control_points[1] - geom_core::Point3::new(1.0, 1.0, 0.0)).length() < 1e-15);
+    assert_eq!(curve.knot_domain(), Some([0.0, 4.0]));
+
+    // 2D trim pcurve 同样除回欧氏坐标（z=0）。
+    let trim = &imported.brep.trims[0];
+    let curve_2d = match &imported.brep.curves[trim.curve_2d.expect("curve2d")] {
+        geom_core::Curve::Nurbs(curve) => curve,
+        other => panic!("期望 NURBS 2D 曲线，实际 {}", other.kind()),
+    };
+    assert_eq!(
+        curve_2d.control_points[1],
+        geom_core::Point3::new(1.0, 1.0, 0.0)
+    );
+
+    // 回写 3dm JSON 时必须乘回权重，保持 sidecar 的齐次口径。
+    let value = to_three_dm_value(&imported.brep).expect("有理圆回写应成功");
+    let poles = value["topology"]["curves"][0]["poles"]
+        .as_array()
+        .expect("topology curve poles");
+    let second = poles[1].as_array().unwrap();
+    assert!((second[0].as_f64().unwrap() - root_half).abs() < 1e-15);
+    assert!((second[1].as_f64().unwrap() - root_half).abs() < 1e-15);
+    assert!((second[2].as_f64().unwrap()).abs() < 1e-15);
+    let weights = value["topology"]["curves"][0]["weights"]
+        .as_array()
+        .unwrap();
+    assert!((weights[1].as_f64().unwrap() - root_half).abs() < 1e-15);
+
+    let legacy_poles = value["faces"][0]["loops"][0]["trims"][0]["curve2d"]["poles"]
+        .as_array()
+        .expect("legacy curve2d poles");
+    let legacy_second = legacy_poles[1].as_array().unwrap();
+    assert!((legacy_second[0].as_f64().unwrap() - root_half).abs() < 1e-15);
+    assert!((legacy_second[1].as_f64().unwrap() - root_half).abs() < 1e-15);
+
+    let reimported =
+        import_line(&serde_json::to_string(&value).unwrap()).expect("回写应能重新导入");
+    assert_eq!(reimported.brep, imported.brep);
+}

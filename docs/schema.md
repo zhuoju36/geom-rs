@@ -1,8 +1,10 @@
-# geom-core schema（v1，M1-A 完整拓扑）
+# geom-core schema（v1，M2-A）
 
 本文是 `geom-core` 中性几何 JSON 的字段规范、与 OpenNURBS `ON_Brep` 的对照、
 3dm sidecar 映射以及 M1-A 的已知缺口。实现见 `crates/geom-core`，测试见
 `crates/geom-core/tests/fixture_roundtrip.rs` 与 `crates/geom-sidecar/tests/cli.rs`。
+M2-A 新增：3dm 有理 `poles` 齐次→欧氏修正、`bio-geom-mesh` 网格行格式
+（见第 9 节）、`geom-sidecar --tessellate`。
 
 M1-A 相对 M0 的变化（**加法式**，旧 JSON 仍可解析）：
 
@@ -150,6 +152,12 @@ len(knots) = controlPoints.len() + degree + 1      // m = n + p + 1（0-based）
 
 `weights` 仅在 `rational: true` 时存在，长度等于控制点数；非有理曲线必须为空。
 
+**有理控制点口径（M2-A 修正）**：3dm sidecar `--breps/--breps-topology` 的
+`poles` 对有理曲线是 **齐次坐标**（`[w*x, w*y]` 或 `[w*x, w*y, w*z]`），权重
+另放在 `weights`；上游也允许把 `w` 追加成第 `dimension + 1` 个分量。中性层
+`controlPoints` 是**欧氏坐标**：导入时除以 `w`，回写时乘回 `w`。非有理曲线
+不带 `weights`，坐标原样使用。M1-B2 的 TS 侧同样按欧氏坐标消费。
+
 ## 4. 曲面
 
 以 `kind` 区分：
@@ -173,6 +181,8 @@ len(knotsV) = controlPoints[0].len()   + degreeV + 1
 ```
 
 `weights` 与 `controlPoints` 同形，且仅在 `rational: true` 时存在。
+`poles` 的有理口径与曲线相同：3dm sidecar 输出齐次坐标（`w` 另放在 `weights`），
+中性 `controlPoints` 存欧氏坐标（导入除以 `w`，回写乘回 `w`）。
 
 > `revolution` / `extrusion` 不在 ADR 的解析曲面清单里，但它们是 C++ sidecar
 > 实际输出的 surface 变体。为了无损 round-trip，中性层原样保留；转解析曲面或
@@ -238,7 +248,7 @@ loop.not-closed at faces[2].loops[0].trims[3]: trim 3 终点与下一条 trim 4 
 | 3dm `surface.kind` | 3dm 字段 | 中性 `Surface` |
 |---|---|---|
 | `plane` | `origin`, `normal`, `xAxis` | `PlaneSurface`（同名） |
-| `bspline` | `degreeU/V`, `poles`, `weights?`, `knotsU/V`, `multiplicitiesU/V` | `NurbsSurface`；`poles` 行优先；展开结点 |
+| `bspline` | `degreeU/V`, `poles`, `weights?`, `knotsU/V`, `multiplicitiesU/V` | `NurbsSurface`；`poles` 行优先且为齐次坐标（除以 `w`）；展开结点 |
 | `revolution` | `curve`, `axis.origin`, `axis.direction` | `RevolutionSurface` |
 | `extrusion` | `profile`, `vector` | `ExtrusionSurface` |
 
@@ -246,7 +256,7 @@ loop.not-closed at faces[2].loops[0].trims[3]: trim 3 终点与下一条 trim 4 
 
 | 3dm `curve.kind` | 3dm 字段 | 中性 `Curve` |
 |---|---|---|
-| `bspline` | `degree`, `poles`, `weights?`, `knots`, `multiplicities`, `domain`, `reversed` | `NurbsCurve` |
+| `bspline` | `degree`, `poles`, `weights?`, `knots`, `multiplicities`, `domain`, `reversed` | `NurbsCurve`；有理 `poles` 为齐次坐标（导入除以 `w`，回写乘回） |
 
 3dm sidecar 在写 brep 前把所有 2D/3D 曲线转成 NURBS。`poles` 为 2 个分量表示
 2D trim 曲线（`z=0`），3 个分量表示 3D 边曲线。`domain` 必须是结点域
@@ -366,6 +376,10 @@ fixture（`tests/fixtures/`，都来自真实 1.73 GiB 文件同一 Brep）：
 | 3dm JSON 回写再导入 | 通过 | 通过（`Brep` 逐字段相等） |
 | 校验 | 通过 | 通过 |
 
+M2-A 另加 `tests/fixtures/brep-rational-circle.json`：单位圆（degree 2、9 个
+齐次控制点 + 权重、闭合 edge），用于验证“导入除以 w、回写乘回 w”与有理曲线
+求值/弧长；它不对应真实 3dm 文件，是协议 fixture。
+
 ## 7. 已知缺口 / 边界（M1-A 之后）
 
 1. **3dm 二进制写回未实现**（M1-B）：当前只回写 sidecar JSON，不写 `.3dm`。
@@ -395,3 +409,54 @@ fixture（`tests/fixtures/`，都来自真实 1.73 GiB 文件同一 Brep）：
 - 文档 v9 的 `brep` 对象复用本 schema，补 mesh 缓存/文档属性；
 - `bio-geom` TS 包按本 schema 生成类型与校验；
 - 增加 50 模型 round-trip 黄金回归与 OCCT 差分。
+
+
+## 9. 网格格式（M2-A，`bio-geom-mesh` v1）
+
+`geom-sidecar --tessellate` 每个输入 Brep 输出一行：
+
+```json
+{
+  "format": "bio-geom-mesh",
+  "version": 1,
+  "positions": [[x, y, z], ...],
+  "normals": [[nx, ny, nz], ...],
+  "indices": [[i0, i1, i2], ...],
+  "triangleCount": 28,
+  "stats": {
+    "faces": 10,
+    "skippedFaces": 0,
+    "refinementLevel": 0,
+    "weldedVertices": 32,
+    "elapsedMs": 8
+  }
+}
+```
+
+| 字段 | 说明 |
+|---|---|
+| `format` | 固定 `"bio-geom-mesh"` |
+| `version` | 当前 `1` |
+| `positions` | `Point3[]`，顶点坐标（模型单位） |
+| `normals` | `Vec3[]`，与 positions 同长；面积加权顶点法向，已归一化 |
+| `indices` | `[u32;3][]`，逆时针为正面；跨面焊接后共享下标 |
+| `triangleCount` | `indices.length` |
+| `stats.skippedFaces` | 显式跳过的面数（原因见 stderr 警告） |
+| `stats.refinementLevel` | 全局 1→4 细分轮数 `K` |
+| `stats.weldedVertices` | 焊接合并掉的顶点数 |
+| `stats.elapsedMs` | 该 Brep 三角化耗时 |
+
+网格不写入中性 Brep 文档；`bio-geom` v1 Brep 仍只描述几何/拓扑。M2-B 的
+文档 v9 再决定 mesh 缓存字段。三角化失败的面不会伪造三角形：`skippedFaces > 0`
+且 stderr 有 `faces[i] ...` 原因；调用方应把该 Brep 视为部分网格。
+
+### 9.1 参数域约定
+
+- 解析曲面 `(u,v)`：
+  - plane：`origin + u*xAxis + v*(normal × xAxis)`；
+  - cylinder：`origin + r(cos u·x + sin u·y) + v·axis`，u∈[0,2π]；
+  - sphere：`center + r(cos v·(cos u·X + sin u·Y) + sin v·Z)`，v∈[-π/2,π/2]；
+  - torus：`center + (R + r cos v)(cos u·x + sin u·y) + r sin v·axis`，u/v∈[0,2π]；
+  - cone/revolution/extrusion 见 `geom-nurbs::surface` 文档。
+- NURBS 曲面用结点域；`periodicU/V` 为真时 `(u,v)` 按周期平移。
+- trim 的 `curve2d` 必须是参数域曲线；M2-A 缺少 2D pcurve 的面会跳过。
