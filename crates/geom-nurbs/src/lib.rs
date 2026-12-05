@@ -18,6 +18,8 @@
 //! - P1：曲线-曲线求交（区间/折线初值 + Newton 精化），报告残差；
 //! - M4.0：曲线-曲面求交（自适应折线 + 曲面 u/v 网格/BVH 粗筛 + 3×3
 //!   Newton/LM 精化；相切/奇异标 `transverse=false`，重合只给 warning）。
+//! - M4.3：曲面-曲面求交（解析优先：plane-plane/cylinder/cone/sphere/torus、
+//!   sphere-sphere、cylinder-cylinder；一般曲面显式 `unsupported`，M5 再做）。
 //!
 //! 限制：
 //! - 曲线-曲面求交只枚举离散横截/相切点；曲线整体落在曲面上（重合）不返回
@@ -36,6 +38,7 @@ pub mod gauss;
 pub mod intersect;
 pub mod knot;
 pub mod surface;
+pub mod surface_surface;
 
 pub use curve::{
     adaptive_polyline, any_domain, arc_length, arc_length_between, closest_point, curve_domain,
@@ -51,4 +54,8 @@ pub use intersect::{intersect_curves, CurveCurveHit, IntersectionOptions};
 pub use knot::{insert_knot, insert_knot_times, split};
 pub use surface::{
     area, evaluate_surface, surface_derivatives, surface_domain, surface_normal, SurfacePartials,
+};
+pub use surface_surface::{
+    intersect_surface_surface, supports_surface_surface, IntersectionCurve, SsAnalytic,
+    SsCurveKind, SsOptions, SsResult, SsSample,
 };

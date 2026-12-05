@@ -1,6 +1,7 @@
 # geom-nurbs
 
-自研 NURBS 曲线/曲面求值、微分与求交基础库（M2-A 求值，M4.0 增加曲线-曲面求交）。
+自研 NURBS 曲线/曲面求值、微分与求交基础库（M2-A 求值，M4.0 曲线-曲面求交，
+M4.3 增加解析曲面-曲面求交）。
 
 ## 内容
 
@@ -12,6 +13,7 @@
 | `knot` | Boehm 结点插入、曲线分裂（有理曲线在齐次空间做） |
 | `intersect` | 曲线-曲线求交（折线区间 + 2×2 Newton，报告残差；P1） |
 | `curve_surface` | 曲线-曲面求交（M4.0）：自适应折线 + 曲面 u/v 网格/BVH 粗筛 → 3×3 Newton/LM 精化 → 去重/相切判定；返回残差、切向、法向、`transverse` 与 warning |
+| `surface_surface` | 曲面-曲面求交（M4.3，解析优先）：plane-plane/cylinder/cone/sphere/torus、sphere-sphere、cylinder-cylinder；输出参数化点列（每点带两张曲面的 `u/v`）、闭环/开链、`max_distance`/`tangent_error`/`approximate` 与 warning；NURBS/一般曲面显式 `unsupported` |
 
 ## 有理控制点
 
@@ -43,6 +45,55 @@ for hit in hits {
   不伪造交点。
 
 诊断信息用 `intersect_curve_surface_report`（`hits`/`warnings`/`candidates`）。
+
+
+## 曲面-曲面求交（M4.3，解析优先）
+
+```rust
+use geom_nurbs::{intersect_surface_surface, SsOptions};
+
+let result = intersect_surface_surface(&first, &second, &SsOptions::default());
+if !result.supported {
+    // 交给上层回退 OCCT（M5 再做 NURBS S-S）
+}
+for curve in &result.curves {
+    // curve.kind / closed / bounded / approximate / analytic
+    // curve.points: 每点 { point, u1, v1, u2, v2, distance }
+    // curve.max_distance（≤ tolerance，默认 1e-8）、curve.tangent_error、
+    // curve.surface_normal_angle、curve.length
+}
+```
+
+| 组合 | 结果 | 类型/闭式 |
+|---|---|---|
+| plane-plane | 直线 / 平行无交 / 重合 warning | 闭式 |
+| plane-cylinder | 圆（⊥轴）/ 椭圆（斜截）/ 2 条母线（平行轴）/ 相切 1 条母线 | 闭式 |
+| plane-cone | 圆/椭圆（闭式采样）；过顶点 → 2 条母线；双曲线/抛物线 → 截断 + `unbounded` warning | 采样 |
+| plane-sphere | 圆（含大圆）/ 相切点 warning | 闭式 |
+| plane-torus | v 的闭式解按 u 追踪（0/1/2 支），四次曲线 | 采样 |
+| sphere-sphere | 圆 / 相切点 / 同心 warning | 闭式 |
+| cylinder-cylinder 同轴 | 异半径无交；同半径 → 重合 warning | 闭式 |
+| cylinder-cylinder 平行异轴 | 0/1/2 条母线（相切 1 条） | 闭式 |
+| cylinder-cylinder 相交轴 | v 的二次方程解 + 分支追踪，`approximate=true` | 采样 |
+| 其它（NURBS/旋转/拉伸/一般解析对） | `supported=false` + `unsupported` warning | M5 |
+
+约定与精度：
+
+- 参数化与 `evaluate_surface` 完全一致；每个采样点重新求值两张曲面，
+  `max_distance` 是本机实测的 `|S1−S2|`（解析曲线 ~1e-15，默认容差 1e-8）；
+- 闭曲线 `closed=true` 且点列不重复首点（长度包含闭合弦）；无界直线
+  `bounded=false`，点列只是代表段；
+- 相切/重合/平行不会伪造曲线：只给前缀稳定的 warning
+  （`tangent`/`tangential`/`coincident`/`parallel`/`unbounded`/`approximate`/
+  `unsupported`/`invalid-surface`）；
+- `approximate=true` 表示“拓扑靠参数采样/分支追踪、几何没有闭式描述”，
+  采样点仍满足 `max_distance ≤ tolerance`；
+- plane-cone 的无界分支按 `SsOptions::max_extent` 截断并明确 warning。
+
+测试见 `tests/surface_surface.rs`（25 个）：平面-平面、平面-圆柱（圆/椭圆/母线/
+相切/无交）、平面-球、球-球、平面-圆锥（圆/母线/双曲线截断）、平面-圆环
+（两圆/相切单圆/偏移两圆）、圆柱-圆柱（同轴/平行/相交轴）、支持矩阵、
+NURBS 显式 `unsupported`、长度/半径/参数对拍、交换顺序一致性。
 
 ## 测试与精度
 

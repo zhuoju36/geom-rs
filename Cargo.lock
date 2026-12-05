@@ -5,6 +5,11 @@ version = 3
 [[package]]
 name = "geom-adv"
 version = "0.1.0"
+dependencies = [
+ "geom-core",
+ "geom-nurbs",
+ "geom-ops",
+]
 
 [[package]]
 name = "geom-brep"
