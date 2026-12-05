@@ -11,8 +11,10 @@
 //! 周期曲线：参数自动按一个周期取模；非周期曲线把参数夹到结点域内，便于三角化
 //! 在边界上安全求值。
 
+use std::f64::consts::FRAC_PI_2;
+
 use geom_core::math::{Point3, Vec3};
-use geom_core::NurbsCurve;
+use geom_core::{ArcCurve, Curve, LineCurve, NurbsCurve, PolylineCurve};
 
 use crate::basis::{basis_derivatives, basis_functions, find_span, nonzero_spans};
 use crate::error::{NurbsError, NurbsResult};
@@ -187,13 +189,22 @@ pub fn evaluate(curve: &NurbsCurve, parameter: f64) -> NurbsResult<Point3> {
     let span = find_span(control_count - 1, degree, u, &curve.knots);
     let mut basis = vec![0.0; degree + 1];
     basis_functions(span, u, degree, &curve.knots, &mut basis);
-    let points = homogeneous_points(curve);
+    // 只取当前 span 的 p+1 个控制点：周期曲线的控制点可能很多，
+    // 每次求值都构造整条齐次控制点会带来不必要的分配。
     let mut numerator = [0.0_f64; 4];
     for (index, value) in basis.iter().enumerate() {
-        let point = points[span - degree + index];
-        for axis in 0..4 {
-            numerator[axis] += value * point[axis];
-        }
+        let control = span - degree + index;
+        let weight = if curve.rational {
+            curve.weights[control]
+        } else {
+            1.0
+        };
+        let point = curve.control_points[control];
+        let factor = value * weight;
+        numerator[0] += factor * point.x;
+        numerator[1] += factor * point.y;
+        numerator[2] += factor * point.z;
+        numerator[3] += factor;
     }
     if numerator[3] == 0.0 {
         return Err(NurbsError::new(
@@ -219,15 +230,22 @@ pub fn derivatives(curve: &NurbsCurve, parameter: f64, order: usize) -> NurbsRes
     let control_count = curve.control_points.len();
     let span = find_span(control_count - 1, degree, u, &curve.knots);
     let basis_derivatives = basis_derivatives(span, u, degree, order, &curve.knots);
-    let points = homogeneous_points(curve);
 
-    // A^(k)（齐次）。
+    // A^(k)（齐次）；同样只展开当前 span 的 p+1 个控制点。
     let mut homogeneous = vec![[0.0_f64; 4]; order + 1];
-    for k in 0..=order {
-        for (index, value) in basis_derivatives[k].iter().enumerate() {
-            let point = points[span - degree + index];
+    for (index, _) in basis_derivatives[0].iter().enumerate() {
+        let control = span - degree + index;
+        let weight = if curve.rational {
+            curve.weights[control]
+        } else {
+            1.0
+        };
+        let point = curve.control_points[control];
+        let local = [point.x * weight, point.y * weight, point.z * weight, weight];
+        for (k, row) in basis_derivatives.iter().enumerate() {
+            let value = row[index];
             for axis in 0..4 {
-                homogeneous[k][axis] += value * point[axis];
+                homogeneous[k][axis] += value * local[axis];
             }
         }
     }
@@ -652,4 +670,227 @@ pub fn is_closed(curve: &NurbsCurve, scale: f64) -> NurbsResult<bool> {
     let start = evaluate(curve, domain[0])?;
     let end = evaluate(curve, domain[1])?;
     Ok(start.distance_to(end) <= scale.max(1e-12))
+}
+
+/* ─────────────── 任意曲线（Line/Arc/Polyline/Nurbs）统一入口 ─────────────── */
+//
+// 编辑算子与曲线-曲面求交都面向 `geom_core::Curve`：这里给出统一的参数域、
+// 求值/切向与「转成 NURBS」的入口，避免每个算子各自重复 match。
+// 约定：`reversed` 只表示使用方向，不改变几何自然参数化；求值/求交按自然方向。
+
+/// 折线实际参与求值的点列：`closed` 为真且首末点不重合时补上闭合点。
+fn polyline_points(polyline: &PolylineCurve) -> Vec<Point3> {
+    let mut points = polyline.points.clone();
+    if polyline.closed {
+        if let (Some(first), Some(last)) = (points.first().copied(), points.last().copied()) {
+            if first.distance_to(last) > 0.0 {
+                points.push(first);
+            }
+        }
+    }
+    points
+}
+
+/// 曲线的自然参数域：Line/Polyline 为 `[0,1]`，Arc 为角度区间，NURBS 为结点域。
+///
+/// 返回 `None` 表示曲线结构非法（例如结点数不足）；需要错误信息时用
+/// [`to_nurbs`] 或 [`crate::curve::curve_domain`]。
+pub fn any_domain(curve: &Curve) -> Option<[f64; 2]> {
+    match curve {
+        Curve::Line(_) => Some([0.0, 1.0]),
+        Curve::Arc(arc) => Some([arc.start_angle, arc.end_angle]),
+        Curve::Polyline(_) => Some([0.0, 1.0]),
+        Curve::Nurbs(nurbs) => curve_domain(nurbs).ok(),
+    }
+}
+
+/// 任意曲线求值。Line/Polyline 参数夹到 `[0,1]`，Arc 按角度直接求值。
+pub fn evaluate_any(curve: &Curve, parameter: f64) -> NurbsResult<Point3> {
+    if !parameter.is_finite() {
+        return Err(NurbsError::new("curve.parameter", "参数必须是有限数"));
+    }
+    match curve {
+        Curve::Line(line) => {
+            let t = parameter.clamp(0.0, 1.0);
+            Ok(line.start.lerp(line.end, t))
+        }
+        Curve::Arc(arc) => Ok(arc.point_at(parameter)),
+        Curve::Polyline(polyline) => {
+            let points = polyline_points(polyline);
+            match points.len() {
+                0 => Err(NurbsError::new("curve.empty", "折线没有点")),
+                1 => Ok(points[0]),
+                count => {
+                    let segments = count - 1;
+                    let scaled = parameter.clamp(0.0, 1.0) * segments as f64;
+                    let index = (scaled.floor() as usize).min(segments - 1);
+                    let local = scaled - index as f64;
+                    Ok(points[index].lerp(points[index + 1], local))
+                }
+            }
+        }
+        Curve::Nurbs(nurbs) => evaluate(nurbs, parameter),
+    }
+}
+
+/// 任意曲线的一阶切向量（未单位化）。
+pub fn tangent_any(curve: &Curve, parameter: f64) -> NurbsResult<Vec3> {
+    match curve {
+        Curve::Line(line) => Ok(line.end - line.start),
+        Curve::Arc(arc) => Ok(arc.x_axis * (-arc.radius * parameter.sin())
+            + arc.normal.cross(arc.x_axis) * (arc.radius * parameter.cos())),
+        Curve::Polyline(polyline) => {
+            let points = polyline_points(polyline);
+            if points.len() < 2 {
+                return Ok(Vec3::ZERO);
+            }
+            let segments = points.len() - 1;
+            let scaled = parameter.clamp(0.0, 1.0) * segments as f64;
+            let index = (scaled.floor() as usize).min(segments - 1);
+            Ok((points[index + 1] - points[index]) * segments as f64)
+        }
+        Curve::Nurbs(nurbs) => Ok(derivatives(nurbs, parameter, 1)?[1]),
+    }
+}
+
+/// 把任意曲线转成 NURBS：
+/// - `Line`/`Polyline` → 一次 NURBS（结点域均为 `[0,1]`，折线闭合时补闭合点）；
+/// - `Arc` → 有理二次 NURBS，按 ≤ 90° 分段（每段是精确圆弧，
+///   `P1 = P0 + P'(θ0)·tan(Δ/2)`、权重 `cos(Δ/2)`）；
+/// - `Nurbs` → 校验后原样返回。
+///
+/// 圆弧转换假设 `x_axis`/`normal` 单位正交（OpenNURBS 语义）；若轴被缩放，
+/// 结果仍按 `point_at` 的解析轨迹构造，但不再是有理精确表示。
+pub fn to_nurbs(curve: &Curve) -> NurbsResult<NurbsCurve> {
+    match curve {
+        Curve::Line(line) => line_to_nurbs(line),
+        Curve::Arc(arc) => arc_to_nurbs(arc),
+        Curve::Polyline(polyline) => polyline_to_nurbs(polyline),
+        Curve::Nurbs(nurbs) => {
+            curve_domain(nurbs)?;
+            Ok(nurbs.clone())
+        }
+    }
+}
+
+fn line_to_nurbs(line: &LineCurve) -> NurbsResult<NurbsCurve> {
+    if line.start.distance_to(line.end) <= 0.0 {
+        return Err(NurbsError::new(
+            "curve.degenerate",
+            "直线起止点重合，无法表示几何",
+        ));
+    }
+    Ok(NurbsCurve {
+        reversed: line.reversed,
+        degree: 1,
+        knots: vec![0.0, 0.0, 1.0, 1.0],
+        control_points: vec![line.start, line.end],
+        weights: Vec::new(),
+        rational: false,
+        closed: false,
+        periodic: false,
+    })
+}
+
+fn polyline_to_nurbs(polyline: &PolylineCurve) -> NurbsResult<NurbsCurve> {
+    let points = polyline_points(polyline);
+    if points.len() < 2 {
+        return Err(NurbsError::new(
+            "curve.degenerate",
+            "折线少于 2 个点，无法表示几何",
+        ));
+    }
+    let count = points.len();
+    let mut knots = Vec::with_capacity(count + 2);
+    knots.push(0.0);
+    knots.push(0.0);
+    for index in 1..count - 1 {
+        knots.push(index as f64 / (count - 1) as f64);
+    }
+    knots.push(1.0);
+    knots.push(1.0);
+    Ok(NurbsCurve {
+        reversed: polyline.reversed,
+        degree: 1,
+        knots,
+        control_points: points,
+        weights: Vec::new(),
+        rational: false,
+        closed: polyline.closed,
+        periodic: false,
+    })
+}
+
+fn arc_to_nurbs(arc: &ArcCurve) -> NurbsResult<NurbsCurve> {
+    if !arc.radius.is_finite() || arc.radius <= 0.0 {
+        return Err(NurbsError::new(
+            "curve.arc-radius",
+            format!("圆弧半径必须是有限正数，实际为 {}", arc.radius),
+        ));
+    }
+    if !arc.start_angle.is_finite() || !arc.end_angle.is_finite() {
+        return Err(NurbsError::new("curve.arc-angle", "圆弧起止角必须是有限数"));
+    }
+    if arc.normal.length_squared() <= 0.0 || !arc.normal.is_finite() {
+        return Err(NurbsError::new(
+            "curve.arc-normal",
+            "圆弧 normal 必须是有限非零向量",
+        ));
+    }
+    if arc.x_axis.length_squared() <= 0.0 || !arc.x_axis.is_finite() {
+        return Err(NurbsError::new(
+            "curve.arc-axis",
+            "圆弧 x_axis 必须是有限非零向量",
+        ));
+    }
+    let sweep = arc.end_angle - arc.start_angle;
+    if sweep.abs() <= f64::EPSILON {
+        return Err(NurbsError::new(
+            "curve.degenerate",
+            "圆弧起止角相同，无法表示几何",
+        ));
+    }
+    let y_axis = arc.normal.cross(arc.x_axis);
+    let point = |angle: f64| arc.point_at(angle);
+    let derivative =
+        |angle: f64| arc.x_axis * (-arc.radius * angle.sin()) + y_axis * (arc.radius * angle.cos());
+
+    let segment_count = ((sweep.abs() / (FRAC_PI_2 + 1e-12)).ceil() as usize).max(1);
+    let delta = sweep / segment_count as f64;
+    let mut control_points = Vec::with_capacity(2 * segment_count + 1);
+    let mut weights = Vec::with_capacity(2 * segment_count + 1);
+    control_points.push(point(arc.start_angle));
+    weights.push(1.0);
+    for index in 0..segment_count {
+        let angle = arc.start_angle + delta * index as f64;
+        let next_angle = angle + delta;
+        let middle_weight = (0.5 * delta).cos();
+        // 两端切线的交点：P0 + P'(θ0)·tan(Δ/2)。
+        let handle = point(angle) + derivative(angle) * (0.5 * delta).tan();
+        control_points.push(handle);
+        weights.push(middle_weight);
+        control_points.push(point(next_angle));
+        weights.push(1.0);
+    }
+
+    let mut knots = Vec::with_capacity(2 * segment_count + 4);
+    knots.extend_from_slice(&[0.0, 0.0, 0.0]);
+    for index in 1..segment_count {
+        knots.push(index as f64);
+        knots.push(index as f64);
+    }
+    let end = segment_count as f64;
+    knots.extend_from_slice(&[end, end, end]);
+
+    let closed = control_points[0].distance_to(*control_points.last().unwrap()) <= 1e-12;
+    Ok(NurbsCurve {
+        reversed: arc.reversed,
+        degree: 2,
+        knots,
+        control_points,
+        weights,
+        rational: true,
+        closed,
+        periodic: false,
+    })
 }

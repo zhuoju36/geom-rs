@@ -1,4 +1,5 @@
-//! `geom-nurbs`：自研的 NURBS 求值/微分/积分基础库（M2-A）。
+//! `geom-nurbs`：自研的 NURBS 求值/微分/积分与求交基础库
+//! （M2-A 求值 + M4.0 曲线-曲面求交）。
 //!
 //! 设计边界：
 //! - **净室实现**：算法来自公开的 B-spline/NURBS 数学定义（de Boor、Boehm
@@ -14,10 +15,14 @@
 //! - 曲面：de Boor 求值、u/v 偏导、法向、面积（Gauss）、周期处理；
 //!   `plane/cylinder/cone/sphere/torus/revolution/extrusion` 也提供解析参数化，
 //!   供三角化裁剪使用；
-//! - P1：曲线-曲线求交（区间/折线初值 + Newton 精化），报告残差。
+//! - P1：曲线-曲线求交（区间/折线初值 + Newton 精化），报告残差；
+//! - M4.0：曲线-曲面求交（自适应折线 + 曲面 u/v 网格/BVH 粗筛 + 3×3
+//!   Newton/LM 精化；相切/奇异标 `transverse=false`，重合只给 warning）。
 //!
-//! 限制（M2-A）：
-//! - 曲线求交只保证横截相交；相切/重合交线不保证能枚举；
+//! 限制：
+//! - 曲线-曲面求交只枚举离散横截/相切点；曲线整体落在曲面上（重合）不返回
+//!   连续交线；部分重合/极端相切跳过并计入 warning，不伪造交点；
+//! - 曲线-曲线求交只保证横截相交；相切/重合交线不保证能枚举；
 //! - 面积只对张量积参数域做积分，裁剪区域由调用方给参数矩形；
 //! - `cone` 的参数化沿用 OpenNURBS 的 `(u, v)` 约定，未在真实 3dm 上验证。
 
@@ -25,6 +30,7 @@
 
 pub mod basis;
 pub mod curve;
+pub mod curve_surface;
 pub mod error;
 pub mod gauss;
 pub mod intersect;
@@ -32,8 +38,13 @@ pub mod knot;
 pub mod surface;
 
 pub use curve::{
-    adaptive_polyline, arc_length, arc_length_between, closest_point, curve_domain, derivatives,
-    evaluate, CurvePolyline, CurveProjection, PolylineOptions, ProjectionOptions,
+    adaptive_polyline, any_domain, arc_length, arc_length_between, closest_point, curve_domain,
+    derivatives, evaluate, evaluate_any, tangent_any, to_nurbs, CurvePolyline, CurveProjection,
+    PolylineOptions, ProjectionOptions,
+};
+pub use curve_surface::{
+    intersect_curve_surface, intersect_curve_surface_report, CurveSurfaceHit, IntersectError,
+    IntersectOptions, IntersectReport,
 };
 pub use error::{NurbsError, NurbsResult};
 pub use intersect::{intersect_curves, CurveCurveHit, IntersectionOptions};

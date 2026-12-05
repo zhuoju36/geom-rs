@@ -1,6 +1,6 @@
 [package]
 name = "geom-ops"
-description = "基础几何编辑算子"
+description = "基础几何编辑算子（M4.0：曲线 split/trim/join/extend/reverse）"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,3 +8,5 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+geom-core.workspace = true
+geom-nurbs = { path = "../geom-nurbs", version = "0.1.0" }

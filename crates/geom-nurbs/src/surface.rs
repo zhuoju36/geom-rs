@@ -9,12 +9,10 @@
 
 use std::f64::consts::{FRAC_PI_2, TAU};
 
-use geom_core::curve::Curve;
 use geom_core::math::{Point3, Vec3};
 use geom_core::surface::{NurbsSurface, Surface};
 
 use crate::basis::{basis_derivatives, basis_functions, find_span, nonzero_spans};
-use crate::curve::{curve_domain, derivatives as nurbs_curve_derivatives, evaluate};
 use crate::error::{NurbsError, NurbsResult};
 use crate::gauss::{gauss_legendre, integrate};
 
@@ -48,11 +46,11 @@ pub fn surface_domain(surface: &Surface) -> Option<([f64; 2], [f64; 2])> {
         )),
         Surface::Revolution(revolution) => Some((
             [0.0, TAU],
-            curve_any_domain(&revolution.curve).unwrap_or([0.0, 1.0]),
+            crate::curve::any_domain(&revolution.curve).unwrap_or([0.0, 1.0]),
         )),
         Surface::Extrusion(extrusion) => Some((
             [f64::NEG_INFINITY, f64::INFINITY],
-            curve_any_domain(&extrusion.profile).unwrap_or([0.0, 1.0]),
+            crate::curve::any_domain(&extrusion.profile).unwrap_or([0.0, 1.0]),
         )),
     }
 }
@@ -136,12 +134,12 @@ pub fn evaluate_surface(surface: &Surface, u: f64, v: f64) -> NurbsResult<Point3
         Surface::Nurbs(nurbs) => nurbs_surface_evaluate(nurbs, u, v),
         Surface::Revolution(revolution) => {
             let axis = unit(revolution.axis_direction, "revolution.axisDirection")?;
-            let profile = evaluate_curve_any(&revolution.curve, v)?;
+            let profile = crate::curve::evaluate_any(&revolution.curve, v)?;
             let rotated = rotate_around_axis(profile - revolution.axis_origin, axis, u);
             Ok(revolution.axis_origin + rotated)
         }
         Surface::Extrusion(extrusion) => {
-            let point = evaluate_curve_any(&extrusion.profile, v)?;
+            let point = crate::curve::evaluate_any(&extrusion.profile, v)?;
             Ok(point + extrusion.vector * u)
         }
     }
@@ -217,8 +215,9 @@ pub fn surface_derivatives(surface: &Surface, u: f64, v: f64) -> NurbsResult<Sur
         Surface::Revolution(revolution) => {
             let axis = unit(revolution.axis_direction, "revolution.axisDirection")?;
             let profile_parameter = v;
-            let profile = evaluate_curve_any(&revolution.curve, profile_parameter)?;
-            let profile_derivative = derivative_curve_any(&revolution.curve, profile_parameter)?;
+            let profile = crate::curve::evaluate_any(&revolution.curve, profile_parameter)?;
+            let profile_derivative =
+                crate::curve::tangent_any(&revolution.curve, profile_parameter)?;
             let relative = profile - revolution.axis_origin;
             let rotated = rotate_around_axis(relative, axis, u);
             let rotated_derivative = rotate_around_axis(profile_derivative, axis, u);
@@ -229,11 +228,11 @@ pub fn surface_derivatives(surface: &Surface, u: f64, v: f64) -> NurbsResult<Sur
             })
         }
         Surface::Extrusion(extrusion) => {
-            let profile = evaluate_curve_any(&extrusion.profile, v)?;
+            let profile = crate::curve::evaluate_any(&extrusion.profile, v)?;
             Ok(SurfacePartials {
                 point: profile + extrusion.vector * u,
                 du: extrusion.vector,
-                dv: derivative_curve_any(&extrusion.profile, v)?,
+                dv: crate::curve::tangent_any(&extrusion.profile, v)?,
             })
         }
     }
@@ -342,28 +341,6 @@ fn validate_nurbs_surface(nurbs: &NurbsSurface) -> NurbsResult<()> {
     Ok(())
 }
 
-fn nurbs_homogeneous(nurbs: &NurbsSurface) -> Vec<Vec<[f64; 4]>> {
-    nurbs
-        .control_points
-        .iter()
-        .enumerate()
-        .map(|(row, points)| {
-            points
-                .iter()
-                .enumerate()
-                .map(|(column, point)| {
-                    let weight = if nurbs.rational {
-                        nurbs.weights[row][column]
-                    } else {
-                        1.0
-                    };
-                    [point.x * weight, point.y * weight, point.z * weight, weight]
-                })
-                .collect()
-        })
-        .collect()
-}
-
 fn nurbs_surface_evaluate(nurbs: &NurbsSurface, u: f64, v: f64) -> NurbsResult<Point3> {
     validate_nurbs_surface(nurbs)?;
     let rows = nurbs.control_points.len();
@@ -374,16 +351,23 @@ fn nurbs_surface_evaluate(nurbs: &NurbsSurface, u: f64, v: f64) -> NurbsResult<P
     let mut basis_v = vec![0.0; nurbs.degree_v + 1];
     basis_functions(span_u, u, nurbs.degree_u, &nurbs.knots_u, &mut basis_u);
     basis_functions(span_v, v, nurbs.degree_v, &nurbs.knots_v, &mut basis_v);
-    let points = nurbs_homogeneous(nurbs);
+    // 只展开当前 span 的 (p+1)×(q+1) 个控制点，避免每次求值构造整张齐次网格。
     let mut numerator = [0.0_f64; 4];
     for (i, bu) in basis_u.iter().enumerate() {
-        let row = &points[span_u - nurbs.degree_u + i];
+        let row = span_u - nurbs.degree_u + i;
         for (j, bv) in basis_v.iter().enumerate() {
-            let point = row[span_v - nurbs.degree_v + j];
-            let factor = bu * bv;
-            for axis in 0..4 {
-                numerator[axis] += factor * point[axis];
-            }
+            let column = span_v - nurbs.degree_v + j;
+            let weight = if nurbs.rational {
+                nurbs.weights[row][column]
+            } else {
+                1.0
+            };
+            let point = nurbs.control_points[row][column];
+            let factor = bu * bv * weight;
+            numerator[0] += factor * point.x;
+            numerator[1] += factor * point.y;
+            numerator[2] += factor * point.z;
+            numerator[3] += factor;
         }
     }
     if numerator[3] == 0.0 {
@@ -407,35 +391,29 @@ fn nurbs_surface_partials(nurbs: &NurbsSurface, u: f64, v: f64) -> NurbsResult<S
     let span_v = find_span(columns - 1, nurbs.degree_v, v, &nurbs.knots_v);
     let basis_u = basis_derivatives(span_u, u, nurbs.degree_u, 1, &nurbs.knots_u);
     let basis_v = basis_derivatives(span_v, v, nurbs.degree_v, 1, &nurbs.knots_v);
-    let points = nurbs_homogeneous(nurbs);
-
     let mut a00 = [0.0_f64; 4];
     let mut a10 = [0.0_f64; 4];
     let mut a01 = [0.0_f64; 4];
     for (i, value_u) in basis_u[0].iter().enumerate() {
-        let row = &points[span_u - nurbs.degree_u + i];
+        let row = span_u - nurbs.degree_u + i;
+        let derivative_u = basis_u[1][i];
         for (j, value_v) in basis_v[0].iter().enumerate() {
-            let point = row[span_v - nurbs.degree_v + j];
-            let factor = value_u * value_v;
+            let column = span_v - nurbs.degree_v + j;
+            let weight = if nurbs.rational {
+                nurbs.weights[row][column]
+            } else {
+                1.0
+            };
+            let point = nurbs.control_points[row][column];
+            let local = [point.x * weight, point.y * weight, point.z * weight, weight];
+            // local 已是齐次坐标 (w*x, w*y, w*z, w)，基函数不再乘权重。
+            let base = value_u * value_v;
+            let derivative_u_factor = derivative_u * value_v;
+            let derivative_v_factor = value_u * basis_v[1][j];
             for axis in 0..4 {
-                a00[axis] += factor * point[axis];
-            }
-        }
-        for (j, value_v) in basis_v[1].iter().enumerate() {
-            let point = row[span_v - nurbs.degree_v + j];
-            let factor = value_u * value_v;
-            for axis in 0..4 {
-                a01[axis] += factor * point[axis];
-            }
-        }
-    }
-    for (i, value_u) in basis_u[1].iter().enumerate() {
-        let row = &points[span_u - nurbs.degree_u + i];
-        for (j, value_v) in basis_v[0].iter().enumerate() {
-            let point = row[span_v - nurbs.degree_v + j];
-            let factor = value_u * value_v;
-            for axis in 0..4 {
-                a10[axis] += factor * point[axis];
+                a00[axis] += base * local[axis];
+                a10[axis] += derivative_u_factor * local[axis];
+                a01[axis] += derivative_v_factor * local[axis];
             }
         }
     }
@@ -605,59 +583,4 @@ fn integrate_area_cell(
         }
     }
     Ok(total)
-}
-
-/* ───────────────────── 任意曲线（revolution/extrusion 轮廓） ───────────────────── */
-
-fn curve_any_domain(curve: &Curve) -> Option<[f64; 2]> {
-    match curve {
-        Curve::Line(_) => Some([0.0, 1.0]),
-        Curve::Arc(arc) => Some([arc.start_angle, arc.end_angle]),
-        Curve::Polyline(_) => Some([0.0, 1.0]),
-        Curve::Nurbs(nurbs) => curve_domain(nurbs).ok(),
-    }
-}
-
-fn evaluate_curve_any(curve: &Curve, parameter: f64) -> NurbsResult<Point3> {
-    match curve {
-        Curve::Line(line) => {
-            let t = parameter.clamp(0.0, 1.0);
-            Ok(line.start.lerp(line.end, t))
-        }
-        Curve::Arc(arc) => Ok(arc.point_at(parameter)),
-        Curve::Polyline(polyline) => {
-            if polyline.points.is_empty() {
-                return Err(NurbsError::new("curve.empty", "折线没有点"));
-            }
-            if polyline.points.len() == 1 {
-                return Ok(polyline.points[0]);
-            }
-            let segments = polyline.points.len() - 1;
-            let scaled = parameter.clamp(0.0, 1.0) * segments as f64;
-            let index = (scaled.floor() as usize).min(segments - 1);
-            let local = scaled - index as f64;
-            Ok(polyline.points[index].lerp(polyline.points[index + 1], local))
-        }
-        Curve::Nurbs(nurbs) => evaluate(nurbs, parameter),
-    }
-}
-
-fn derivative_curve_any(curve: &Curve, parameter: f64) -> NurbsResult<Vec3> {
-    match curve {
-        Curve::Line(line) => Ok(line.end - line.start),
-        Curve::Arc(arc) => Ok(
-            arc.normal.cross(arc.x_axis) * (arc.radius * parameter.cos())
-                + arc.x_axis * (-arc.radius * parameter.sin()),
-        ),
-        Curve::Polyline(polyline) => {
-            if polyline.points.len() < 2 {
-                return Ok(Vec3::ZERO);
-            }
-            let segments = polyline.points.len() - 1;
-            let scaled = parameter.clamp(0.0, 1.0) * segments as f64;
-            let index = (scaled.floor() as usize).min(segments - 1);
-            Ok((polyline.points[index + 1] - polyline.points[index]) * segments as f64)
-        }
-        Curve::Nurbs(nurbs) => Ok(nurbs_curve_derivatives(nurbs, parameter, 1)?[1]),
-    }
 }
