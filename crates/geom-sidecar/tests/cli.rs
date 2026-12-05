@@ -53,7 +53,13 @@ fn fixture_stdin_normalizes_and_reports_stats() {
     assert_eq!(document.brep().faces.len(), 10);
     assert_eq!(document.brep().trims.len(), 48);
     assert_eq!(document.brep().surfaces.len(), 10);
-    assert_eq!(document.brep().curves.len(), 96);
+    // topology 行：24 条共享 3D 边曲线 + 48 条 2D trim 曲线。
+    assert_eq!(document.brep().curves.len(), 72);
+    assert_eq!(document.brep().edges.len(), 24);
+    assert_eq!(document.brep().vertices.len(), 16);
+    assert!(document.brep().flags.topology_complete);
+    assert_eq!(document.brep().shells.len(), 1);
+    assert!(document.brep().shells[0].closed);
 
     let stderr = stderr_text(&output);
     let stats_line = stderr.lines().last().expect("stderr 应有统计行");
@@ -63,6 +69,11 @@ fn fixture_stdin_normalizes_and_reports_stats() {
     assert_eq!(stats["breps"], 1);
     assert_eq!(stats["faces"], 10);
     assert_eq!(stats["trims"], 48);
+    assert_eq!(stats["curves"], 72);
+    assert_eq!(stats["edges"], 24);
+    assert_eq!(stats["vertices"], 16);
+    // ON_Brep 的 ON_UNSET_VALUE 容差警告随行带回。
+    assert_eq!(stats["warnings"], 1);
     assert_eq!(stats["skippedLines"], 0);
     assert_eq!(stats["failedLines"], 0);
     assert_eq!(stats["outputBytes"], stdout.len());

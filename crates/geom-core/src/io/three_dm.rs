@@ -2,7 +2,8 @@
 //!
 //! # 输入口径
 //!
-//! C++ `bio/tools/3dm-sidecar/src/import.cpp` 的 `WriteBrepObjectFields` 输出：
+//! C++ `bio/tools/3dm-sidecar/src/import.cpp` 的 `WriteBrepObjectFields` 输出。
+//! 旧行（无 `--breps-topology`）只有嵌套 faces：
 //!
 //! ```json
 //! {"type":"object","kind":"brep","id":"…","index":0,
@@ -13,27 +14,43 @@
 //!  "warnings":[]}
 //! ```
 //!
+//! 新行（`--breps-topology`）额外带全局索引表 `topology`：
+//!
+//! ```json
+//! {"topology":{
+//!   "surfaces":[{surface…}], "curves":[{curve…}],
+//!   "vertices":[{"point":[x,y,z],"tolerance":1e-6}],
+//!   "edges":[{"curve":0,"vertexStart":0,"vertexEnd":1,"tolerance":1e-6,"domain":[t0,t1]}],
+//!   "trims":[{"curve2d":{…}|null,"curve3d":0|null,"edge":0,"reversed":false,
+//!             "tolerance":1e-6}],
+//!   "loops":[{"kind":"outer","trims":[0,1,2,3]}],
+//!   "faces":[{"surface":0,"loops":[0],"orientation":"forward"}],
+//!   "shells":[{"faces":[0,1],"closed":true}],
+//!   "flags":{"closed":true,"solid":true,"periodicU":false,"periodicV":false}}}
+//! ```
+//!
+//! 方向约定（与 C++ 端一致）：
+//! - `topology.curves[]` 是 `m_C3` 的原始参数化，`reversed=false`；
+//! - `topology.edges[].domain` 按 **edge 方向**排列：递增=与曲线同向，递减=反向；
+//! - `topology.trims[].reversed` 是 ON_Brep 的 `m_bRev3d`（trim 相对 edge 方向）。
+//!   导入后 `Trim.reversed` 统一成“相对曲线参数方向”（= 该值 XOR edge 递减方向）。
+//!
 //! - 曲面 `kind`：`plane` / `bspline` / `revolution` / `extrusion`；
 //! - 曲线 `kind`：`bspline`（C++ 对所有 2D/3D 曲线先 `GetNurbForm`）；
 //! - NURBS 结点为 `distinct knots + multiplicities`（OCCT 口径，端点重数已 +1），
 //!   这里展开成完整结点向量；回写时再压缩。
 //!
-//! # 已知缺口（M0）
+//! # 无 topology 的旧行
 //!
-//! 3dm JSON **只有 face/loop/trim**，没有全局 edges/vertices/shells，也没有
-//! `brep.closed/solid`、NURBS `closed/periodic`、曲面共享关系。因此导入：
-//!
-//! - `edges` / `vertices` 为空，`flags.topologyComplete = false`；
-//! - 每条 trim 的 `curve3d` 是边曲线的**副本**，不是共享 edge；
-//! - 每个 face 的曲面单独入表（同曲面被多 face 共享的信息丢失）；
-//! - `trim.start/end` 原样保留，供环闭合校验与回写；M1 扩展 C++ sidecar
-//!   输出完整拓扑后再填 `edges/vertices` 并置 `topologyComplete = true`。
+//! 没有全局 edges/vertices/shells，也没有 `closed/solid` 标志。导入后
+//! `edges/vertices/shells` 为空、`flags.topologyComplete=false`；每条 trim 的
+//! `curve3d` 是边曲线副本。有 `topology` 时这些缺口全部补齐。
 //!
 //! # 回写
 //!
-//! [`to_three_dm_value`] 生成 sidecar 兼容的嵌套 JSON；M0 只支持 NURBS 曲线与
-//! plane/nurbs/revolution/extrusion 曲面（sidecar 能产出的子集）。解析曲面
-//! `cylinder/cone/sphere/torus` 和 line/arc/polyline 曲线需要先转 NURBS（M1）。
+//! [`to_three_dm_value`]：`topologyComplete` 时同时输出旧的嵌套 `faces` 和新
+//! `topology`（旧消费方不用改）；否则只输出 `faces`。只支持 NURBS 曲线与
+//! plane/nurbs/revolution/extrusion 曲面（sidecar 能产出的子集）。
 
 use std::fmt;
 
@@ -41,12 +58,12 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::brep::{Brep, Face, Loop, LoopKind, Trim};
+use crate::brep::{Brep, Edge, Face, Loop, LoopKind, Shell, Trim, Vertex};
 use crate::curve::{Curve, NurbsCurve};
 use crate::error::ValidationErrors;
 use crate::math::{Point3, Vec3};
 use crate::surface::{ExtrusionSurface, NurbsSurface, PlaneSurface, RevolutionSurface, Surface};
-use crate::tolerance::DEFAULT_MODEL_TOLERANCE;
+use crate::tolerance::{is_positive_finite, DEFAULT_MODEL_TOLERANCE};
 
 /// 导入结果：中性 Brep + sidecar 警告 + 已知缺口说明。
 #[derive(Clone, Debug)]
@@ -161,6 +178,9 @@ pub fn import_line(line: &str) -> Result<ImportedBrep, ThreeDmError> {
 }
 
 /// 从已解析的 JSON 值导入一个 Brep 行。
+///
+/// 有 `topology` 时按索引表构建完整 Brep（`topologyComplete=true`）；否则保持
+/// 旧嵌套 `faces` 路径（`topologyComplete=false`），两种行都能继续消费。
 pub fn import_value(value: &Value) -> Result<ImportedBrep, ThreeDmError> {
     // 先看 kind，避免把 header/done/曲线对象当成坏 Brep 报字段错误。
     let kind = value
@@ -171,7 +191,15 @@ pub fn import_value(value: &Value) -> Result<ImportedBrep, ThreeDmError> {
         return Err(ThreeDmError::NotBrep { kind });
     }
     let line: ThreeDmLine = from_value(value, "line")?;
+    if let Some(topology) = &line.topology {
+        import_topology(topology, &line.warnings)
+    } else {
+        import_faces_only(&line)
+    }
+}
 
+/// 旧路径：只有嵌套 `faces`（无全局拓扑）。
+fn import_faces_only(line: &ThreeDmLine) -> Result<ImportedBrep, ThreeDmError> {
     let mut brep = Brep::new(DEFAULT_MODEL_TOLERANCE);
     brep.flags.topology_complete = false;
 
@@ -183,33 +211,13 @@ pub fn import_value(value: &Value) -> Result<ImportedBrep, ThreeDmError> {
         let surface_index = brep.surfaces.len();
         brep.surfaces.push(surface);
 
-        let reversed = match face.orientation.as_str() {
-            "forward" => false,
-            "reversed" => true,
-            other => {
-                return Err(ThreeDmError::invalid(
-                    "face.orientation",
-                    format!("{face_path}.orientation"),
-                    format!("朝向必须是 forward/reversed，实际为 {other:?}"),
-                ));
-            }
-        };
+        let reversed = parse_orientation(&face.orientation, &format!("{face_path}.orientation"))?;
 
         let mut loop_indices = Vec::with_capacity(face.loops.len());
         for (loop_index, loop_value) in face.loops.iter().enumerate() {
             let loop_path = format!("{face_path}.loops[{loop_index}]");
             let loop_dto: ThreeDmLoop = from_value(loop_value, &loop_path)?;
-            let kind = match loop_dto.kind.as_str() {
-                "outer" => LoopKind::Outer,
-                "inner" => LoopKind::Inner,
-                other => {
-                    return Err(ThreeDmError::invalid(
-                        "loop.kind",
-                        format!("{loop_path}.kind"),
-                        format!("环类型必须是 outer/inner，实际为 {other:?}"),
-                    ));
-                }
-            };
+            let kind = parse_loop_kind(&loop_dto.kind, &format!("{loop_path}.kind"))?;
             let mut trim_indices = Vec::with_capacity(loop_dto.trims.len());
             for (trim_index, trim_dto) in loop_dto.trims.into_iter().enumerate() {
                 let trim_path = format!("{loop_path}.trims[{trim_index}]");
@@ -254,26 +262,375 @@ pub fn import_value(value: &Value) -> Result<ImportedBrep, ThreeDmError> {
 
     Ok(ImportedBrep {
         brep,
-        warnings: line.warnings,
+        warnings: line.warnings.clone(),
         gaps: ImportedBrep::known_gaps(),
     })
 }
 
-/// 把中性 Brep 写成 3dm sidecar 兼容的嵌套 JSON。
+/// 完整拓扑路径：按索引表构建 surfaces/curves/edges/vertices/loops/trims/
+/// faces/shells/flags，并置 `topologyComplete=true`。
 ///
-/// M0 限制：
-/// - `edges` / `vertices` 必须为空（sidecar JSON 无此结构）；
-/// - 曲线必须全是 NURBS；曲面必须是 plane/nurbs/revolution/extrusion。
+/// 结构错误（索引越界、悬空引用、trim→edge 曲线不一致）在这里就以带 JSON 路径
+/// 的可读错误返回；`closed/solid` 与 shells 的一致性等语义问题交给
+/// [`Brep::validate`]（解析与几何校验分离）。
+fn import_topology(topology: &Value, warnings: &[String]) -> Result<ImportedBrep, ThreeDmError> {
+    let dto: ThreeDmTopology = from_value(topology, "topology")?;
+    let mut brep = Brep::new(DEFAULT_MODEL_TOLERANCE);
+    brep.flags.topology_complete = true;
+
+    if dto.faces.is_empty() {
+        return Err(ThreeDmError::invalid(
+            "topology.no-faces",
+            "topology.faces",
+            "topology 至少需要 1 个 face",
+        ));
+    }
+
+    for (index, value) in dto.surfaces.iter().enumerate() {
+        let path = format!("topology.surfaces[{index}]");
+        brep.surfaces.push(parse_surface(value, &path)?);
+    }
+    for (index, value) in dto.curves.iter().enumerate() {
+        let path = format!("topology.curves[{index}]");
+        brep.curves.push(parse_curve(value, &path, 3)?);
+    }
+    for (index, value) in dto.vertices.iter().enumerate() {
+        let path = format!("topology.vertices[{index}]");
+        let point = Point3::from_array(value.point);
+        if !point.is_finite() {
+            return Err(ThreeDmError::invalid(
+                "value.non-finite",
+                format!("{path}.point"),
+                "顶点坐标必须是有限数",
+            ));
+        }
+        let tolerance = value.tolerance.unwrap_or(DEFAULT_MODEL_TOLERANCE);
+        if !is_positive_finite(tolerance) {
+            return Err(ThreeDmError::invalid(
+                "tolerance.non-positive",
+                format!("{path}.tolerance"),
+                format!("顶点容差必须是有限正数，实际为 {tolerance}"),
+            ));
+        }
+        brep.vertices.push(Vertex { point, tolerance });
+    }
+
+    for (index, value) in dto.edges.iter().enumerate() {
+        let path = format!("topology.edges[{index}]");
+        if value.curve >= dto.curves.len() {
+            return Err(ThreeDmError::invalid(
+                "index.out-of-range",
+                format!("{path}.curve"),
+                format!(
+                    "曲线索引 {} 越界（topology.curves 长度 {}）",
+                    value.curve,
+                    dto.curves.len()
+                ),
+            ));
+        }
+        for (field, vertex) in [
+            ("vertexStart", value.vertex_start),
+            ("vertexEnd", value.vertex_end),
+        ] {
+            if let Some(vertex) = vertex {
+                if vertex >= dto.vertices.len() {
+                    return Err(ThreeDmError::invalid(
+                        "index.out-of-range",
+                        format!("{path}.{field}"),
+                        format!(
+                            "顶点索引 {vertex} 越界（topology.vertices 长度 {}）",
+                            dto.vertices.len()
+                        ),
+                    ));
+                }
+            }
+        }
+        let tolerance = value.tolerance.unwrap_or(DEFAULT_MODEL_TOLERANCE);
+        if !is_positive_finite(tolerance) {
+            return Err(ThreeDmError::invalid(
+                "tolerance.non-positive",
+                format!("{path}.tolerance"),
+                format!("边容差必须是有限正数，实际为 {tolerance}"),
+            ));
+        }
+        if let Some(domain) = value.domain {
+            if !domain[0].is_finite() || !domain[1].is_finite() || domain[0] == domain[1] {
+                return Err(ThreeDmError::invalid(
+                    "edge.domain",
+                    format!("{path}.domain"),
+                    format!(
+                        "edge 参数域必须是长度非 0 的有限区间，实际为 [{}, {}]",
+                        domain[0], domain[1]
+                    ),
+                ));
+            }
+        }
+        brep.edges.push(Edge {
+            curve: value.curve,
+            vertex_start: value.vertex_start,
+            vertex_end: value.vertex_end,
+            tolerance,
+            domain: value.domain,
+        });
+    }
+
+    for (index, value) in dto.trims.iter().enumerate() {
+        let path = format!("topology.trims[{index}]");
+        let mut trim = Trim {
+            curve_2d: None,
+            curve_3d: None,
+            edge: None,
+            reversed: value.reversed,
+            tolerance: value.tolerance.unwrap_or(DEFAULT_MODEL_TOLERANCE),
+            start: None,
+            end: None,
+        };
+        if let Some(curve_value) = &value.curve_2d {
+            let curve = parse_curve(curve_value, &format!("{path}.curve2d"), 2)?;
+            trim.curve_2d = Some(brep.curves.len());
+            brep.curves.push(curve);
+        }
+        if let Some(curve_index) = value.curve_3d {
+            if curve_index >= dto.curves.len() {
+                return Err(ThreeDmError::invalid(
+                    "index.out-of-range",
+                    format!("{path}.curve3d"),
+                    format!(
+                        "曲线索引 {curve_index} 越界（topology.curves 长度 {}）",
+                        dto.curves.len()
+                    ),
+                ));
+            }
+            trim.curve_3d = Some(curve_index);
+        }
+        if let Some(edge_index) = value.edge {
+            if edge_index >= dto.edges.len() {
+                return Err(ThreeDmError::invalid(
+                    "index.out-of-range",
+                    format!("{path}.edge"),
+                    format!(
+                        "edge 索引 {edge_index} 越界（topology.edges 长度 {}）",
+                        dto.edges.len()
+                    ),
+                ));
+            }
+            let edge_dto = &dto.edges[edge_index];
+            match value.curve_3d {
+                Some(curve_index) if curve_index == edge_dto.curve => {}
+                Some(curve_index) => {
+                    return Err(ThreeDmError::invalid(
+                        "trim.edge-curve-mismatch",
+                        format!("{path}.curve3d"),
+                        format!(
+                            "trim 的 curve3d 索引 {curve_index} 与 edge[{edge_index}].curve {} 不一致",
+                            edge_dto.curve
+                        ),
+                    ));
+                }
+                None => {
+                    return Err(ThreeDmError::invalid(
+                        "trim.edge-curve-missing",
+                        format!("{path}.curve3d"),
+                        format!("trim 引用了 edge[{edge_index}] 但没有 curve3d"),
+                    ));
+                }
+            }
+            trim.edge = Some(edge_index);
+            // topology 的 trim.reversed 是 ON_Brep 的 m_bRev3d（相对 edge 方向）；
+            // 中性层口径是相对曲线参数方向，需异或 edge.domain 的递减方向。
+            let edge_reversed = edge_dto.domain.is_some_and(|domain| domain[0] > domain[1]);
+            trim.reversed = value.reversed ^ edge_reversed;
+        }
+        if trim.curve_3d.is_some() && trim.edge.is_none() {
+            return Err(ThreeDmError::invalid(
+                "trim.curve3d-without-edge",
+                format!("{path}.curve3d"),
+                "topology 里 3D 曲线必须挂在 edge 上；只有 2D 曲线的 trim 请把 curve3d 设为 null",
+            ));
+        }
+        if trim.curve_2d.is_none() && trim.curve_3d.is_none() && trim.edge.is_none() {
+            return Err(ThreeDmError::invalid(
+                "trim.no-curve",
+                path.clone(),
+                "topology trim 至少需要 curve2d / curve3d / edge 之一",
+            ));
+        }
+        if !is_positive_finite(trim.tolerance) {
+            return Err(ThreeDmError::invalid(
+                "tolerance.non-positive",
+                format!("{path}.tolerance"),
+                format!("trim 容差必须是有限正数，实际为 {}", trim.tolerance),
+            ));
+        }
+        brep.trims.push(trim);
+    }
+
+    for (index, value) in dto.loops.iter().enumerate() {
+        let path = format!("topology.loops[{index}]");
+        let kind = parse_loop_kind(&value.kind, &format!("{path}.kind"))?;
+        for (position, trim_index) in value.trims.iter().enumerate() {
+            if *trim_index >= dto.trims.len() {
+                return Err(ThreeDmError::invalid(
+                    "index.out-of-range",
+                    format!("{path}.trims[{position}]"),
+                    format!(
+                        "trim 索引 {trim_index} 越界（topology.trims 长度 {}）",
+                        dto.trims.len()
+                    ),
+                ));
+            }
+        }
+        brep.loops.push(Loop {
+            kind,
+            trims: value.trims.clone(),
+        });
+    }
+
+    for (index, value) in dto.faces.iter().enumerate() {
+        let path = format!("topology.faces[{index}]");
+        if value.surface >= dto.surfaces.len() {
+            return Err(ThreeDmError::invalid(
+                "index.out-of-range",
+                format!("{path}.surface"),
+                format!(
+                    "曲面索引 {} 越界（topology.surfaces 长度 {}）",
+                    value.surface,
+                    dto.surfaces.len()
+                ),
+            ));
+        }
+        for (position, loop_index) in value.loops.iter().enumerate() {
+            if *loop_index >= dto.loops.len() {
+                return Err(ThreeDmError::invalid(
+                    "index.out-of-range",
+                    format!("{path}.loops[{position}]"),
+                    format!(
+                        "环索引 {loop_index} 越界（topology.loops 长度 {}）",
+                        dto.loops.len()
+                    ),
+                ));
+            }
+        }
+        let reversed = parse_orientation(&value.orientation, &format!("{path}.orientation"))?;
+        brep.faces.push(Face {
+            surface: value.surface,
+            loops: value.loops.clone(),
+            reversed,
+        });
+    }
+
+    for (index, value) in dto.shells.iter().enumerate() {
+        let path = format!("topology.shells[{index}]");
+        for (position, face_index) in value.faces.iter().enumerate() {
+            if *face_index >= dto.faces.len() {
+                return Err(ThreeDmError::invalid(
+                    "index.out-of-range",
+                    format!("{path}.faces[{position}]"),
+                    format!(
+                        "面索引 {face_index} 越界（topology.faces 长度 {}）",
+                        dto.faces.len()
+                    ),
+                ));
+            }
+        }
+        brep.shells.push(Shell {
+            faces: value.faces.clone(),
+            closed: value.closed,
+        });
+    }
+
+    if let Some(flags) = &dto.flags {
+        brep.flags.solid = flags.solid.unwrap_or(false);
+        brep.flags.closed = flags.closed.unwrap_or(false);
+        brep.flags.periodic_u = flags.periodic_u;
+        brep.flags.periodic_v = flags.periodic_v;
+    }
+
+    Ok(ImportedBrep {
+        brep,
+        warnings: warnings.to_vec(),
+        gaps: Vec::new(),
+    })
+}
+
+fn parse_orientation(value: &str, path: &str) -> Result<bool, ThreeDmError> {
+    match value {
+        "forward" => Ok(false),
+        "reversed" => Ok(true),
+        other => Err(ThreeDmError::invalid(
+            "face.orientation",
+            path,
+            format!("朝向必须是 forward/reversed，实际为 {other:?}"),
+        )),
+    }
+}
+
+fn parse_loop_kind(value: &str, path: &str) -> Result<LoopKind, ThreeDmError> {
+    match value {
+        "outer" => Ok(LoopKind::Outer),
+        "inner" => Ok(LoopKind::Inner),
+        other => Err(ThreeDmError::invalid(
+            "loop.kind",
+            path,
+            format!("环类型必须是 outer/inner，实际为 {other:?}"),
+        )),
+    }
+}
+
+/// 把中性 Brep 写成 3dm sidecar 兼容 JSON。
+///
+/// - `topologyComplete`：同时输出旧的嵌套 `faces` 和新的 `topology` 索引表
+///   （旧消费方仍读 `faces`）；
+/// - 否则只输出嵌套 `faces`，且要求 `edges` / `vertices` 为空。
+///
+/// 曲线必须全是 NURBS；曲面必须是 plane/nurbs/revolution/extrusion。
 pub fn to_three_dm_value(brep: &Brep) -> Result<Value, ThreeDmError> {
+    if brep.flags.topology_complete {
+        to_three_dm_value_with_topology(brep)
+    } else {
+        to_three_dm_value_faces_only(brep)
+    }
+}
+
+/// 旧路径回写：只有嵌套 `faces`。
+fn to_three_dm_value_faces_only(brep: &Brep) -> Result<Value, ThreeDmError> {
     if !brep.edges.is_empty() || !brep.vertices.is_empty() {
         return Err(ThreeDmError::UnsupportedTopology {
             message: format!(
-                "当前 Brep 有 {} 条边、{} 个顶点，而 3dm sidecar JSON 没有 edges/vertices 字段",
+                "当前 Brep 有 {} 条边、{} 个顶点，但 flags.topologyComplete=false，\
+                 3dm 旧 JSON 没有 edges/vertices 字段；请设置 topologyComplete=true 走完整拓扑回写",
                 brep.edges.len(),
                 brep.vertices.len()
             ),
         });
     }
+    ensure_has_faces(brep)?;
+    let faces = legacy_faces_value(brep)?;
+    Ok(json!({
+        "type": "object",
+        "kind": "brep",
+        "faces": faces,
+        "warnings": [],
+    }))
+}
+
+/// 完整拓扑回写：`faces`（旧消费方）+ `topology`（索引表）。
+fn to_three_dm_value_with_topology(brep: &Brep) -> Result<Value, ThreeDmError> {
+    ensure_has_faces(brep)?;
+    // 先做一次语义校验，避免把悬空引用/closed 与 shells 不一致的拓扑写成 JSON。
+    brep.validate().map_err(ThreeDmError::Validation)?;
+    let faces = legacy_faces_value(brep)?;
+    let topology = topology_value(brep)?;
+    Ok(json!({
+        "type": "object",
+        "kind": "brep",
+        "faces": faces,
+        "topology": topology,
+        "warnings": [],
+    }))
+}
+
+fn ensure_has_faces(brep: &Brep) -> Result<(), ThreeDmError> {
     if brep.faces.is_empty() {
         return Err(ThreeDmError::invalid(
             "brep.no-faces",
@@ -281,7 +638,11 @@ pub fn to_three_dm_value(brep: &Brep) -> Result<Value, ThreeDmError> {
             "至少需要一个 face 才能写回 3dm sidecar JSON",
         ));
     }
+    Ok(())
+}
 
+/// 嵌套 `faces` 值（旧协议），供两条回写路径复用。
+fn legacy_faces_value(brep: &Brep) -> Result<Vec<Value>, ThreeDmError> {
     let mut faces = Vec::with_capacity(brep.faces.len());
     for (face_index, face) in brep.faces.iter().enumerate() {
         let face_path = format!("faces[{face_index}]");
@@ -365,16 +726,21 @@ pub fn to_three_dm_value(brep: &Brep) -> Result<Value, ThreeDmError> {
                     let mut curve_value = curve_to_value(curve, 3, &format!("{trim_path}.edge3d"))?;
                     if let Some(object) = curve_value.as_object_mut() {
                         object.insert("reversed".to_string(), json!(trim.reversed));
+                        // 完整拓扑行：edge 可能只用了曲线的一段，把 domain 收窄到
+                        // edge 区间（递增；方向仍由 reversed 表达）。
+                        if let Some(domain) = legacy_trim_domain(brep, trim) {
+                            object.insert("domain".to_string(), json!(domain));
+                        }
                     }
                     trim_object.insert("edge3d".to_string(), curve_value);
                 }
                 trim_object.insert(
                     "start".to_string(),
-                    point3_value(trim_start(brep, trim, &trim_path)?),
+                    point3_value(trim_start(brep, *trim_index, &trim_path)?),
                 );
                 trim_object.insert(
                     "end".to_string(),
-                    point3_value(trim_end(brep, trim, &trim_path)?),
+                    point3_value(trim_end(brep, *trim_index, &trim_path)?),
                 );
                 if trim.tolerance.is_finite() && trim.tolerance > 0.0 {
                     trim_object.insert("tolerance".to_string(), json!(trim.tolerance));
@@ -393,13 +759,240 @@ pub fn to_three_dm_value(brep: &Brep) -> Result<Value, ThreeDmError> {
             "loops": loops,
         }));
     }
+    Ok(faces)
+}
+
+/// 嵌套 edge3d 的参数域：完整拓扑行取 edge 区间（NURBS 参数空间，递增）。
+fn legacy_trim_domain(brep: &Brep, trim: &Trim) -> Option<[f64; 2]> {
+    let domain = brep.edges.get(trim.edge?)?.domain?;
+    Some([domain[0].min(domain[1]), domain[0].max(domain[1])])
+}
+
+/// 构造 `topology` 索引表（`--breps-topology` 的反向结构）。
+fn topology_value(brep: &Brep) -> Result<Value, ThreeDmError> {
+    // 3D 曲线表：只收录被 edge 引用的曲线（curves 表里剩下的都是 2D trim 曲线）。
+    let mut curve_map: Vec<Option<usize>> = vec![None; brep.curves.len()];
+    let mut curve_order = Vec::new();
+    for (edge_index, edge) in brep.edges.iter().enumerate() {
+        if edge.curve >= brep.curves.len() {
+            return Err(ThreeDmError::invalid(
+                "index.out-of-range",
+                format!("edges[{edge_index}].curve"),
+                format!(
+                    "曲线索引 {} 越界（curves 长度 {}）",
+                    edge.curve,
+                    brep.curves.len()
+                ),
+            ));
+        }
+        if curve_map[edge.curve].is_none() {
+            curve_map[edge.curve] = Some(curve_order.len());
+            curve_order.push(edge.curve);
+        }
+    }
+    for (trim_index, trim) in brep.trims.iter().enumerate() {
+        if let Some(index) = trim.curve_3d {
+            if index >= brep.curves.len() {
+                return Err(ThreeDmError::invalid(
+                    "index.out-of-range",
+                    format!("trims[{trim_index}].curve3d"),
+                    format!(
+                        "3D 曲线索引 {index} 越界（curves 长度 {}）",
+                        brep.curves.len()
+                    ),
+                ));
+            }
+            if curve_map[index].is_none() {
+                return Err(ThreeDmError::invalid(
+                    "trim.curve3d-not-edge-curve",
+                    format!("trims[{trim_index}].curve3d"),
+                    format!(
+                        "curve3d 索引 {index} 不属于任何 edge；topologyComplete 回写要求 3D 曲线都挂在 edge 上"
+                    ),
+                ));
+            }
+        }
+    }
+
+    let surfaces: Vec<Value> = brep
+        .surfaces
+        .iter()
+        .enumerate()
+        .map(|(index, surface)| surface_to_value(surface, &format!("topology.surfaces[{index}]")))
+        .collect::<Result<_, _>>()?;
+
+    let mut curves = Vec::with_capacity(curve_order.len());
+    for (index, curve_index) in curve_order.iter().enumerate() {
+        curves.push(curve_to_value(
+            &brep.curves[*curve_index],
+            3,
+            &format!("topology.curves[{index}]"),
+        )?);
+    }
+
+    let vertices: Vec<Value> = brep
+        .vertices
+        .iter()
+        .map(|vertex| {
+            json!({
+                "point": point3_value(vertex.point),
+                "tolerance": vertex.tolerance,
+            })
+        })
+        .collect();
+
+    let mut edges = Vec::with_capacity(brep.edges.len());
+    for (index, edge) in brep.edges.iter().enumerate() {
+        let path = format!("topology.edges[{index}]");
+        let curve_index = curve_map[edge.curve].expect("edge curve 已建立映射");
+        let domain = match edge.domain {
+            Some(domain) => domain,
+            None => curve_default_domain(brep, edge, &path)?,
+        };
+        let mut object = serde_json::Map::new();
+        object.insert("curve".to_string(), json!(curve_index));
+        if let Some(vertex) = edge.vertex_start {
+            object.insert("vertexStart".to_string(), json!(vertex));
+        }
+        if let Some(vertex) = edge.vertex_end {
+            object.insert("vertexEnd".to_string(), json!(vertex));
+        }
+        object.insert("tolerance".to_string(), json!(edge.tolerance));
+        object.insert("domain".to_string(), json!(domain));
+        edges.push(Value::Object(object));
+    }
+
+    let mut trims = Vec::with_capacity(brep.trims.len());
+    for (index, trim) in brep.trims.iter().enumerate() {
+        let path = format!("topology.trims[{index}]");
+        let mut object = serde_json::Map::new();
+        match trim.curve_2d {
+            Some(curve_index) => {
+                let curve = brep.curves.get(curve_index).ok_or_else(|| {
+                    ThreeDmError::invalid(
+                        "index.out-of-range",
+                        format!("{path}.curve2d"),
+                        format!(
+                            "2D 曲线索引 {curve_index} 越界（curves 长度 {}）",
+                            brep.curves.len()
+                        ),
+                    )
+                })?;
+                object.insert(
+                    "curve2d".to_string(),
+                    curve_to_value(curve, 2, &format!("{path}.curve2d"))?,
+                );
+            }
+            None => {
+                object.insert("curve2d".to_string(), Value::Null);
+            }
+        }
+        // topology 的 reversed 是 m_bRev3d（相对 edge 方向）；中性层存的是
+        // 相对曲线参数方向，需异或 edge.domain 的递减方向。
+        let edge_reversed = trim
+            .edge
+            .and_then(|edge_index| brep.edges.get(edge_index))
+            .is_some_and(|edge| edge.reversed_relative_to_curve());
+        match trim.curve_3d {
+            Some(curve_index) => {
+                let mapped = curve_map[curve_index].expect("curve3d 已在 edge 曲线表中");
+                object.insert("curve3d".to_string(), json!(mapped));
+            }
+            None => {
+                object.insert("curve3d".to_string(), Value::Null);
+            }
+        }
+        if let Some(edge_index) = trim.edge {
+            object.insert("edge".to_string(), json!(edge_index));
+        }
+        object.insert("reversed".to_string(), json!(trim.reversed ^ edge_reversed));
+        object.insert("tolerance".to_string(), json!(trim.tolerance));
+        trims.push(Value::Object(object));
+    }
+
+    let loops: Vec<Value> = brep
+        .loops
+        .iter()
+        .map(|loop_| {
+            json!({
+                "kind": match loop_.kind { LoopKind::Outer => "outer", LoopKind::Inner => "inner" },
+                "trims": loop_.trims,
+            })
+        })
+        .collect();
+
+    let faces: Vec<Value> = brep
+        .faces
+        .iter()
+        .map(|face| {
+            json!({
+                "surface": face.surface,
+                "loops": face.loops,
+                "orientation": if face.reversed { "reversed" } else { "forward" },
+            })
+        })
+        .collect();
+
+    let shells: Vec<Value> = brep
+        .shells
+        .iter()
+        .map(|shell| json!({ "faces": shell.faces, "closed": shell.closed }))
+        .collect();
+
+    let mut flags = serde_json::Map::new();
+    flags.insert("closed".to_string(), json!(brep.flags.closed));
+    flags.insert("solid".to_string(), json!(brep.flags.solid));
+    if let Some(periodic_u) = brep.flags.periodic_u {
+        flags.insert("periodicU".to_string(), json!(periodic_u));
+    }
+    if let Some(periodic_v) = brep.flags.periodic_v {
+        flags.insert("periodicV".to_string(), json!(periodic_v));
+    }
 
     Ok(json!({
-        "type": "object",
-        "kind": "brep",
+        "surfaces": surfaces,
+        "curves": curves,
+        "vertices": vertices,
+        "edges": edges,
+        "trims": trims,
+        "loops": loops,
         "faces": faces,
-        "warnings": [],
+        "shells": shells,
+        "flags": Value::Object(flags),
     }))
+}
+
+/// edge 没有显式 domain 时，用曲线完整参数域（边方向=曲线方向）。
+fn curve_default_domain(brep: &Brep, edge: &Edge, path: &str) -> Result<[f64; 2], ThreeDmError> {
+    let curve = brep.curves.get(edge.curve).ok_or_else(|| {
+        ThreeDmError::invalid(
+            "index.out-of-range",
+            format!("{path}.curve"),
+            format!(
+                "曲线索引 {} 越界（curves 长度 {}）",
+                edge.curve,
+                brep.curves.len()
+            ),
+        )
+    })?;
+    curve_parameter_domain(curve).ok_or_else(|| {
+        ThreeDmError::invalid(
+            "edge.domain-missing",
+            format!("{path}.domain"),
+            format!(
+                "edge 没有 domain，且 curve kind={} 没有不求值即可确定的参数域",
+                curve.kind()
+            ),
+        )
+    })
+}
+
+/// 曲线参数域；只有 NURBS 有不求值即可确定的结点域。
+fn curve_parameter_domain(curve: &Curve) -> Option<[f64; 2]> {
+    match curve {
+        Curve::Nurbs(nurbs) => nurbs.knot_domain(),
+        _ => None,
+    }
 }
 
 /// 把中性 Brep 写成紧凑的 3dm sidecar JSON 文本（单行）。
@@ -415,38 +1008,26 @@ fn point3_value(point: Point3) -> Value {
     json!([point.x, point.y, point.z])
 }
 
-/// trim 起点：优先用 sidecar 端点，其次按方向取 3D 曲线端点。
-fn trim_start(brep: &Brep, trim: &Trim, path: &str) -> Result<Point3, ThreeDmError> {
-    trim.start
-        .or_else(|| {
-            trim.curve_3d
-                .and_then(|index| brep.curves.get(index))
-                .and_then(Curve::directed_start)
-        })
-        .ok_or_else(|| {
-            ThreeDmError::invalid(
-                "trim.start-missing",
-                format!("{path}.start"),
-                "trim 既没有 start 端点，也无法从 clamped 3D 曲线推导起点",
-            )
-        })
+/// trim 起点：优先用 sidecar 端点 / edge 顶点，其次按方向取 3D 曲线端点。
+fn trim_start(brep: &Brep, trim_index: usize, path: &str) -> Result<Point3, ThreeDmError> {
+    brep.trim_start_point(trim_index).ok_or_else(|| {
+        ThreeDmError::invalid(
+            "trim.start-missing",
+            format!("{path}.start"),
+            "trim 既没有 start 端点/edge 顶点，也无法从 clamped 3D 曲线推导起点",
+        )
+    })
 }
 
-/// trim 终点：优先用 sidecar 端点，其次按方向取 3D 曲线端点。
-fn trim_end(brep: &Brep, trim: &Trim, path: &str) -> Result<Point3, ThreeDmError> {
-    trim.end
-        .or_else(|| {
-            trim.curve_3d
-                .and_then(|index| brep.curves.get(index))
-                .and_then(Curve::directed_end)
-        })
-        .ok_or_else(|| {
-            ThreeDmError::invalid(
-                "trim.end-missing",
-                format!("{path}.end"),
-                "trim 既没有 end 端点，也无法从 clamped 3D 曲线推导终点",
-            )
-        })
+/// trim 终点：优先用 sidecar 端点 / edge 顶点，其次按方向取 3D 曲线端点。
+fn trim_end(brep: &Brep, trim_index: usize, path: &str) -> Result<Point3, ThreeDmError> {
+    brep.trim_end_point(trim_index).ok_or_else(|| {
+        ThreeDmError::invalid(
+            "trim.end-missing",
+            format!("{path}.end"),
+            "trim 既没有 end 端点/edge 顶点，也无法从 clamped 3D 曲线推导终点",
+        )
+    })
 }
 
 fn from_value<T: DeserializeOwned>(value: &Value, path: &str) -> Result<T, ThreeDmError> {
@@ -626,12 +1207,20 @@ fn parse_curve(value: &Value, path: &str, dimension: usize) -> Result<Curve, Thr
 
     if let Some(domain) = dto.domain {
         if let (Some(a), Some(b)) = (knots.get(dto.degree), knots.get(control_count)) {
-            if !approx_equal(domain[0], *a) || !approx_equal(domain[1], *b) {
+            // 3dm 的 curve.domain 可能是边曲线的 proxy 子区间（edge 只用了曲线的
+            // 一部分），只要落在结点域内即可；中性层的参数域仍由结点推导。
+            let scale = a.abs().max(b.abs()).max(1.0);
+            let tolerance = 1e-9 * scale;
+            if !(domain[0].is_finite() && domain[1].is_finite())
+                || domain[0] >= domain[1]
+                || domain[0] < *a - tolerance
+                || domain[1] > *b + tolerance
+            {
                 return Err(ThreeDmError::invalid(
-                    "curve.domain-mismatch",
+                    "curve.domain-out-of-range",
                     format!("{path}.domain"),
                     format!(
-                        "输入域 [{}, {}] 与结点域 [{a}, {b}] 不一致；中性层不单独存域",
+                        "输入域 [{}, {}] 必须是结点域 [{a}, {b}] 内的递增子区间；中性层不单独存域",
                         domain[0], domain[1]
                     ),
                 ));
@@ -650,11 +1239,6 @@ fn parse_curve(value: &Value, path: &str, dimension: usize) -> Result<Curve, Thr
         closed: false,
         periodic: false,
     }))
-}
-
-fn approx_equal(a: f64, b: f64) -> bool {
-    let scale = a.abs().max(b.abs()).max(1.0);
-    (a - b).abs() <= 1e-9 * scale
 }
 
 fn expand_knots(
@@ -935,8 +1519,109 @@ fn collapse_knots(knots: &[f64]) -> (Vec<f64>, Vec<usize>) {
 struct ThreeDmLine {
     #[serde(default)]
     faces: Vec<Value>,
+    /// `--breps-topology` 追加的完整索引表；旧行为空。
+    #[serde(default)]
+    topology: Option<Value>,
     #[serde(default)]
     warnings: Vec<String>,
+}
+
+/// `topology` 索引表 DTO。surfaces/curves 用 `Value` 是为了复用
+/// `parse_surface` / `parse_curve`（它们接受 sidecar 的 kind 判别结构）。
+#[derive(Debug, Deserialize)]
+struct ThreeDmTopology {
+    #[serde(default)]
+    surfaces: Vec<Value>,
+    #[serde(default)]
+    curves: Vec<Value>,
+    #[serde(default)]
+    vertices: Vec<ThreeDmTopoVertex>,
+    #[serde(default)]
+    edges: Vec<ThreeDmTopoEdge>,
+    #[serde(default)]
+    trims: Vec<ThreeDmTopoTrim>,
+    #[serde(default)]
+    loops: Vec<ThreeDmTopoLoop>,
+    #[serde(default)]
+    faces: Vec<ThreeDmTopoFace>,
+    #[serde(default)]
+    shells: Vec<ThreeDmShell>,
+    #[serde(default)]
+    flags: Option<ThreeDmFlags>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ThreeDmTopoVertex {
+    point: [f64; 3],
+    #[serde(default)]
+    tolerance: Option<f64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ThreeDmTopoEdge {
+    curve: usize,
+    #[serde(default)]
+    vertex_start: Option<usize>,
+    #[serde(default)]
+    vertex_end: Option<usize>,
+    #[serde(default)]
+    tolerance: Option<f64>,
+    /// 按 edge 方向排列（递减表示与曲线参数反向）。
+    #[serde(default)]
+    domain: Option<[f64; 2]>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ThreeDmTopoTrim {
+    #[serde(rename = "curve2d", default)]
+    curve_2d: Option<Value>,
+    #[serde(rename = "curve3d", default)]
+    curve_3d: Option<usize>,
+    #[serde(default)]
+    edge: Option<usize>,
+    #[serde(default)]
+    reversed: bool,
+    #[serde(default)]
+    tolerance: Option<f64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ThreeDmTopoLoop {
+    kind: String,
+    #[serde(default)]
+    trims: Vec<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ThreeDmTopoFace {
+    surface: usize,
+    #[serde(default)]
+    loops: Vec<usize>,
+    #[serde(default = "forward_orientation")]
+    orientation: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ThreeDmShell {
+    #[serde(default)]
+    faces: Vec<usize>,
+    #[serde(default)]
+    closed: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ThreeDmFlags {
+    #[serde(default)]
+    closed: Option<bool>,
+    #[serde(default)]
+    solid: Option<bool>,
+    #[serde(default)]
+    periodic_u: Option<bool>,
+    #[serde(default)]
+    periodic_v: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1080,11 +1765,13 @@ mod tests {
     #[test]
     fn writes_back_unsupported_topology_error() {
         let mut brep = Brep::default();
+        brep.flags.topology_complete = false;
         brep.edges.push(crate::brep::Edge {
             curve: 0,
             vertex_start: None,
             vertex_end: None,
             tolerance: 1e-6,
+            domain: None,
         });
         let error = to_three_dm_value(&brep).unwrap_err();
         assert!(matches!(error, ThreeDmError::UnsupportedTopology { .. }));

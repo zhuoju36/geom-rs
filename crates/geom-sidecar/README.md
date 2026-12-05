@@ -1,13 +1,15 @@
-# geom-sidecar（M0 原型）
+# geom-sidecar
 
-读取 C++ `3dm-sidecar --breps` 的 NDJSON，逐行把 `kind:"brep"` 规范化成
-`geom-core` 的 `format:"bio-geom"` v1 JSON，写到 stdout。
+读取 C++ `3dm-sidecar --breps [--breps-topology]` 的 NDJSON，逐行把
+`kind:"brep"` 规范化成 `geom-core` 的 `format:"bio-geom"` v1 JSON，写到 stdout。
+带 `topology` 的行会展开成完整 `edges/vertices/shells` 索引表
+（`topologyComplete=true`）；旧行保持 M0 行为。
 
 ## 用法
 
 ```sh
 # stdin → stdout
-3dm-sidecar model.3dm --breps --breps-limit 1 \
+3dm-sidecar model.3dm --breps --breps-topology --breps-limit 1 \
   | geom-sidecar --stats > brep.geom.json
 
 # 或从文件读
@@ -33,16 +35,19 @@ geom-sidecar --input brep.ndjson --stats > brep.geom.json
 `--stats` 示例：
 
 ```json
-{"format":"bio-geom","version":1,"inputBytes":35787,"outputBytes":41488,
+{"format":"bio-geom","version":1,"inputBytes":63710,"outputBytes":32434,
  "lines":1,"breps":1,"skippedLines":0,"failedLines":0,
- "faces":10,"loops":10,"trims":48,"surfaces":10,"curves":96,
- "edges":0,"vertices":0,"warnings":0,"elapsedMs":3}
+ "faces":10,"loops":10,"trims":48,"surfaces":10,"curves":72,
+ "edges":24,"vertices":16,"warnings":1,"elapsedMs":13}
 ```
 
-## M0 边界
+同一个 Brep 的旧行（无 `topology`）仍可读：`curves=96`、`edges=0`、
+`vertices=0`、`topologyComplete=false`、`warnings=0`。
 
-只做“解析 → 校验 → 归一化序列化”，不做求值/三角化/3dm 二进制 IO；
-完整拓扑（edges/vertices/shells）等 M1 扩展 C++ sidecar 输出后再补。
+## 边界
+
+只做“解析 → 校验 → 归一化序列化”，不做求值/三角化/3dm 二进制 IO。
+3dm 二进制写回（把 `topology` 填回 `ON_Brep`）是 M1-B。
 
 ## 许可
 

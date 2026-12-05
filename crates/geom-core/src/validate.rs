@@ -3,10 +3,14 @@
 //! 校验不 fail-fast：收集所有可定位的问题后一次返回。每条错误同时带
 //! 稳定错误码与 JSON 路径（如 `faces[2].loops[0].trims[3]`）。
 //!
-//! M0 校验边界：
+//! 校验边界：
 //! - 索引范围、NURBS 结点/控制点/权重数量与单调性、容差正数、面 loop 非空、
-//!   outer 环唯一、环闭合（用 trim 端点或 clamped 3D 曲线端点）；
-//! - **不做**曲面/曲线求值，因此不校验 trim 是否真的落在曲面上、环是否自交。
+//!   outer 环唯一、环闭合（用 trim 端点 / edge 顶点 / clamped 3D 曲线端点）；
+//! - 完整拓扑（edges/vertices/shells）：edge 曲线/顶点引用、`edge.domain` 在
+//!   曲线参数域内、trim→edge 与 trim→curve3d 一致、shell→face 引用与归属、
+//!   `flags.closed/solid` 与 shells 一致；
+//! - **不做**曲面/曲线求值，因此不校验 trim 是否真的落在曲面上、环是否自交，
+//!   也不验证 `shells[].closed` 的几何正确性（它来自 3dm 上游）。
 
 use std::collections::BTreeSet;
 
@@ -88,6 +92,9 @@ fn validate_brep_into(brep: &Brep, errors: &mut Vec<ValidationError>) {
                 format!("边容差必须是有限正数，实际为 {}", edge.tolerance),
             );
         }
+        if let Some(domain) = edge.domain {
+            validate_edge_domain(domain, &format!("{path}.domain"), brep, edge, errors);
+        }
     }
     for (index, vertex) in brep.vertices.iter().enumerate() {
         let path = format!("vertices[{index}]");
@@ -109,7 +116,68 @@ fn validate_brep_into(brep: &Brep, errors: &mut Vec<ValidationError>) {
         }
     }
 
+    validate_shells(brep, errors);
     validate_loops_closed(brep, errors);
+}
+
+/// edge 参数域校验：有限、非退化、落在 3D 曲线参数域内（NURBS 才能判断）。
+fn validate_edge_domain(
+    domain: [f64; 2],
+    path: &str,
+    brep: &Brep,
+    edge: &crate::brep::Edge,
+    errors: &mut Vec<ValidationError>,
+) {
+    if !domain[0].is_finite() || !domain[1].is_finite() {
+        push(
+            errors,
+            "value.non-finite",
+            path,
+            format!(
+                "edge 参数域必须是有限数，实际为 [{}, {}]",
+                domain[0], domain[1]
+            ),
+        );
+        return;
+    }
+    if domain[0] == domain[1] {
+        push(
+            errors,
+            "edge.domain-degenerate",
+            path,
+            format!("edge 参数域长度不能为 0（实际为 {}）", domain[0]),
+        );
+        return;
+    }
+    let Some(curve) = brep.curves.get(edge.curve) else {
+        return;
+    };
+    let Some(curve_domain) = curve_parameter_domain(curve) else {
+        return;
+    };
+    let low = domain[0].min(domain[1]);
+    let high = domain[0].max(domain[1]);
+    let scale = curve_domain[0].abs().max(curve_domain[1].abs()).max(1.0);
+    let tolerance = 1e-9 * scale;
+    if low < curve_domain[0] - tolerance || high > curve_domain[1] + tolerance {
+        push(
+            errors,
+            "edge.domain-out-of-range",
+            path,
+            format!(
+                "edge 参数域 [{low}, {high}] 超出曲线参数域 [{}, {}]",
+                curve_domain[0], curve_domain[1]
+            ),
+        );
+    }
+}
+
+/// 曲线参数域；只有 NURBS 有不求值即可确定的结点域。
+fn curve_parameter_domain(curve: &Curve) -> Option<[f64; 2]> {
+    match curve {
+        Curve::Nurbs(nurbs) => nurbs.knot_domain(),
+        _ => None,
+    }
 }
 
 fn push(
@@ -594,6 +662,27 @@ fn validate_trim(trim: &Trim, path: &str, brep: &Brep, errors: &mut Vec<Validati
             "edge",
             errors,
         );
+        // trim 的 3D 曲线必须就是 edge 的曲线；完整拓扑里不允许各存一份副本。
+        if let Some(edge) = brep.edges.get(index) {
+            match trim.curve_3d {
+                Some(curve_index) if curve_index != edge.curve => push(
+                    errors,
+                    "trim.edge-curve-mismatch",
+                    format!("{path}.curve3d"),
+                    format!(
+                        "trim 的 curve3d 索引 {curve_index} 与 edge[{index}].curve {} 不一致",
+                        edge.curve
+                    ),
+                ),
+                None => push(
+                    errors,
+                    "trim.edge-curve-missing",
+                    format!("{path}.curve3d"),
+                    format!("trim 引用了 edge[{index}] 但没有 curve3d"),
+                ),
+                _ => {}
+            }
+        }
         has_curve = true;
     }
     if !has_curve {
@@ -689,11 +778,95 @@ fn validate_face(face: &Face, path: &str, brep: &Brep, errors: &mut Vec<Validati
     }
 }
 
+/// 校验 shell→face 引用、面归属，以及 `flags.closed/solid` 与 shells 的一致性。
+///
+/// 规则（只在 `shells` 非空时生效，兼容 M0 的旧 Brep）：
+/// - 每个 shell 至少 1 个面，面索引在表内且同一 shell 内不重复；
+/// - 一个面最多属于一个 shell；`topologyComplete` 时要求每个面恰好属于一个 shell；
+/// - `shells` 全部 closed ⇔ `flags.closed`；
+/// - `flags.solid` 必须蕴含 `flags.closed`。
+fn validate_shells(brep: &Brep, errors: &mut Vec<ValidationError>) {
+    let mut owner: Vec<Option<usize>> = vec![None; brep.faces.len()];
+    for (shell_index, shell) in brep.shells.iter().enumerate() {
+        let path = format!("shells[{shell_index}]");
+        if shell.faces.is_empty() {
+            push(
+                errors,
+                "shell.empty",
+                format!("{path}.faces"),
+                "壳至少需要 1 个面",
+            );
+        }
+        let mut seen = BTreeSet::new();
+        for (position, face_index) in shell.faces.iter().enumerate() {
+            let face_path = format!("{path}.faces[{position}]");
+            if !check_index(*face_index, brep.faces.len(), &face_path, "face", errors) {
+                continue;
+            }
+            if !seen.insert(*face_index) {
+                push(
+                    errors,
+                    "shell.duplicate-face",
+                    face_path.clone(),
+                    format!("同一壳重复引用了 face {face_index}"),
+                );
+            }
+            if let Some(previous) = owner[*face_index] {
+                if previous != shell_index {
+                    push(
+                        errors,
+                        "shell.face-overlap",
+                        face_path,
+                        format!("face {face_index} 同时属于 shells[{previous}] 和 shells[{shell_index}]"),
+                    );
+                }
+            } else {
+                owner[*face_index] = Some(shell_index);
+            }
+        }
+    }
+    if brep.shells.is_empty() {
+        return;
+    }
+
+    let all_closed = brep.shells.iter().all(|shell| shell.closed);
+    if brep.flags.closed != all_closed {
+        push(
+            errors,
+            "flags.closed-mismatch",
+            "flags.closed",
+            format!(
+                "flags.closed = {}，但 shells 的 closed 状态为 {}",
+                brep.flags.closed, all_closed
+            ),
+        );
+    }
+    if brep.flags.solid && !brep.flags.closed {
+        push(
+            errors,
+            "flags.solid-open",
+            "flags.solid",
+            "flags.solid=true 要求 flags.closed=true",
+        );
+    }
+    if brep.flags.topology_complete {
+        for (face_index, shell) in owner.iter().enumerate() {
+            if shell.is_none() {
+                push(
+                    errors,
+                    "shell.face-uncovered",
+                    format!("faces[{face_index}]"),
+                    "topologyComplete 的 Brep 要求每个面恰好属于一个 shell",
+                );
+            }
+        }
+    }
+}
+
 /// 环闭合校验：上一条 trim 的终点与下一条 trim 的起点距离不得超过容差。
 ///
-/// 端点来源：`trim.start/end`（3dm sidecar 提供）优先；否则用 clamped 3D 曲线的
-/// 首末控制点。无法确定端点（非 clamped 曲线且无 sidecar 端点）时跳过该对，
-/// 对应 M0 “不求值” 的边界。
+/// 端点来源：`trim.start/end`（3dm 旧行提供）→ edge 起止顶点（`topology` 行）
+/// → clamped 3D 曲线的首末控制点。无法确定端点时跳过该对。
 fn validate_loops_closed(brep: &Brep, errors: &mut Vec<ValidationError>) {
     for (face_index, face) in brep.faces.iter().enumerate() {
         for (local_loop_index, loop_index) in face.loops.iter().enumerate() {
@@ -872,5 +1045,114 @@ mod tests {
             .iter()
             .any(|error| error.code == "tolerance.non-positive"
                 && error.path == "vertices[0].tolerance"));
+    }
+
+    /// 给 square_brep 补一套完整拓扑（1 条闭合 shell、4 条边、4 个顶点）。
+    fn square_brep_with_topology() -> Brep {
+        let mut brep = square_brep();
+        brep.edges.clear();
+        brep.vertices.clear();
+        brep.flags.topology_complete = true;
+        let corners = [
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(1.0, 1.0, 0.0),
+            Point3::new(0.0, 1.0, 0.0),
+        ];
+        for corner in corners {
+            brep.vertices.push(Vertex {
+                point: corner,
+                tolerance: 1e-6,
+            });
+        }
+        for index in 0..4 {
+            brep.edges.push(crate::brep::Edge {
+                curve: index,
+                vertex_start: Some(index),
+                vertex_end: Some((index + 1) % 4),
+                tolerance: 1e-6,
+                domain: Some([0.0, 1.0]),
+            });
+            // 旧 fixture 的 trim 是曲线副本；这里改成共享 edge 曲线。
+            brep.trims[index].edge = Some(index);
+            brep.trims[index].reversed = false;
+        }
+        brep.shells.push(crate::brep::Shell {
+            faces: vec![0],
+            closed: true,
+        });
+        brep.flags.closed = true;
+        brep.flags.solid = false;
+        brep
+    }
+
+    #[test]
+    fn complete_topology_passes() {
+        let brep = square_brep_with_topology();
+        brep.validate().expect("完整拓扑应通过校验");
+    }
+
+    #[test]
+    fn trim_edge_curve_mismatch_is_rejected() {
+        let mut brep = square_brep_with_topology();
+        brep.trims[1].curve_3d = Some(2);
+        let errors = brep.validate().unwrap_err();
+        assert!(errors.as_slice().iter().any(|error| {
+            error.code == "trim.edge-curve-mismatch" && error.path == "trims[1].curve3d"
+        }));
+    }
+
+    #[test]
+    fn closed_flags_must_match_shells() {
+        let mut brep = square_brep_with_topology();
+        brep.flags.closed = false;
+        let errors = brep.validate().unwrap_err();
+        assert!(errors
+            .as_slice()
+            .iter()
+            .any(|error| error.code == "flags.closed-mismatch"));
+
+        let mut brep = square_brep_with_topology();
+        brep.flags.solid = true;
+        brep.flags.closed = false;
+        let errors = brep.validate().unwrap_err();
+        assert!(errors
+            .as_slice()
+            .iter()
+            .any(|error| error.code == "flags.solid-open"));
+    }
+
+    #[test]
+    fn degenerate_edge_domain_is_rejected() {
+        let mut brep = square_brep_with_topology();
+        brep.edges[0].domain = Some([1.0, 1.0]);
+        let errors = brep.validate().unwrap_err();
+        assert!(errors
+            .as_slice()
+            .iter()
+            .any(|error| error.code == "edge.domain-degenerate"));
+    }
+
+    #[test]
+    fn face_not_covered_by_shell_is_rejected() {
+        let mut brep = square_brep_with_topology();
+        brep.shells.clear();
+        brep.flags.closed = false;
+        // shells 为空时不做一致性检查（兼容旧 Brep），但 topologyComplete 下
+        // 空 shells 不触发 face-uncovered；这里显式加一个空壳验证报告。
+        brep.shells.push(crate::brep::Shell {
+            faces: Vec::new(),
+            closed: true,
+        });
+        brep.flags.closed = true;
+        let errors = brep.validate().unwrap_err();
+        assert!(errors
+            .as_slice()
+            .iter()
+            .any(|error| error.code == "shell.empty"));
+        assert!(errors
+            .as_slice()
+            .iter()
+            .any(|error| error.code == "shell.face-uncovered"));
     }
 }

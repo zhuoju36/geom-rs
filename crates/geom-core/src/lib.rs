@@ -18,7 +18,7 @@ pub mod surface;
 pub mod tolerance;
 pub mod validate;
 
-pub use brep::{Brep, BrepFlags, Edge, Face, Loop, LoopKind, Trim, Vertex};
+pub use brep::{Brep, BrepFlags, Edge, Face, Loop, LoopKind, Shell, Trim, Vertex};
 pub use curve::{ArcCurve, Curve, LineCurve, NurbsCurve, PolylineCurve};
 pub use document::{BrepDocument, FORMAT, VERSION};
 pub use error::{DocumentError, ValidationError, ValidationErrors};
