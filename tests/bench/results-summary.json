@@ -1,0 +1,522 @@
+{
+  "meta": {
+    "generatedAt": "2026-12-05T22:44:51.629Z",
+    "machine": {
+      "hostname": "tjad-hzj",
+      "platform": "linux-x64",
+      "release": "6.18.54.1-microsoft-standard-WSL2",
+      "cpu": "Intel(R) Xeon(R) CPU E5-2620 v4 @ 2.10GHz",
+      "cores": 16
+    },
+    "node": "v24.19.0",
+    "reps": 10,
+    "warmup": 3,
+    "geom": {
+      "source": "cargo run --release -p geom-adv --example m45_bench",
+      "wallMs": 328,
+      "meta": {
+        "tool": "geom-rs m4.5 bench",
+        "crate": "geom-adv",
+        "version": "0.1.0",
+        "reps": 10,
+        "warmup": 3,
+        "massTolerance": 1e-9,
+        "generatedAtEpochMs": 1796510691192,
+        "timer": "std::time::Instant",
+        "profile": "release"
+      }
+    },
+    "occt": {
+      "bin": "/tmp/bio-occt-sidecar-build/bio-occt-sidecar",
+      "client": "/home/zhuoju36/software-automation/bio/packages/bio-occt-native/src/index.ts",
+      "version": "7.9.1",
+      "build": "C++17; compiler 11.4.0",
+      "protocolVersion": 1,
+      "capabilities": {
+        "status": true,
+        "tessellateBox": true,
+        "tessellateSphere": true,
+        "filletBox": true,
+        "createBsplineSurface": true,
+        "readSurfaceControlNet": true,
+        "setSurfacePole": true,
+        "rebuildFace": true,
+        "brepImport": true,
+        "solidKernel": true,
+        "meshToBrep": true,
+        "filletBrepEdges": true,
+        "untrimBrepFace": true,
+        "blendBrepEdges": true,
+        "blendBrepSurfaces": true,
+        "networkSurface": true,
+        "matchSurface": true,
+        "importBrepJson": true,
+        "brepExport": true,
+        "stlExport": true,
+        "stepImport": false,
+        "igesImport": false,
+        "stepExport": false,
+        "igesExport": false,
+        "bodyCreate": true,
+        "bodyBoolean": true,
+        "bodyTransform": true,
+        "bodyTessellate": true,
+        "bodyQuery": true,
+        "bodyDispose": true
+      }
+    },
+    "rpcBaseline": {
+      "method": "status",
+      "medianMs": 0.368536,
+      "msSamples": [
+        0.497248,
+        0.480029,
+        0.409527,
+        0.482229,
+        0.512171,
+        0.327545,
+        0.261633,
+        0.256181,
+        0.299899,
+        0.238484
+      ]
+    },
+    "occtOpMapping": {
+      "union": "union",
+      "intersection": "common",
+      "difference": "cut"
+    },
+    "timingNotes": [
+      "geom：Rust 进程内只计算子本身（examples/m45_bench.rs）",
+      "OCCT：sidecar RPC 墙钟，含 NDJSON 编解码、进程往返，且 createBody/booleanBody 的响应总带 GProp 质量属性",
+      "OCCT 计时里含 RPC 基础开销，见 meta.rpcBaseline（最轻的 status 调用的中位）",
+      "OCCT 圆角：filletBrepEdges 响应固定包含结果三角化 + 拓扑快照，计时含这部分",
+      "两侧同机、release、warm-up 3 次后 10 次中位"
+    ]
+  },
+  "rows": [
+    {
+      "section": "boolean",
+      "feature": "boolean.union",
+      "case": "overlap",
+      "geom": {
+        "volume": 15,
+        "area": 42
+      },
+      "occt": {
+        "volume": 15,
+        "area": 42
+      },
+      "volumeRelDiff": 0,
+      "areaRelDiff": 0,
+      "geomMs": 0.8875945000000001,
+      "occtMs": 21.827489
+    },
+    {
+      "section": "boolean",
+      "feature": "boolean.intersection",
+      "case": "overlap",
+      "geom": {
+        "volume": 0.9999999999999999,
+        "area": 6
+      },
+      "occt": {
+        "volume": 0.9999999999999998,
+        "area": 6
+      },
+      "volumeRelDiff": 1.1102230246251568e-16,
+      "areaRelDiff": 0,
+      "geomMs": 0.4359285,
+      "occtMs": 15.287359
+    },
+    {
+      "section": "boolean",
+      "feature": "boolean.difference",
+      "case": "overlap",
+      "geom": {
+        "volume": 7.000000000000001,
+        "area": 24
+      },
+      "occt": {
+        "volume": 7,
+        "area": 24
+      },
+      "volumeRelDiff": 1.2688263138573217e-16,
+      "areaRelDiff": 0,
+      "geomMs": 0.653033,
+      "occtMs": 17.153091
+    },
+    {
+      "section": "boolean",
+      "feature": "boolean.union",
+      "case": "contain",
+      "geom": {
+        "volume": 8.000000000000005,
+        "area": 24
+      },
+      "occt": {
+        "volume": 7.999999999999998,
+        "area": 24
+      },
+      "volumeRelDiff": 8.881784197001246e-16,
+      "areaRelDiff": 0,
+      "geomMs": 1.9381955,
+      "occtMs": 9.755882499999998
+    },
+    {
+      "section": "boolean",
+      "feature": "boolean.intersection",
+      "case": "contain",
+      "geom": {
+        "volume": 1,
+        "area": 6
+      },
+      "occt": {
+        "volume": 0.9999999999999998,
+        "area": 6
+      },
+      "volumeRelDiff": 2.220446049250313e-16,
+      "areaRelDiff": 0,
+      "geomMs": 0.585591,
+      "occtMs": 8.2556255
+    },
+    {
+      "section": "boolean",
+      "feature": "boolean.difference",
+      "case": "contain",
+      "geom": {
+        "volume": 7.000000000000009,
+        "area": 30
+      },
+      "occt": {
+        "volume": 6.9999999999999964,
+        "area": 30
+      },
+      "volumeRelDiff": 1.7763568394002483e-15,
+      "areaRelDiff": 0,
+      "geomMs": 1.2390545,
+      "occtMs": 9.151207
+    },
+    {
+      "section": "boolean",
+      "feature": "boolean.union",
+      "case": "disjoint",
+      "geom": {
+        "volume": 2,
+        "area": 12
+      },
+      "occt": {
+        "volume": 1.9999999999999996,
+        "area": 12
+      },
+      "volumeRelDiff": 2.220446049250313e-16,
+      "areaRelDiff": 0,
+      "geomMs": 0.301859,
+      "occtMs": 5.034084999999999
+    },
+    {
+      "section": "boolean",
+      "feature": "boolean.intersection",
+      "case": "disjoint",
+      "geom": {
+        "volume": 0,
+        "area": 0
+      },
+      "occt": {
+        "error": "sidecar-operation-failed"
+      },
+      "volumeRelDiff": null,
+      "areaRelDiff": null,
+      "geomMs": 0.1026445,
+      "occtMs": 3.0604465000000003
+    },
+    {
+      "section": "boolean",
+      "feature": "boolean.difference",
+      "case": "disjoint",
+      "geom": {
+        "volume": 1,
+        "area": 6
+      },
+      "occt": {
+        "volume": 0.9999999999999998,
+        "area": 6
+      },
+      "volumeRelDiff": 2.220446049250313e-16,
+      "areaRelDiff": 0,
+      "geomMs": 0.216625,
+      "occtMs": 3.621836
+    },
+    {
+      "section": "boolean",
+      "feature": "boolean.union",
+      "case": "coplanar",
+      "geom": {
+        "volume": 3,
+        "area": 14
+      },
+      "occt": {
+        "volume": 2.9999999999999987,
+        "area": 14
+      },
+      "volumeRelDiff": 4.440892098500626e-16,
+      "areaRelDiff": 0,
+      "geomMs": 0.430715,
+      "occtMs": 17.2409555
+    },
+    {
+      "section": "boolean",
+      "feature": "boolean.intersection",
+      "case": "coplanar",
+      "geom": {
+        "volume": 1,
+        "area": 6
+      },
+      "occt": {
+        "volume": 0.9999999999999998,
+        "area": 6
+      },
+      "volumeRelDiff": 2.220446049250313e-16,
+      "areaRelDiff": 0,
+      "geomMs": 0.3009025,
+      "occtMs": 15.681962500000001
+    },
+    {
+      "section": "boolean",
+      "feature": "boolean.difference",
+      "case": "coplanar",
+      "geom": {
+        "volume": 1,
+        "area": 6
+      },
+      "occt": {
+        "volume": 0.9999999999999998,
+        "area": 6
+      },
+      "volumeRelDiff": 2.220446049250313e-16,
+      "areaRelDiff": 0,
+      "geomMs": 0.2888015,
+      "occtMs": 15.032229999999998
+    },
+    {
+      "section": "boolean",
+      "feature": "boolean.union",
+      "case": "edge_touch",
+      "geom": {
+        "error": "boolean.non-manifold"
+      },
+      "occt": {
+        "volume": 1.9999999999999998,
+        "area": 12
+      },
+      "volumeRelDiff": null,
+      "areaRelDiff": null,
+      "geomMs": 0.1272775,
+      "occtMs": 7.692610500000001
+    },
+    {
+      "section": "boolean",
+      "feature": "boolean.intersection",
+      "case": "edge_touch",
+      "geom": {
+        "volume": 0,
+        "area": 0
+      },
+      "occt": {
+        "error": "sidecar-operation-failed"
+      },
+      "volumeRelDiff": null,
+      "areaRelDiff": null,
+      "geomMs": 0.0769115,
+      "occtMs": 4.159166
+    },
+    {
+      "section": "boolean",
+      "feature": "boolean.difference",
+      "case": "edge_touch",
+      "geom": {
+        "volume": 1,
+        "area": 6
+      },
+      "occt": {
+        "volume": 0.9999999999999998,
+        "area": 6
+      },
+      "volumeRelDiff": 2.220446049250313e-16,
+      "areaRelDiff": 0,
+      "geomMs": 0.170516,
+      "occtMs": 5.9297625
+    },
+    {
+      "section": "boolean",
+      "feature": "boolean.union",
+      "case": "concave_l",
+      "geom": {
+        "volume": 3.124999999999999,
+        "area": 15
+      },
+      "occt": {
+        "volume": 3.1249999999999996,
+        "area": 15
+      },
+      "volumeRelDiff": 1.421085471520201e-16,
+      "areaRelDiff": 0,
+      "geomMs": 1.7996305,
+      "occtMs": 18.8893925
+    },
+    {
+      "section": "boolean",
+      "feature": "boolean.intersection",
+      "case": "concave_l",
+      "geom": {
+        "volume": 0.2500000000000001,
+        "area": 2.5
+      },
+      "occt": {
+        "volume": 0.24999999999999994,
+        "area": 2.5
+      },
+      "volumeRelDiff": 6.661338147750936e-16,
+      "areaRelDiff": 0,
+      "geomMs": 0.982012,
+      "occtMs": 14.086473999999999
+    },
+    {
+      "section": "boolean",
+      "feature": "boolean.difference",
+      "case": "concave_l",
+      "geom": {
+        "volume": 2.750000000000001,
+        "area": 16
+      },
+      "occt": {
+        "volume": 2.7499999999999996,
+        "area": 16
+      },
+      "volumeRelDiff": 4.844609562000682e-16,
+      "areaRelDiff": 0,
+      "geomMs": 1.8607575,
+      "occtMs": 18.8079855
+    },
+    {
+      "section": "construct",
+      "feature": "construct.box",
+      "case": "box",
+      "geom": {
+        "volume": 23.99999999999999,
+        "area": 51.99999999999996
+      },
+      "occt": {
+        "volume": 23.999999999999996,
+        "area": 52
+      },
+      "volumeRelDiff": 2.960594732333752e-16,
+      "areaRelDiff": 8.198570028001162e-16,
+      "geomMs": 0.0824125,
+      "geomMsWithMass": 0.40656,
+      "occtMs": 0.7942765
+    },
+    {
+      "section": "construct",
+      "feature": "construct.cylinder",
+      "case": "cylinder",
+      "geom": {
+        "volume": 62.83185307179588,
+        "area": 87.96459430051411
+      },
+      "occt": {
+        "volume": 62.83185307179585,
+        "area": 87.96459430051421
+      },
+      "volumeRelDiff": 4.523455546970334e-16,
+      "areaRelDiff": 1.130863886742585e-15,
+      "geomMs": 0.0258285,
+      "geomMsWithMass": 0.5490965,
+      "occtMs": 0.718178
+    },
+    {
+      "section": "construct",
+      "feature": "construct.cone",
+      "case": "cone",
+      "geom": {
+        "volume": 12.56637061435918,
+        "area": 35.22071741263709
+      },
+      "occt": {
+        "volume": 12.566370614359176,
+        "area": 35.22071741263712
+      },
+      "volumeRelDiff": 2.827159716856458e-16,
+      "areaRelDiff": 8.069599803269873e-16,
+      "geomMs": 0.013871,
+      "geomMsWithMass": 0.2049545,
+      "occtMs": 0.8620045000000001
+    },
+    {
+      "section": "construct",
+      "feature": "construct.sphere",
+      "case": "sphere",
+      "geom": {
+        "error": "revolve.open-profile"
+      },
+      "occt": {
+        "volume": 33.51032163829113,
+        "area": 50.26548245743669
+      },
+      "volumeRelDiff": null,
+      "areaRelDiff": null,
+      "geomMs": 0.428993,
+      "geomMsWithMass": null,
+      "occtMs": 0.7705045
+    },
+    {
+      "section": "blend",
+      "feature": "fillet",
+      "case": "unit-box",
+      "geom": {
+        "volume": 0.9914159265358978,
+        "area": 5.896991118430775
+      },
+      "occt": {
+        "volume": 0.9914159265358979,
+        "area": 5.896991118430775
+      },
+      "volumeRelDiff": 1.1198357772044091e-16,
+      "areaRelDiff": 0,
+      "geomMs": 0.0910215,
+      "occtMs": 9.949023
+    },
+    {
+      "section": "blend",
+      "feature": "chamfer",
+      "case": "unit-box",
+      "geom": {
+        "volume": 0.9799999999999999,
+        "area": 5.842842712474619
+      },
+      "occt": {
+        "error": "N/A"
+      },
+      "volumeRelDiff": null,
+      "areaRelDiff": null,
+      "geomMs": 0.133639,
+      "occtMs": null
+    },
+    {
+      "section": "blend",
+      "feature": "shell",
+      "case": "unit-box",
+      "geom": {
+        "volume": 0.4879999999999997,
+        "area": 9.840000000000002
+      },
+      "occt": {
+        "error": "N/A"
+      },
+      "volumeRelDiff": null,
+      "areaRelDiff": null,
+      "geomMs": 0.2234175,
+      "occtMs": null
+    }
+  ]
+}

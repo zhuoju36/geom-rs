@@ -1,0 +1,1600 @@
+{
+  "meta": {
+    "generatedAt": "2026-12-05T22:44:51.629Z",
+    "machine": {
+      "hostname": "tjad-hzj",
+      "platform": "linux-x64",
+      "release": "6.18.54.1-microsoft-standard-WSL2",
+      "cpu": "Intel(R) Xeon(R) CPU E5-2620 v4 @ 2.10GHz",
+      "cores": 16
+    },
+    "node": "v24.19.0",
+    "reps": 10,
+    "warmup": 3,
+    "geom": {
+      "source": "cargo run --release -p geom-adv --example m45_bench",
+      "wallMs": 328,
+      "meta": {
+        "tool": "geom-rs m4.5 bench",
+        "crate": "geom-adv",
+        "version": "0.1.0",
+        "reps": 10,
+        "warmup": 3,
+        "massTolerance": 1e-9,
+        "generatedAtEpochMs": 1796510691192,
+        "timer": "std::time::Instant",
+        "profile": "release"
+      }
+    },
+    "occt": {
+      "bin": "/tmp/bio-occt-sidecar-build/bio-occt-sidecar",
+      "client": "/home/zhuoju36/software-automation/bio/packages/bio-occt-native/src/index.ts",
+      "version": "7.9.1",
+      "build": "C++17; compiler 11.4.0",
+      "protocolVersion": 1,
+      "capabilities": {
+        "status": true,
+        "tessellateBox": true,
+        "tessellateSphere": true,
+        "filletBox": true,
+        "createBsplineSurface": true,
+        "readSurfaceControlNet": true,
+        "setSurfacePole": true,
+        "rebuildFace": true,
+        "brepImport": true,
+        "solidKernel": true,
+        "meshToBrep": true,
+        "filletBrepEdges": true,
+        "untrimBrepFace": true,
+        "blendBrepEdges": true,
+        "blendBrepSurfaces": true,
+        "networkSurface": true,
+        "matchSurface": true,
+        "importBrepJson": true,
+        "brepExport": true,
+        "stlExport": true,
+        "stepImport": false,
+        "igesImport": false,
+        "stepExport": false,
+        "igesExport": false,
+        "bodyCreate": true,
+        "bodyBoolean": true,
+        "bodyTransform": true,
+        "bodyTessellate": true,
+        "bodyQuery": true,
+        "bodyDispose": true
+      }
+    },
+    "rpcBaseline": {
+      "method": "status",
+      "medianMs": 0.368536,
+      "msSamples": [
+        0.497248,
+        0.480029,
+        0.409527,
+        0.482229,
+        0.512171,
+        0.327545,
+        0.261633,
+        0.256181,
+        0.299899,
+        0.238484
+      ]
+    },
+    "occtOpMapping": {
+      "union": "union",
+      "intersection": "common",
+      "difference": "cut"
+    },
+    "timingNotes": [
+      "geom：Rust 进程内只计算子本身（examples/m45_bench.rs）",
+      "OCCT：sidecar RPC 墙钟，含 NDJSON 编解码、进程往返，且 createBody/booleanBody 的响应总带 GProp 质量属性",
+      "OCCT 计时里含 RPC 基础开销，见 meta.rpcBaseline（最轻的 status 调用的中位）",
+      "OCCT 圆角：filletBrepEdges 响应固定包含结果三角化 + 拓扑快照，计时含这部分",
+      "两侧同机、release、warm-up 3 次后 10 次中位"
+    ]
+  },
+  "operandInfo": {
+    "overlap": {
+      "a": {
+        "faceCount": 6,
+        "composedByFuse": false
+      },
+      "b": {
+        "faceCount": 6,
+        "composedByFuse": false
+      }
+    },
+    "contain": {
+      "a": {
+        "faceCount": 6,
+        "composedByFuse": false
+      },
+      "b": {
+        "faceCount": 6,
+        "composedByFuse": false
+      }
+    },
+    "disjoint": {
+      "a": {
+        "faceCount": 6,
+        "composedByFuse": false
+      },
+      "b": {
+        "faceCount": 6,
+        "composedByFuse": false
+      }
+    },
+    "coplanar": {
+      "a": {
+        "faceCount": 6,
+        "composedByFuse": false
+      },
+      "b": {
+        "faceCount": 6,
+        "composedByFuse": false
+      }
+    },
+    "edge_touch": {
+      "a": {
+        "faceCount": 6,
+        "composedByFuse": false
+      },
+      "b": {
+        "faceCount": 6,
+        "composedByFuse": false
+      }
+    },
+    "concave_l": {
+      "a": {
+        "faceCount": 11,
+        "composedByFuse": true
+      },
+      "b": {
+        "faceCount": 6,
+        "composedByFuse": false
+      }
+    }
+  },
+  "cases": [
+    {
+      "id": "overlap",
+      "label": "重叠（角部交叠 1×1×1）",
+      "note": "两个 2³ 盒子沿对角线错位 1；并集/交集/差集都非退化",
+      "inputs": {
+        "a": {
+          "type": "box",
+          "size": [
+            2,
+            2,
+            2
+          ],
+          "position": [
+            0,
+            0,
+            0
+          ]
+        },
+        "b": {
+          "type": "box",
+          "size": [
+            2,
+            2,
+            2
+          ],
+          "position": [
+            1,
+            1,
+            1
+          ]
+        },
+        "aVolume": 8,
+        "bVolume": 8,
+        "aArea": 24,
+        "bArea": 24
+      },
+      "ops": [
+        {
+          "op": "union",
+          "analytic": {
+            "volume": 15,
+            "area": 42
+          },
+          "geom": {
+            "ok": true,
+            "empty": false,
+            "volume": 15,
+            "area": 42,
+            "faceCount": 65,
+            "edgeCount": 107,
+            "vertexCount": 44,
+            "shellCount": 1,
+            "nakedEdges": 0,
+            "valid": true,
+            "warnings": [],
+            "error": null,
+            "ms": 0.8875945000000001,
+            "msSamples": [
+              0.9511609999999999,
+              0.89386,
+              0.880085,
+              0.878076,
+              0.943126,
+              0.9031389999999999,
+              0.8500479999999999,
+              0.860761,
+              0.881329,
+              0.924759
+            ]
+          },
+          "occt": {
+            "ok": true,
+            "volume": 15,
+            "area": 42,
+            "faceCount": 12,
+            "valid": true,
+            "shellCount": null,
+            "nakedEdges": null,
+            "edgeCount": null,
+            "vertexCount": null,
+            "ms": 21.827489,
+            "msSamples": [
+              21.905213,
+              21.151784,
+              20.699115,
+              21.57566,
+              28.32371,
+              21.788507,
+              23.125088,
+              30.110951,
+              21.866471,
+              19.926171
+            ]
+          },
+          "cross": {
+            "volumeRelDiff": 0,
+            "areaRelDiff": 0,
+            "geomVolumeRelErrVsAnalytic": 0,
+            "occtVolumeRelErrVsAnalytic": 0,
+            "speedup": 24.59173530255088
+          }
+        },
+        {
+          "op": "intersection",
+          "analytic": {
+            "volume": 1,
+            "area": 6
+          },
+          "geom": {
+            "ok": true,
+            "empty": false,
+            "volume": 0.9999999999999999,
+            "area": 6,
+            "faceCount": 7,
+            "edgeCount": 13,
+            "vertexCount": 8,
+            "shellCount": 1,
+            "nakedEdges": 0,
+            "valid": true,
+            "warnings": [],
+            "error": null,
+            "ms": 0.4359285,
+            "msSamples": [
+              0.43459,
+              0.410579,
+              0.762038,
+              0.460514,
+              0.45707,
+              0.412396,
+              0.435355,
+              0.436502,
+              0.437842,
+              0.411726
+            ]
+          },
+          "occt": {
+            "ok": true,
+            "volume": 0.9999999999999998,
+            "area": 6,
+            "faceCount": 6,
+            "valid": true,
+            "shellCount": null,
+            "nakedEdges": null,
+            "edgeCount": null,
+            "vertexCount": null,
+            "ms": 15.287359,
+            "msSamples": [
+              14.284732,
+              14.611033,
+              14.776336,
+              15.860658,
+              15.987983,
+              23.291826,
+              14.951109,
+              14.877737,
+              16.420564,
+              15.623609
+            ]
+          },
+          "cross": {
+            "volumeRelDiff": 1.1102230246251568e-16,
+            "areaRelDiff": 0,
+            "geomVolumeRelErrVsAnalytic": 1.1102230246251565e-16,
+            "occtVolumeRelErrVsAnalytic": 2.220446049250313e-16,
+            "speedup": 35.06850091242027
+          }
+        },
+        {
+          "op": "difference",
+          "analytic": {
+            "volume": 7,
+            "area": 24
+          },
+          "geom": {
+            "ok": true,
+            "empty": false,
+            "volume": 7.000000000000001,
+            "area": 24,
+            "faceCount": 35,
+            "edgeCount": 59,
+            "vertexCount": 26,
+            "shellCount": 1,
+            "nakedEdges": 0,
+            "valid": true,
+            "warnings": [],
+            "error": null,
+            "ms": 0.653033,
+            "msSamples": [
+              0.654037,
+              0.632417,
+              0.695458,
+              0.65222,
+              0.6284,
+              0.695746,
+              0.653846,
+              0.630025,
+              0.678909,
+              0.6515489999999999
+            ]
+          },
+          "occt": {
+            "ok": true,
+            "volume": 7,
+            "area": 24,
+            "faceCount": 9,
+            "valid": true,
+            "shellCount": null,
+            "nakedEdges": null,
+            "edgeCount": null,
+            "vertexCount": null,
+            "ms": 17.153091,
+            "msSamples": [
+              15.37422,
+              19.956974,
+              18.054843,
+              18.590068,
+              17.194943,
+              15.2666,
+              15.999749,
+              23.039663,
+              17.111239,
+              16.583475
+            ]
+          },
+          "cross": {
+            "volumeRelDiff": 1.2688263138573217e-16,
+            "areaRelDiff": 0,
+            "geomVolumeRelErrVsAnalytic": 1.2688263138573217e-16,
+            "occtVolumeRelErrVsAnalytic": 0,
+            "speedup": 26.266805812263698
+          }
+        }
+      ]
+    },
+    {
+      "id": "contain",
+      "label": "包含（B 完全在 A 内）",
+      "note": "差集形成内腔：外表面 + 空腔壁，2 个壳",
+      "inputs": {
+        "a": {
+          "type": "box",
+          "size": [
+            2,
+            2,
+            2
+          ],
+          "position": [
+            0,
+            0,
+            0
+          ]
+        },
+        "b": {
+          "type": "box",
+          "size": [
+            1,
+            1,
+            1
+          ],
+          "position": [
+            0.5,
+            0.5,
+            0.5
+          ]
+        },
+        "aVolume": 8,
+        "bVolume": 1,
+        "aArea": 24,
+        "bArea": 6
+      },
+      "ops": [
+        {
+          "op": "union",
+          "analytic": {
+            "volume": 8,
+            "area": 24
+          },
+          "geom": {
+            "ok": true,
+            "empty": false,
+            "volume": 8.000000000000005,
+            "area": 24,
+            "faceCount": 72,
+            "edgeCount": 126,
+            "vertexCount": 56,
+            "shellCount": 1,
+            "nakedEdges": 0,
+            "valid": true,
+            "warnings": [],
+            "error": null,
+            "ms": 1.9381955,
+            "msSamples": [
+              1.959911,
+              2.03443,
+              1.91648,
+              1.984495,
+              2.114499,
+              2.123013,
+              1.909593,
+              1.366236,
+              1.088818,
+              1.070738
+            ]
+          },
+          "occt": {
+            "ok": true,
+            "volume": 7.999999999999998,
+            "area": 24,
+            "faceCount": 6,
+            "valid": true,
+            "shellCount": null,
+            "nakedEdges": null,
+            "edgeCount": null,
+            "vertexCount": null,
+            "ms": 9.755882499999998,
+            "msSamples": [
+              17.293091,
+              10.471765,
+              11.130776,
+              8.220661,
+              11.46033,
+              9.747034,
+              7.449344,
+              9.648598,
+              7.859827,
+              9.764731
+            ]
+          },
+          "cross": {
+            "volumeRelDiff": 8.881784197001246e-16,
+            "areaRelDiff": 0,
+            "geomVolumeRelErrVsAnalytic": 6.661338147750939e-16,
+            "occtVolumeRelErrVsAnalytic": 2.220446049250313e-16,
+            "speedup": 5.033487333966052
+          }
+        },
+        {
+          "op": "intersection",
+          "analytic": {
+            "volume": 1,
+            "area": 6
+          },
+          "geom": {
+            "ok": true,
+            "empty": false,
+            "volume": 1,
+            "area": 6,
+            "faceCount": 12,
+            "edgeCount": 18,
+            "vertexCount": 8,
+            "shellCount": 1,
+            "nakedEdges": 0,
+            "valid": true,
+            "warnings": [],
+            "error": null,
+            "ms": 0.585591,
+            "msSamples": [
+              0.5627759999999999,
+              0.5851609999999999,
+              0.586021,
+              0.5619149999999999,
+              0.60238,
+              0.826419,
+              0.628878,
+              0.5896560000000001,
+              0.584395,
+              0.5622020000000001
+            ]
+          },
+          "occt": {
+            "ok": true,
+            "volume": 0.9999999999999998,
+            "area": 6,
+            "faceCount": 6,
+            "valid": true,
+            "shellCount": null,
+            "nakedEdges": null,
+            "edgeCount": null,
+            "vertexCount": null,
+            "ms": 8.2556255,
+            "msSamples": [
+              10.032966,
+              8.054306,
+              9.853314,
+              8.3565,
+              8.14088,
+              9.572261,
+              7.97615,
+              7.968594,
+              8.77014,
+              8.154751
+            ]
+          },
+          "cross": {
+            "volumeRelDiff": 2.220446049250313e-16,
+            "areaRelDiff": 0,
+            "geomVolumeRelErrVsAnalytic": 0,
+            "occtVolumeRelErrVsAnalytic": 2.220446049250313e-16,
+            "speedup": 14.09793780983656
+          }
+        },
+        {
+          "op": "difference",
+          "analytic": {
+            "volume": 7,
+            "area": 30
+          },
+          "geom": {
+            "ok": true,
+            "empty": false,
+            "volume": 7.000000000000009,
+            "area": 30,
+            "faceCount": 84,
+            "edgeCount": 144,
+            "vertexCount": 64,
+            "shellCount": 2,
+            "nakedEdges": 0,
+            "valid": true,
+            "warnings": [],
+            "error": null,
+            "ms": 1.2390545,
+            "msSamples": [
+              1.211743,
+              1.210117,
+              1.239868,
+              1.320892,
+              1.207821,
+              1.238241,
+              1.625,
+              1.408231,
+              1.236902,
+              1.34739
+            ]
+          },
+          "occt": {
+            "ok": true,
+            "volume": 6.9999999999999964,
+            "area": 30,
+            "faceCount": 12,
+            "valid": true,
+            "shellCount": null,
+            "nakedEdges": null,
+            "edgeCount": null,
+            "vertexCount": null,
+            "ms": 9.151207,
+            "msSamples": [
+              10.406333,
+              13.76883,
+              12.72593,
+              10.234716,
+              8.370276,
+              9.51936,
+              8.565329,
+              8.154559,
+              8.783054,
+              7.883168
+            ]
+          },
+          "cross": {
+            "volumeRelDiff": 1.7763568394002483e-15,
+            "areaRelDiff": 0,
+            "geomVolumeRelErrVsAnalytic": 1.2688263138573218e-15,
+            "occtVolumeRelErrVsAnalytic": 5.075305255429287e-16,
+            "speedup": 7.38563719352135
+          }
+        }
+      ]
+    },
+    {
+      "id": "disjoint",
+      "label": "相离（无接触）",
+      "note": "并集 2 个壳；交集为空（geom 空结果 / OCCT 报空结果错误）",
+      "inputs": {
+        "a": {
+          "type": "box",
+          "size": [
+            1,
+            1,
+            1
+          ],
+          "position": [
+            0,
+            0,
+            0
+          ]
+        },
+        "b": {
+          "type": "box",
+          "size": [
+            1,
+            1,
+            1
+          ],
+          "position": [
+            3,
+            3,
+            3
+          ]
+        },
+        "aVolume": 1,
+        "bVolume": 1,
+        "aArea": 6,
+        "bArea": 6
+      },
+      "ops": [
+        {
+          "op": "union",
+          "analytic": {
+            "volume": 2,
+            "area": 12
+          },
+          "geom": {
+            "ok": true,
+            "empty": false,
+            "volume": 2,
+            "area": 12,
+            "faceCount": 24,
+            "edgeCount": 36,
+            "vertexCount": 16,
+            "shellCount": 2,
+            "nakedEdges": 0,
+            "valid": true,
+            "warnings": [],
+            "error": null,
+            "ms": 0.301859,
+            "msSamples": [
+              0.32324,
+              0.29502,
+              0.296167,
+              0.369827,
+              0.295785,
+              0.310038,
+              0.31683,
+              0.292819,
+              0.291384,
+              0.307551
+            ]
+          },
+          "occt": {
+            "ok": true,
+            "volume": 1.9999999999999996,
+            "area": 12,
+            "faceCount": 12,
+            "valid": true,
+            "shellCount": null,
+            "nakedEdges": null,
+            "edgeCount": null,
+            "vertexCount": null,
+            "ms": 5.034084999999999,
+            "msSamples": [
+              4.618531,
+              5.064219,
+              5.003951,
+              4.9169,
+              6.996865,
+              4.476283,
+              4.402433,
+              9.189807,
+              9.568243,
+              7.931477
+            ]
+          },
+          "cross": {
+            "volumeRelDiff": 2.220446049250313e-16,
+            "areaRelDiff": 0,
+            "geomVolumeRelErrVsAnalytic": 0,
+            "occtVolumeRelErrVsAnalytic": 2.220446049250313e-16,
+            "speedup": 16.676941883462145
+          }
+        },
+        {
+          "op": "intersection",
+          "analytic": {
+            "volume": 0,
+            "area": 0
+          },
+          "geom": {
+            "ok": true,
+            "empty": true,
+            "volume": 0,
+            "area": 0,
+            "faceCount": 0,
+            "edgeCount": 0,
+            "vertexCount": 0,
+            "shellCount": 0,
+            "nakedEdges": 0,
+            "valid": true,
+            "warnings": [],
+            "error": null,
+            "ms": 0.1026445,
+            "msSamples": [
+              0.104749,
+              0.103123,
+              0.104941,
+              0.133065,
+              0.104271,
+              0.101879,
+              0.102166,
+              0.102166,
+              0.101784,
+              0.100923
+            ]
+          },
+          "occt": {
+            "ok": false,
+            "error": {
+              "code": "sidecar-operation-failed",
+              "message": "布尔结果为空（输入可能不相交或完全被切除）。"
+            },
+            "ms": 3.0604465000000003,
+            "msSamples": [
+              3.006542,
+              5.744849,
+              3.088715,
+              2.831386,
+              3.287882,
+              3.159696,
+              3.032178,
+              2.841239,
+              2.845161,
+              3.706209
+            ],
+            "shellCount": null,
+            "nakedEdges": null,
+            "edgeCount": null,
+            "vertexCount": null
+          },
+          "cross": {
+            "volumeRelDiff": null,
+            "areaRelDiff": null,
+            "geomVolumeRelErrVsAnalytic": 0,
+            "occtVolumeRelErrVsAnalytic": null,
+            "speedup": 29.815981372601556
+          }
+        },
+        {
+          "op": "difference",
+          "analytic": {
+            "volume": 1,
+            "area": 6
+          },
+          "geom": {
+            "ok": true,
+            "empty": false,
+            "volume": 1,
+            "area": 6,
+            "faceCount": 12,
+            "edgeCount": 18,
+            "vertexCount": 8,
+            "shellCount": 1,
+            "nakedEdges": 0,
+            "valid": true,
+            "warnings": [],
+            "error": null,
+            "ms": 0.216625,
+            "msSamples": [
+              0.197636,
+              0.224231,
+              0.200124,
+              0.218586,
+              0.201942,
+              0.194767,
+              0.516093,
+              0.228439,
+              0.298655,
+              0.214664
+            ]
+          },
+          "occt": {
+            "ok": true,
+            "volume": 0.9999999999999998,
+            "area": 6,
+            "faceCount": 6,
+            "valid": true,
+            "shellCount": null,
+            "nakedEdges": null,
+            "edgeCount": null,
+            "vertexCount": null,
+            "ms": 3.621836,
+            "msSamples": [
+              3.730699,
+              3.21097,
+              3.269706,
+              3.906046,
+              3.593903,
+              3.373499,
+              3.278125,
+              3.649769,
+              3.898393,
+              3.73816
+            ]
+          },
+          "cross": {
+            "volumeRelDiff": 2.220446049250313e-16,
+            "areaRelDiff": 0,
+            "geomVolumeRelErrVsAnalytic": 0,
+            "occtVolumeRelErrVsAnalytic": 2.220446049250313e-16,
+            "speedup": 16.71938141950375
+          }
+        }
+      ]
+    },
+    {
+      "id": "coplanar",
+      "label": "共面（4 个侧面同向共面）",
+      "note": "两个 2×1×1 并排，y/z 四面共面；考共面去重",
+      "inputs": {
+        "a": {
+          "type": "box",
+          "size": [
+            2,
+            1,
+            1
+          ],
+          "position": [
+            0,
+            0,
+            0
+          ]
+        },
+        "b": {
+          "type": "box",
+          "size": [
+            2,
+            1,
+            1
+          ],
+          "position": [
+            1,
+            0,
+            0
+          ]
+        },
+        "aVolume": 2,
+        "bVolume": 2,
+        "aArea": 10,
+        "bArea": 10
+      },
+      "ops": [
+        {
+          "op": "union",
+          "analytic": {
+            "volume": 3,
+            "area": 14
+          },
+          "geom": {
+            "ok": true,
+            "empty": false,
+            "volume": 3,
+            "area": 14,
+            "faceCount": 28,
+            "edgeCount": 50,
+            "vertexCount": 24,
+            "shellCount": 1,
+            "nakedEdges": 0,
+            "valid": true,
+            "warnings": [
+              "coincident: 存在共面面对，按两侧状态 + 同向副本去重规则处理（不重复输出面）"
+            ],
+            "error": null,
+            "ms": 0.430715,
+            "msSamples": [
+              0.416223,
+              0.441955,
+              0.432293,
+              0.436311,
+              0.405221,
+              0.429137,
+              0.509206,
+              0.439756,
+              0.410579,
+              0.424449
+            ]
+          },
+          "occt": {
+            "ok": true,
+            "volume": 2.9999999999999987,
+            "area": 14,
+            "faceCount": 14,
+            "valid": true,
+            "shellCount": null,
+            "nakedEdges": null,
+            "edgeCount": null,
+            "vertexCount": null,
+            "ms": 17.2409555,
+            "msSamples": [
+              16.003384,
+              16.904228,
+              17.51359,
+              32.547447,
+              19.170159,
+              19.157628,
+              15.755622,
+              16.511537,
+              16.968321,
+              18.51727
+            ]
+          },
+          "cross": {
+            "volumeRelDiff": 4.440892098500626e-16,
+            "areaRelDiff": 0,
+            "geomVolumeRelErrVsAnalytic": 0,
+            "occtVolumeRelErrVsAnalytic": 4.440892098500626e-16,
+            "speedup": 40.02868602207956
+          }
+        },
+        {
+          "op": "intersection",
+          "analytic": {
+            "volume": 1,
+            "area": 6
+          },
+          "geom": {
+            "ok": true,
+            "empty": false,
+            "volume": 1,
+            "area": 6,
+            "faceCount": 12,
+            "edgeCount": 26,
+            "vertexCount": 16,
+            "shellCount": 1,
+            "nakedEdges": 0,
+            "valid": true,
+            "warnings": [
+              "coincident: 存在共面面对，按两侧状态 + 同向副本去重规则处理（不重复输出面）"
+            ],
+            "error": null,
+            "ms": 0.3009025,
+            "msSamples": [
+              0.285262,
+              0.312621,
+              0.289184,
+              0.353851,
+              0.313769,
+              0.287845,
+              0.337494,
+              0.3153,
+              0.286027,
+              0.282871
+            ]
+          },
+          "occt": {
+            "ok": true,
+            "volume": 0.9999999999999998,
+            "area": 6,
+            "faceCount": 6,
+            "valid": true,
+            "shellCount": null,
+            "nakedEdges": null,
+            "edgeCount": null,
+            "vertexCount": null,
+            "ms": 15.681962500000001,
+            "msSamples": [
+              17.63575,
+              16.41492,
+              15.904184,
+              14.226283,
+              13.716695,
+              14.738359,
+              16.027396,
+              14.30903,
+              15.459741,
+              16.836977
+            ]
+          },
+          "cross": {
+            "volumeRelDiff": 2.220446049250313e-16,
+            "areaRelDiff": 0,
+            "geomVolumeRelErrVsAnalytic": 0,
+            "occtVolumeRelErrVsAnalytic": 2.220446049250313e-16,
+            "speedup": 52.11642475552712
+          }
+        },
+        {
+          "op": "difference",
+          "analytic": {
+            "volume": 1,
+            "area": 6
+          },
+          "geom": {
+            "ok": true,
+            "empty": false,
+            "volume": 1,
+            "area": 6,
+            "faceCount": 12,
+            "edgeCount": 22,
+            "vertexCount": 12,
+            "shellCount": 1,
+            "nakedEdges": 0,
+            "valid": true,
+            "warnings": [
+              "coincident: 存在共面面对，按两侧状态 + 同向副本去重规则处理（不重复输出面）"
+            ],
+            "error": null,
+            "ms": 0.2888015,
+            "msSamples": [
+              0.299229,
+              0.266799,
+              0.434494,
+              0.275792,
+              0.266322,
+              0.266226,
+              0.444634,
+              0.301812,
+              0.278374,
+              0.303151
+            ]
+          },
+          "occt": {
+            "ok": true,
+            "volume": 0.9999999999999998,
+            "area": 6,
+            "faceCount": 6,
+            "valid": true,
+            "shellCount": null,
+            "nakedEdges": null,
+            "edgeCount": null,
+            "vertexCount": null,
+            "ms": 15.032229999999998,
+            "msSamples": [
+              20.42141,
+              15.126361,
+              14.938099,
+              14.645185,
+              15.661873,
+              22.188754,
+              14.677327,
+              14.777483,
+              15.545071,
+              14.068059
+            ]
+          },
+          "cross": {
+            "volumeRelDiff": 2.220446049250313e-16,
+            "areaRelDiff": 0,
+            "geomVolumeRelErrVsAnalytic": 0,
+            "occtVolumeRelErrVsAnalytic": 2.220446049250313e-16,
+            "speedup": 52.05038754992616
+          }
+        }
+      ]
+    },
+    {
+      "id": "edge_touch",
+      "label": "共边（只共一条棱）",
+      "note": "交集零体积为空；并集在 geom 侧是非流形（如实记录错误）",
+      "inputs": {
+        "a": {
+          "type": "box",
+          "size": [
+            1,
+            1,
+            1
+          ],
+          "position": [
+            0,
+            0,
+            0
+          ]
+        },
+        "b": {
+          "type": "box",
+          "size": [
+            1,
+            1,
+            1
+          ],
+          "position": [
+            1,
+            0,
+            1
+          ]
+        },
+        "aVolume": 1,
+        "bVolume": 1,
+        "aArea": 6,
+        "bArea": 6
+      },
+      "ops": [
+        {
+          "op": "union",
+          "analytic": {
+            "volume": 2,
+            "area": null
+          },
+          "geom": {
+            "ok": false,
+            "empty": null,
+            "volume": null,
+            "area": null,
+            "faceCount": null,
+            "edgeCount": null,
+            "vertexCount": null,
+            "shellCount": null,
+            "nakedEdges": null,
+            "valid": null,
+            "warnings": [],
+            "error": {
+              "code": "boolean.non-manifold",
+              "message": "装配结果不水密：1 条裸边（使用次数 != 2），1 条边方向冲突（不伪造闭合实体）"
+            },
+            "ms": 0.1272775,
+            "msSamples": [
+              0.135457,
+              0.126464,
+              0.12723,
+              0.127325,
+              0.126943,
+              0.135648,
+              0.125507,
+              0.206055,
+              0.125986,
+              0.133256
+            ]
+          },
+          "occt": {
+            "ok": true,
+            "volume": 1.9999999999999998,
+            "area": 12,
+            "faceCount": 12,
+            "valid": true,
+            "shellCount": null,
+            "nakedEdges": null,
+            "edgeCount": null,
+            "vertexCount": null,
+            "ms": 7.692610500000001,
+            "msSamples": [
+              7.612063,
+              7.894934,
+              7.710499,
+              7.663147,
+              7.252472,
+              7.674722,
+              7.940373,
+              7.850164,
+              8.072386,
+              6.81463
+            ]
+          },
+          "cross": {
+            "volumeRelDiff": null,
+            "areaRelDiff": null,
+            "geomVolumeRelErrVsAnalytic": null,
+            "occtVolumeRelErrVsAnalytic": 1.1102230246251565e-16,
+            "speedup": 60.43967315511384
+          }
+        },
+        {
+          "op": "intersection",
+          "analytic": {
+            "volume": 0,
+            "area": 0
+          },
+          "geom": {
+            "ok": true,
+            "empty": true,
+            "volume": 0,
+            "area": 0,
+            "faceCount": 0,
+            "edgeCount": 0,
+            "vertexCount": 0,
+            "shellCount": 0,
+            "nakedEdges": 0,
+            "valid": true,
+            "warnings": [
+              "coincident: 存在共面面对，按两侧状态 + 同向副本去重规则处理（不重复输出面）"
+            ],
+            "error": null,
+            "ms": 0.0769115,
+            "msSamples": [
+              0.077294,
+              0.07739,
+              0.104462,
+              0.082938,
+              0.076242,
+              0.076338,
+              0.076338,
+              0.07739,
+              0.075668,
+              0.076529
+            ]
+          },
+          "occt": {
+            "ok": false,
+            "error": {
+              "code": "sidecar-operation-failed",
+              "message": "布尔结果为空（输入可能不相交或完全被切除）。"
+            },
+            "ms": 4.159166,
+            "msSamples": [
+              4.936988,
+              4.120136,
+              4.198196,
+              4.30792,
+              4.082541,
+              4.306293,
+              3.872373,
+              4.278934,
+              4.104639,
+              3.855249
+            ],
+            "shellCount": null,
+            "nakedEdges": null,
+            "edgeCount": null,
+            "vertexCount": null
+          },
+          "cross": {
+            "volumeRelDiff": null,
+            "areaRelDiff": null,
+            "geomVolumeRelErrVsAnalytic": 0,
+            "occtVolumeRelErrVsAnalytic": null,
+            "speedup": 54.07729663314329
+          }
+        },
+        {
+          "op": "difference",
+          "analytic": {
+            "volume": 1,
+            "area": 6
+          },
+          "geom": {
+            "ok": true,
+            "empty": false,
+            "volume": 1,
+            "area": 6,
+            "faceCount": 12,
+            "edgeCount": 18,
+            "vertexCount": 8,
+            "shellCount": 1,
+            "nakedEdges": 0,
+            "valid": true,
+            "warnings": [
+              "coincident: 存在共面面对，按两侧状态 + 同向副本去重规则处理（不重复输出面）"
+            ],
+            "error": null,
+            "ms": 0.170516,
+            "msSamples": [
+              0.167025,
+              0.167503,
+              0.16846,
+              0.196106,
+              0.175634,
+              0.16999,
+              0.171042,
+              0.169321,
+              0.202324,
+              0.244606
+            ]
+          },
+          "occt": {
+            "ok": true,
+            "volume": 0.9999999999999998,
+            "area": 6,
+            "faceCount": 6,
+            "valid": true,
+            "shellCount": null,
+            "nakedEdges": null,
+            "edgeCount": null,
+            "vertexCount": null,
+            "ms": 5.9297625,
+            "msSamples": [
+              10.366346,
+              9.094719,
+              10.776542,
+              10.493576,
+              5.803585,
+              5.851607,
+              6.007918,
+              5.66038,
+              5.63369,
+              5.635699
+            ]
+          },
+          "cross": {
+            "volumeRelDiff": 2.220446049250313e-16,
+            "areaRelDiff": 0,
+            "geomVolumeRelErrVsAnalytic": 0,
+            "occtVolumeRelErrVsAnalytic": 2.220446049250313e-16,
+            "speedup": 34.77540230828778
+          }
+        }
+      ]
+    },
+    {
+      "id": "concave_l",
+      "label": "凹 L 体（L 棱柱 ∩ 盒）",
+      "note": "A 为 2×2 底去 1×1 角的 L 棱柱（V=3、A=14），B 只穿过下臂",
+      "inputs": {
+        "a": {
+          "type": "l_prism",
+          "height": 1,
+          "boxes": [
+            [
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                2,
+                1,
+                1
+              ]
+            ],
+            [
+              [
+                0,
+                1,
+                0
+              ],
+              [
+                1,
+                1,
+                1
+              ]
+            ]
+          ]
+        },
+        "b": {
+          "type": "box",
+          "size": [
+            1.5,
+            0.5,
+            0.5
+          ],
+          "position": [
+            1,
+            0.25,
+            0.25
+          ]
+        },
+        "aVolume": 3,
+        "bVolume": 0.375,
+        "aArea": 14,
+        "bArea": 3.5
+      },
+      "ops": [
+        {
+          "op": "union",
+          "analytic": {
+            "volume": 3.125,
+            "area": null
+          },
+          "geom": {
+            "ok": true,
+            "empty": false,
+            "volume": 3.124999999999999,
+            "area": 15,
+            "faceCount": 99,
+            "edgeCount": 184,
+            "vertexCount": 87,
+            "shellCount": 1,
+            "nakedEdges": 0,
+            "valid": true,
+            "warnings": [],
+            "error": null,
+            "ms": 1.7996305,
+            "msSamples": [
+              2.040457,
+              1.72994,
+              1.763135,
+              1.738263,
+              1.805418,
+              1.791069,
+              1.829524,
+              1.793843,
+              1.913802,
+              1.849326
+            ]
+          },
+          "occt": {
+            "ok": true,
+            "volume": 3.1249999999999996,
+            "area": 15,
+            "faceCount": 16,
+            "valid": true,
+            "shellCount": null,
+            "nakedEdges": null,
+            "edgeCount": null,
+            "vertexCount": null,
+            "ms": 18.8893925,
+            "msSamples": [
+              18.948033,
+              21.325411,
+              17.580745,
+              20.470485,
+              19.882837,
+              19.214546,
+              17.568788,
+              18.830752,
+              17.924839,
+              18.206753
+            ]
+          },
+          "cross": {
+            "volumeRelDiff": 1.421085471520201e-16,
+            "areaRelDiff": 0,
+            "geomVolumeRelErrVsAnalytic": 2.842170943040401e-16,
+            "occtVolumeRelErrVsAnalytic": 1.4210854715202004e-16,
+            "speedup": 10.496261593699373
+          }
+        },
+        {
+          "op": "intersection",
+          "analytic": {
+            "volume": 0.25,
+            "area": 2.5
+          },
+          "geom": {
+            "ok": true,
+            "empty": false,
+            "volume": 0.2500000000000001,
+            "area": 2.5,
+            "faceCount": 12,
+            "edgeCount": 22,
+            "vertexCount": 12,
+            "shellCount": 1,
+            "nakedEdges": 0,
+            "valid": true,
+            "warnings": [],
+            "error": null,
+            "ms": 0.982012,
+            "msSamples": [
+              0.960154,
+              1.000905,
+              0.970198,
+              0.96111,
+              0.970102,
+              1.062893,
+              0.993826,
+              1.040891,
+              0.964171,
+              1.00167
+            ]
+          },
+          "occt": {
+            "ok": true,
+            "volume": 0.24999999999999994,
+            "area": 2.5,
+            "faceCount": 6,
+            "valid": true,
+            "shellCount": null,
+            "nakedEdges": null,
+            "edgeCount": null,
+            "vertexCount": null,
+            "ms": 14.086473999999999,
+            "msSamples": [
+              14.115985,
+              13.292915,
+              14.084704,
+              14.088244,
+              14.228866,
+              14.0407,
+              19.540368,
+              15.134492,
+              13.977085,
+              13.440998
+            ]
+          },
+          "cross": {
+            "volumeRelDiff": 6.661338147750936e-16,
+            "areaRelDiff": 0,
+            "geomVolumeRelErrVsAnalytic": 4.440892098500626e-16,
+            "occtVolumeRelErrVsAnalytic": 2.220446049250313e-16,
+            "speedup": 14.34450291849794
+          }
+        },
+        {
+          "op": "difference",
+          "analytic": {
+            "volume": 2.75,
+            "area": null
+          },
+          "geom": {
+            "ok": true,
+            "empty": false,
+            "volume": 2.750000000000001,
+            "area": 16,
+            "faceCount": 99,
+            "edgeCount": 184,
+            "vertexCount": 87,
+            "shellCount": 1,
+            "nakedEdges": 0,
+            "valid": true,
+            "warnings": [],
+            "error": null,
+            "ms": 1.8607575,
+            "msSamples": [
+              1.902896,
+              1.824741,
+              1.995306,
+              1.865971,
+              1.939247,
+              1.824837,
+              1.855544,
+              1.871519,
+              1.836125,
+              1.814505
+            ]
+          },
+          "occt": {
+            "ok": true,
+            "volume": 2.7499999999999996,
+            "area": 16,
+            "faceCount": 16,
+            "valid": true,
+            "shellCount": null,
+            "nakedEdges": null,
+            "edgeCount": null,
+            "vertexCount": null,
+            "ms": 18.8079855,
+            "msSamples": [
+              14.890747,
+              14.715974,
+              23.427952,
+              37.78223,
+              39.008226,
+              20.573225,
+              17.042746,
+              16.521391,
+              16.456054,
+              22.737755
+            ]
+          },
+          "cross": {
+            "volumeRelDiff": 4.844609562000682e-16,
+            "areaRelDiff": 0,
+            "geomVolumeRelErrVsAnalytic": 3.2297397080004555e-16,
+            "occtVolumeRelErrVsAnalytic": 1.6148698540002277e-16,
+            "speedup": 10.107703717437657
+          }
+        }
+      ]
+    }
+  ],
+  "occtTopologyGap": {
+    "shellCount": "OCCT sidecar 未把壳数导出到协议（bodyQuery 只有 mass/bbox/valid/ray）",
+    "nakedEdges": "OCCT sidecar 未导出裸边数（没有 TopExp/自由边查询方法）",
+    "edgeCount": "OCCT body 信息只给 faceCount + 质量属性，不给边/顶点数"
+  }
+}

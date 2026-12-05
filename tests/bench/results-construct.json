@@ -1,0 +1,494 @@
+{
+  "meta": {
+    "generatedAt": "2026-12-05T22:44:51.629Z",
+    "machine": {
+      "hostname": "tjad-hzj",
+      "platform": "linux-x64",
+      "release": "6.18.54.1-microsoft-standard-WSL2",
+      "cpu": "Intel(R) Xeon(R) CPU E5-2620 v4 @ 2.10GHz",
+      "cores": 16
+    },
+    "node": "v24.19.0",
+    "reps": 10,
+    "warmup": 3,
+    "geom": {
+      "source": "cargo run --release -p geom-adv --example m45_bench",
+      "wallMs": 328,
+      "meta": {
+        "tool": "geom-rs m4.5 bench",
+        "crate": "geom-adv",
+        "version": "0.1.0",
+        "reps": 10,
+        "warmup": 3,
+        "massTolerance": 1e-9,
+        "generatedAtEpochMs": 1796510691192,
+        "timer": "std::time::Instant",
+        "profile": "release"
+      }
+    },
+    "occt": {
+      "bin": "/tmp/bio-occt-sidecar-build/bio-occt-sidecar",
+      "client": "/home/zhuoju36/software-automation/bio/packages/bio-occt-native/src/index.ts",
+      "version": "7.9.1",
+      "build": "C++17; compiler 11.4.0",
+      "protocolVersion": 1,
+      "capabilities": {
+        "status": true,
+        "tessellateBox": true,
+        "tessellateSphere": true,
+        "filletBox": true,
+        "createBsplineSurface": true,
+        "readSurfaceControlNet": true,
+        "setSurfacePole": true,
+        "rebuildFace": true,
+        "brepImport": true,
+        "solidKernel": true,
+        "meshToBrep": true,
+        "filletBrepEdges": true,
+        "untrimBrepFace": true,
+        "blendBrepEdges": true,
+        "blendBrepSurfaces": true,
+        "networkSurface": true,
+        "matchSurface": true,
+        "importBrepJson": true,
+        "brepExport": true,
+        "stlExport": true,
+        "stepImport": false,
+        "igesImport": false,
+        "stepExport": false,
+        "igesExport": false,
+        "bodyCreate": true,
+        "bodyBoolean": true,
+        "bodyTransform": true,
+        "bodyTessellate": true,
+        "bodyQuery": true,
+        "bodyDispose": true
+      }
+    },
+    "rpcBaseline": {
+      "method": "status",
+      "medianMs": 0.368536,
+      "msSamples": [
+        0.497248,
+        0.480029,
+        0.409527,
+        0.482229,
+        0.512171,
+        0.327545,
+        0.261633,
+        0.256181,
+        0.299899,
+        0.238484
+      ]
+    },
+    "occtOpMapping": {
+      "union": "union",
+      "intersection": "common",
+      "difference": "cut"
+    },
+    "timingNotes": [
+      "geom：Rust 进程内只计算子本身（examples/m45_bench.rs）",
+      "OCCT：sidecar RPC 墙钟，含 NDJSON 编解码、进程往返，且 createBody/booleanBody 的响应总带 GProp 质量属性",
+      "OCCT 计时里含 RPC 基础开销，见 meta.rpcBaseline（最轻的 status 调用的中位）",
+      "OCCT 圆角：filletBrepEdges 响应固定包含结果三角化 + 拓扑快照，计时含这部分",
+      "两侧同机、release、warm-up 3 次后 10 次中位"
+    ]
+  },
+  "cases": [
+    {
+      "id": "box",
+      "label": "长方体 2×3×4（extrude 矩形）",
+      "note": "geom 侧 extrude_solid：闭合矩形轮廓拉伸；OCCT 侧 BRepPrimAPI_MakeBox",
+      "occtSpec": {
+        "type": "box",
+        "size": [
+          2,
+          3,
+          4
+        ],
+        "position": [
+          0,
+          0,
+          0
+        ]
+      },
+      "analytic": {
+        "volume": 24,
+        "area": 52
+      },
+      "geom": {
+        "ok": true,
+        "volume": 23.99999999999999,
+        "area": 51.99999999999996,
+        "massApi": "geom-ops",
+        "faceCount": 3,
+        "edgeCount": 3,
+        "vertexCount": 2,
+        "surfaceCount": 3,
+        "shellCount": 1,
+        "nakedEdges": 0,
+        "valid": true,
+        "error": null,
+        "ms": 0.0824125,
+        "msWithMass": 0.40656,
+        "msSamples": [
+          0.101209,
+          0.081216,
+          0.143396,
+          0.081025,
+          0.082269,
+          0.082556,
+          0.080738,
+          0.082747,
+          0.08303400000000001,
+          0.080547
+        ],
+        "msWithMassSamples": [
+          0.411343,
+          0.42885,
+          0.394221,
+          0.387333,
+          0.48156,
+          0.393169,
+          0.415266,
+          0.399386,
+          0.423588,
+          0.4017770000000001
+        ],
+        "surfaceOnly": null
+      },
+      "occt": {
+        "ok": true,
+        "volume": 23.999999999999996,
+        "area": 52,
+        "faceCount": 6,
+        "valid": true,
+        "shellCount": null,
+        "nakedEdges": null,
+        "ms": 0.7942765,
+        "msSamples": [
+          0.876641,
+          0.845838,
+          1.181132,
+          0.685701,
+          0.705503,
+          0.836081,
+          1.301569,
+          0.752472,
+          0.647915,
+          0.734488
+        ]
+      },
+      "cross": {
+        "volumeRelDiff": 2.960594732333752e-16,
+        "areaRelDiff": 8.198570028001162e-16,
+        "geomVolumeRelErrVsAnalytic": 4.440892098500626e-16,
+        "geomAreaRelErrVsAnalytic": 8.198570028001156e-16,
+        "occtVolumeRelErrVsAnalytic": 1.4802973661668753e-16,
+        "occtAreaRelErrVsAnalytic": 0,
+        "speedupWithMass": 1.9536513675718223
+      }
+    },
+    {
+      "id": "cylinder",
+      "label": "圆柱 r=2 h=5（revolve 矩形）",
+      "note": "geom 侧 revolve_solid：xz 矩形绕 z 轴整周；OCCT 侧 BRepPrimAPI_MakeCylinder",
+      "occtSpec": {
+        "type": "cylinder",
+        "size": [
+          2,
+          5
+        ],
+        "position": [
+          0,
+          0,
+          0
+        ]
+      },
+      "analytic": {
+        "volume": 62.83185307179586,
+        "area": 87.96459430051421
+      },
+      "geom": {
+        "ok": true,
+        "volume": 62.83185307179588,
+        "area": 87.96459430051411,
+        "massApi": "geom-ops",
+        "faceCount": 1,
+        "edgeCount": 2,
+        "vertexCount": 1,
+        "surfaceCount": 1,
+        "shellCount": 1,
+        "nakedEdges": 0,
+        "valid": true,
+        "error": null,
+        "ms": 0.0258285,
+        "msWithMass": 0.5490965,
+        "msSamples": [
+          0.025254,
+          0.02535,
+          0.025063,
+          0.025924,
+          0.027072,
+          0.026881,
+          0.027072,
+          0.026976,
+          0.025733,
+          0.025541
+        ],
+        "msWithMassSamples": [
+          0.470367,
+          0.444825,
+          0.4702710000000001,
+          0.441286,
+          0.542974,
+          0.555219,
+          0.651837,
+          0.6268699999999999,
+          0.572246,
+          0.585065
+        ],
+        "surfaceOnly": null
+      },
+      "occt": {
+        "ok": true,
+        "volume": 62.83185307179585,
+        "area": 87.96459430051421,
+        "faceCount": 3,
+        "valid": true,
+        "shellCount": null,
+        "nakedEdges": null,
+        "ms": 0.718178,
+        "msSamples": [
+          0.714591,
+          0.665803,
+          0.708851,
+          0.804799,
+          0.707702,
+          0.973928,
+          0.761847,
+          0.802695,
+          0.721765,
+          0.70799
+        ]
+      },
+      "cross": {
+        "volumeRelDiff": 4.523455546970334e-16,
+        "areaRelDiff": 1.130863886742585e-15,
+        "geomVolumeRelErrVsAnalytic": 2.2617277734851674e-16,
+        "geomAreaRelErrVsAnalytic": 1.1308638867425838e-15,
+        "occtVolumeRelErrVsAnalytic": 2.2617277734851674e-16,
+        "occtAreaRelErrVsAnalytic": 0,
+        "speedupWithMass": 1.307926748759098
+      }
+    },
+    {
+      "id": "cone",
+      "label": "圆锥 r=2 h=3（revolve 三角形）",
+      "note": "geom 侧 revolve_solid：xz 直角三角形绕 z 轴整周；OCCT 侧 BRepPrimAPI_MakeCone",
+      "occtSpec": {
+        "type": "cone",
+        "size": [
+          2,
+          0,
+          3
+        ],
+        "position": [
+          0,
+          0,
+          0
+        ]
+      },
+      "analytic": {
+        "volume": 12.56637061435917,
+        "area": 35.22071741263713
+      },
+      "geom": {
+        "ok": true,
+        "volume": 12.56637061435918,
+        "area": 35.22071741263709,
+        "massApi": "geom-ops",
+        "faceCount": 1,
+        "edgeCount": 2,
+        "vertexCount": 1,
+        "surfaceCount": 1,
+        "shellCount": 1,
+        "nakedEdges": 0,
+        "valid": true,
+        "error": null,
+        "ms": 0.013871,
+        "msWithMass": 0.2049545,
+        "msSamples": [
+          0.013967,
+          0.013966,
+          0.01368,
+          0.013871,
+          0.01368,
+          0.013871,
+          0.066772,
+          0.017793,
+          0.013871,
+          0.013679
+        ],
+        "msWithMassSamples": [
+          0.201463,
+          0.228248,
+          0.207489,
+          0.201559,
+          0.211603,
+          0.257234,
+          0.208638,
+          0.20242,
+          0.202228,
+          0.201462
+        ],
+        "surfaceOnly": null
+      },
+      "occt": {
+        "ok": true,
+        "volume": 12.566370614359176,
+        "area": 35.22071741263712,
+        "faceCount": 2,
+        "valid": true,
+        "shellCount": null,
+        "nakedEdges": null,
+        "ms": 0.8620045000000001,
+        "msSamples": [
+          0.696893,
+          0.793989,
+          0.635765,
+          0.853778,
+          0.652411,
+          0.870231,
+          1.60912,
+          1.406605,
+          1.320797,
+          1.292672
+        ]
+      },
+      "cross": {
+        "volumeRelDiff": 2.827159716856458e-16,
+        "areaRelDiff": 8.069599803269873e-16,
+        "geomVolumeRelErrVsAnalytic": 7.06789929214115e-16,
+        "geomAreaRelErrVsAnalytic": 1.0086999754087331e-15,
+        "occtVolumeRelErrVsAnalytic": 4.24073957528469e-16,
+        "occtAreaRelErrVsAnalytic": 2.0173999508174662e-16,
+        "speedupWithMass": 4.205833489872142
+      }
+    },
+    {
+      "id": "sphere",
+      "label": "球 r=2",
+      "note": "geom 侧无解析球实体构造；另用 revolve_surface 半圆弧给出球面面积",
+      "occtSpec": {
+        "type": "sphere",
+        "size": [
+          2
+        ],
+        "position": [
+          0,
+          0,
+          0
+        ]
+      },
+      "analytic": {
+        "volume": 33.51032163829112,
+        "area": 50.26548245743669
+      },
+      "geom": {
+        "ok": false,
+        "volume": null,
+        "area": null,
+        "massApi": null,
+        "faceCount": null,
+        "edgeCount": null,
+        "vertexCount": null,
+        "surfaceCount": null,
+        "shellCount": null,
+        "nakedEdges": null,
+        "valid": null,
+        "error": {
+          "code": "revolve.open-profile",
+          "message": "旋转实体要求 profile 闭合（首末点距离超过容差）"
+        },
+        "ms": 0.428993,
+        "msWithMass": null,
+        "msSamples": [
+          0.459174,
+          0.419571,
+          0.417753,
+          0.540296,
+          0.419762,
+          0.439373,
+          0.418231,
+          0.46501,
+          0.41871,
+          0.438224
+        ],
+        "msWithMassSamples": null,
+        "surfaceOnly": {
+          "ok": true,
+          "area": 50.28134479328344,
+          "analyticArea": 50.26548245743669,
+          "areaRelErrVsAnalytic": 0.0003155711448743552,
+          "faceCount": 1,
+          "nakedEdges": 2,
+          "valid": true,
+          "ms": 0.4541525,
+          "msSamples": [
+            0.428658,
+            0.465584,
+            0.456305,
+            0.431528,
+            0.452,
+            0.428371,
+            0.459653,
+            0.480124,
+            0.587265,
+            0.429424
+          ]
+        }
+      },
+      "occt": {
+        "ok": true,
+        "volume": 33.51032163829113,
+        "area": 50.26548245743669,
+        "faceCount": 1,
+        "valid": true,
+        "shellCount": null,
+        "nakedEdges": null,
+        "ms": 0.7705045,
+        "msSamples": [
+          1.345477,
+          0.858944,
+          0.82087,
+          0.76663,
+          0.725496,
+          0.716982,
+          0.774379,
+          0.669247,
+          0.646958,
+          0.874249
+        ]
+      },
+      "cross": {
+        "volumeRelDiff": null,
+        "areaRelDiff": null,
+        "geomVolumeRelErrVsAnalytic": null,
+        "geomAreaRelErrVsAnalytic": null,
+        "occtVolumeRelErrVsAnalytic": 4.2407395752846904e-16,
+        "occtAreaRelErrVsAnalytic": 0,
+        "speedupWithMass": null
+      }
+    }
+  ],
+  "sweepLoft": {
+    "ok": false,
+    "available": false,
+    "reason": "OCCT 侧无绑定扫掠/放样 API：NATIVE_SIDECAR_METHODS 里没有 sweep/loft/pipe；networkSurface（曲线网建面）是曲面构造，不是 sweep/loft 实体，按约定不拿它顶替",
+    "geomCapabilities": "geom 侧 M4.2 有 loft_solid/loft_surface（Section 曲线串）与 M4.4 的 sweep1/sweep2/rail_revolve"
+  },
+  "notes": {
+    "geomFaceTopology": "geom 的 extrude/revolve 把 4 个侧面（或整周侧面）合成 1 张周期面，面数天然比 OCCT 少；比面数无意义，比体积/面积"
+  }
+}
