@@ -1,0 +1,13 @@
+[package]
+name = "geom-wasm"
+description = "可选 wasm 绑定（空壳）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+[features]
+default = []
+wasm = []
+
+[dependencies]

@@ -1,0 +1,10 @@
+[package]
+name = "geom-ops"
+description = "基础几何编辑算子"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]

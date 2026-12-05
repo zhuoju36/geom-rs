@@ -1,0 +1,10 @@
+[package]
+name = "geom-adv"
+description = "净室高级几何算子"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]

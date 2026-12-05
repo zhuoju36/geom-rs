@@ -1,0 +1,14 @@
+/target
+**/target
+/coverage
+Cargo.lock.bak
+
+# 编辑器
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# 基准/覆盖率产物
+/bench/target
+coverage/

@@ -1,0 +1,12 @@
+[package]
+name = "geom-core"
+description = "geom-core：几何内核 M0 数据模型、校验、版本化 JSON 与 3dm 中性结构适配"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

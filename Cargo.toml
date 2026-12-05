@@ -1,0 +1,35 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/geom-core",
+    "crates/geom-nurbs",
+    "crates/geom-brep",
+    "crates/geom-mesh",
+    "crates/geom-ops",
+    "crates/geom-adv",
+    "crates/geom-kernel",
+    "crates/geom-sidecar",
+    "crates/geom-wasm",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+license = "MIT OR Apache-2.0"
+authors = ["bio geometry team"]
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+# float_roundtrip 必须保留：默认的快速 float 解析在极小量级（如 1e-15）会和
+# 原始 f64 差 1 ulp，破坏 3dm fixture 的逐字段 round-trip 相等性。
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
+
+geom-core = { path = "crates/geom-core", version = "0.1.0" }
+
+# 性能基准（M1 起）：
+# criterion = "0.5"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

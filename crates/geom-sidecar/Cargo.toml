@@ -1,0 +1,16 @@
+[package]
+name = "geom-sidecar"
+description = "geom-sidecar：3dm Brep 中性 JSON 规范化命令行原型（M0）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "geom-sidecar"
+path = "src/main.rs"
+
+[dependencies]
+geom-core.workspace = true
+serde_json.workspace = true

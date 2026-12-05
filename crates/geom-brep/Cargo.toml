@@ -1,0 +1,10 @@
+[package]
+name = "geom-brep"
+description = "B-Rep 构建、编辑与质量属性"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
