@@ -117,7 +117,71 @@ fn validate_brep_into(brep: &Brep, errors: &mut Vec<ValidationError>) {
     }
 
     validate_shells(brep, errors);
+    validate_face_attributes(brep, errors);
     validate_loops_closed(brep, errors);
+}
+
+/// 面级附加属性校验：平行表长度、自然域、trim 历史引用。
+fn validate_face_attributes(brep: &Brep, errors: &mut Vec<ValidationError>) {
+    if brep.face_attributes.is_empty() {
+        return;
+    }
+    if brep.face_attributes.len() != brep.faces.len() {
+        push(
+            errors,
+            "face-attributes.count",
+            "faceAttributes",
+            format!(
+                "面级附加属性表长度 {} 与面数 {} 不一致（要么为空，要么与 faces 平行）",
+                brep.face_attributes.len(),
+                brep.faces.len()
+            ),
+        );
+    }
+    for (index, attributes) in brep.face_attributes.iter().enumerate() {
+        let path = format!("faceAttributes[{index}]");
+        if let Some(domain) = attributes.natural_domain {
+            validate_natural_domain(domain, &format!("{path}.naturalDomain"), errors);
+        }
+        if let Some(history) = &attributes.trim_history {
+            if let Some(domain) = history.natural_domain {
+                validate_natural_domain(
+                    domain,
+                    &format!("{path}.trimHistory.naturalDomain"),
+                    errors,
+                );
+            }
+            for (position, loops) in history.original_loops.iter().enumerate() {
+                for (slot, loop_index) in loops.iter().enumerate() {
+                    check_index(
+                        *loop_index,
+                        brep.loops.len(),
+                        &format!("{path}.trimHistory.originalLoops[{position}][{slot}]"),
+                        "loop",
+                        errors,
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn validate_natural_domain(
+    domain: crate::brep::NaturalDomain,
+    path: &str,
+    errors: &mut Vec<ValidationError>,
+) {
+    if !domain.is_valid() {
+        push(
+            errors,
+            "natural-domain.invalid",
+            path,
+            format!(
+                "自然参数域必须是有限递增区间，实际 u = [{}, {}]、v = [{}, {}]",
+                domain.u[0], domain.u[1], domain.v[0], domain.v[1]
+            ),
+        );
+    }
 }
 
 /// edge 参数域校验：有限、非退化、落在 3D 曲线参数域内（NURBS 才能判断）。
@@ -1154,5 +1218,52 @@ mod tests {
             .as_slice()
             .iter()
             .any(|error| error.code == "shell.face-uncovered"));
+    }
+
+    #[test]
+    fn face_attributes_parallel_table_is_validated() {
+        let mut brep = square_brep();
+        brep.ensure_face_attributes();
+        assert!(brep.validate().is_ok(), "补齐后的平行表应通过校验");
+
+        // 长度不一致。
+        brep.face_attributes.push(Default::default());
+        let errors = brep.validate().unwrap_err();
+        assert!(errors
+            .as_slice()
+            .iter()
+            .any(|error| error.code == "face-attributes.count"));
+
+        // 自然域非法。
+        let mut brep = square_brep();
+        assert!(brep.set_face_attributes(
+            0,
+            crate::brep::FaceAttributes {
+                natural_domain: Some(crate::brep::NaturalDomain::new([1.0, 1.0], [0.0, 1.0])),
+                trim_history: None,
+            }
+        ));
+        let errors = brep.validate().unwrap_err();
+        assert!(errors
+            .as_slice()
+            .iter()
+            .any(|error| error.code == "natural-domain.invalid"));
+
+        // trim 历史引用越界。
+        assert!(brep.set_face_attributes(
+            0,
+            crate::brep::FaceAttributes {
+                natural_domain: None,
+                trim_history: Some(crate::brep::TrimHistory {
+                    original_loops: vec![vec![99]],
+                    natural_domain: None,
+                }),
+            }
+        ));
+        let errors = brep.validate().unwrap_err();
+        assert!(errors
+            .as_slice()
+            .iter()
+            .any(|error| error.code == "index.out-of-range"));
     }
 }

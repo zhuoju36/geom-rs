@@ -7,9 +7,9 @@
   （OpenNURBS）负责，Rust 侧只消费/产出中性结构；
 - 关联：ADR-0060 / `geom-kernel-plan.md`（主仓 `bio/docs`）。
 
-当前里程碑：**M2-A NURBS 求值 + B-Rep 三角化**（自研 Rust 求值/导数/弧长/
-面积/求交与逐面裁剪三角化；替代 OCCT `BRepMesh` 用于显示）。M0/M1-A 的
-数据模型、完整拓扑与 3dm 中性 JSON 闭环保持兼容。
+当前里程碑：**M4.1 面 trim/untrim + split/join/explode + 面内孔**（在 M4.0
+C-S 求交/曲线编辑、M3.5b 水密之上）。M0/M1-A 的数据模型、完整拓扑与 3dm
+中性 JSON 闭环保持兼容。
 
 ## crate 列表
 
@@ -20,7 +20,7 @@
 | [`geom-mesh`](crates/geom-mesh) | **实现** | 逐面裁剪三角化、孔洞/周期接缝、焊接、质量检查、LOD |
 | [`geom-sidecar`](crates/geom-sidecar) | **M2 原型** | NDJSON：3dm Brep 行 → 校验 → 中性 JSON / `bio-geom-mesh` 网格 + 统计 |
 | [`geom-brep`](crates/geom-brep) | 空壳 | B-Rep 构建/编辑/缝合/质量属性（后续）；模型暂在 `geom-core` |
-| [`geom-ops`](crates/geom-ops) | 空壳 | 变换、控制点/trim/join/split/explode、基础偏移（M1–M2） |
+| [`geom-ops`](crates/geom-ops) | **实现（曲线 + 面编辑）** | 曲线 split/trim/join/extend、面 trim/untrim/split/join/explode/孔、曲面投影与面积（M4.0/M4.1） |
 | [`geom-adv`](crates/geom-adv) | 空壳 | 布尔/倒角/偏置/扫掠等净室高级算子（M4–M5） |
 | [`geom-kernel`](crates/geom-kernel) | 空壳 | 算子注册、backend 路由/回退、能力协商（M3） |
 | [`geom-wasm`](crates/geom-wasm) | 空壳 | 可选 wasm 绑定（M3+） |

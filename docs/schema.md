@@ -54,6 +54,7 @@ M1-A 相对 M0 的变化（**加法式**，旧 JSON 仍可解析）：
   "edges": [ ... ],
   "vertices": [ ... ],
   "shells": [ ... ],
+  "faceAttributes": [ ... ],
   "tolerance": 1e-6,
   "flags": {
     "solid": true, "closed": true, "topologyComplete": true,
@@ -72,6 +73,7 @@ M1-A 相对 M0 的变化（**加法式**，旧 JSON 仍可解析）：
 | `edges` | `Edge[]` | `m_E` | 旧 3dm 行为空；`topology` 行为 1:1 子集 |
 | `vertices` | `Vertex[]` | `m_V` | 旧 3dm 行为空；`topology` 行为 1:1 子集 |
 | `shells` | `Shell[]` | 无（由 face 连通分量推导） | 空表不序列化（保持旧 JSON 不变） |
+| `faceAttributes` | `FaceAttributes[]` | 无（M4.1 面级附加属性） | 与 `faces` 平行的可选表；空表不序列化（保持旧 JSON 不变） |
 | `tolerance` | f64 | `m_tolerance` | 全局建模容差 |
 | `flags.solid` | bool | `ON_Brep::IsSolid()` | 是否闭合实体 |
 | `flags.closed` | bool | 由 shells 推导 | 是否闭合（实体/壳） |
@@ -130,6 +132,38 @@ M1-A 相对 M0 的变化（**加法式**，旧 JSON 仍可解析）：
 
 - 由 C++ sidecar 计算：该壳引用的每条 edge 都至少被 2 条 trim 使用（没有裸边）；
 - 中性层只存储/校验一致性，不做几何求值验证。
+
+### 2.3 FaceAttributes（M4.1，加法式）
+
+`FaceAttributes` 是**与 `faces` 平行**的可选表（长度要么为 0，要么等于面数）。
+把它放在 Brep 级而不是给 `Face` 加字段，是为了不破坏既有 `Face` 结构体字面量
+（`geom-mesh` 测试仍按 M0 三字段构造），语义等价于“面增加可选 `naturalDomain`”。
+
+```json
+"faceAttributes": [
+  {
+    "naturalDomain": { "u": [0.0, 4.0], "v": [0.0, 3.0] },
+    "trimHistory": {
+      "originalLoops": [[0]],
+      "naturalDomain": { "u": [0.0, 4.0], "v": [0.0, 3.0] }
+    }
+  }
+]
+```
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `naturalDomain` | `{u:[low,high], v:[low,high]}`? | 底层曲面未修剪域；有限且递增。缺省表示未记录，可由曲面自然域 + 外环包围盒推导 |
+| `trimHistory.originalLoops` | `usize[][]`? | 裁剪前的环索引（每个元素是一条环的 trim 列表下标）；供 untrim 精确恢复 |
+| `trimHistory.naturalDomain` | 同 `naturalDomain` | 与面级 `naturalDomain` 冗余保存，便于只读历史 |
+
+约定：
+
+- trim 在裁剪前把自然域和原环写进 `trimHistory`；untrim 优先用历史外环恢复，
+  否则用自然域矩形重建；
+- 空表/`null` 字段不序列化，M0/M1/M4.0 的旧 JSON 保持逐字节兼容；
+- 校验码：`face-attributes.count`（平行表长度不一致）、`natural-domain.invalid`
+  （非有限/非递增区间）、`trim-history` 里的 loop 索引越界沿用 `index.out-of-range`。
 
 ## 3. 曲线
 
@@ -222,6 +256,8 @@ loop.not-closed at faces[2].loops[0].trims[3]: trim 3 终点与下一条 trim 4 
 | `loop.not-closed` | 相邻 trim 端点距离不得超过 `max(brep.tolerance, 两 trim 容差)` |
 | `face.no-loops` | 面至少 1 个环 |
 | `face.outer-loop-count` | 面必须恰好 1 个 `outer` 环（outer 唯一） |
+| `face-attributes.count` | `faceAttributes` 表为空或与 `faces` 等长 |
+| `natural-domain.invalid` | 自然域端点有限且 `low < high` |
 | `shell.empty` | 壳至少 1 个面 |
 | `shell.duplicate-face` | 同一壳不能重复引用同一面 |
 | `shell.face-overlap` | 一个面最多属于一个壳 |

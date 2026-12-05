@@ -1,0 +1,1701 @@
+//! 面-参数域映射（M4.1）：曲线投影、UV 环提取、自然域与面积。
+//!
+//! 这是 trim / untrim / split / join / hole 的公共底座：
+//! - [`project_curve_to_surface`]：把 3D 曲线投到曲面参数域。解析曲面
+//!   （plane/cylinder/cone/sphere/torus）用解析反解；NURBS/旋转/拉伸曲面用
+//!   M4.0 曲线-曲面求交命中 + 参数网格做 Newton 种子，再解最小距离。
+//! - [`face_uv_loops`]：把面环采样成 UV 多边形（优先用 `curve2d`；只有 3D
+//!   曲线时投影），供 2D 多边形布尔使用。
+//! - [`face_natural_domain`]：未修剪自然域；有记录用记录，否则由曲面自然域
+//!   + 外环包围盒推导。
+//! - [`face_area`]：平面/圆柱走解析（Green 公式 / `R·ΔuΔv`），其它曲面走
+//!   参数多边形耳切 + Gauss 数值积分。
+//!
+//! 限制：UV 环不能跨周期 seam（会得到不连续参数多边形）；解析反解假定
+//! 曲面轴/参考轴在数值上正交（与 `geom-nurbs` 的解析参数化一致）。
+
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
+
+use geom_core::brep::{Brep, LoopKind, NaturalDomain};
+use geom_core::curve::PolylineCurve;
+use geom_core::math::{Point3, Vec3};
+use geom_core::{Curve, Surface};
+use geom_nurbs::curve_surface::{
+    intersect_curve_surface_report, CurveSurfaceHit, IntersectOptions,
+};
+use geom_nurbs::surface::{normalize_parameters, surface_domain};
+use geom_nurbs::{evaluate_any, evaluate_surface, surface_derivatives, to_nurbs};
+
+use crate::error::{OpsError, OpsResult};
+use crate::uv::{
+    clean_polygon, dedupe_polygon, distance, distance_point_segment, point3_to_uv, polygon_area,
+    signed_area, uv_to_point3, Uv,
+};
+
+/* ───────────────────────── 曲线投影 ───────────────────────── */
+
+/// 曲线投影选项。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ProjectionOptions {
+    /// 允许的最大 3D 残差 `|S(u, v) - C(t)|`（模型单位）。
+    pub tolerance: f64,
+    /// 曲线自适应折线的弦高。
+    pub chord_tolerance: f64,
+    /// 曲线自适应折线的切向角容差（弧度）。
+    pub angle_tolerance: f64,
+    /// 数值反解的参数收敛容差（相对参数域跨度）。
+    pub parameter_tolerance: f64,
+    /// 数值反解最大迭代次数。
+    pub max_iterations: usize,
+    /// 数值反解参数网格每方向采样数。
+    pub grid_samples: usize,
+    /// 是否调用 M4.0 曲线-曲面求交并把它作为数值反解的种子/诊断。
+    pub intersection_seeds: bool,
+    /// 是否要求曲线真的落在曲面上（残差超 `tolerance` 报错）。
+    pub require_on_surface: bool,
+}
+
+impl Default for ProjectionOptions {
+    fn default() -> Self {
+        Self {
+            tolerance: 1e-7,
+            chord_tolerance: 1e-6,
+            angle_tolerance: 0.2,
+            parameter_tolerance: 1e-12,
+            max_iterations: 64,
+            grid_samples: 12,
+            intersection_seeds: true,
+            require_on_surface: true,
+        }
+    }
+}
+
+/// 一个曲线采样点的投影结果。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ProjectedSample {
+    /// 曲线自然参数。
+    pub parameter: f64,
+    pub u: f64,
+    pub v: f64,
+    /// 曲线上的点。
+    pub point: Point3,
+    /// `|S(u, v) - C(t)|`。
+    pub residual: f64,
+}
+
+/// 曲线投影报告。
+#[derive(Clone, Debug, PartialEq)]
+pub struct CurveProjectionReport {
+    /// 按曲线参数升序。
+    pub samples: Vec<ProjectedSample>,
+    /// 所有采样点的最大 3D 残差。
+    pub max_residual: f64,
+    /// M4.0 曲线-曲面求交命中（`intersection_seeds = false` 时为空）。
+    pub intersection_hits: Vec<CurveSurfaceHit>,
+    /// 可读 warning（求交重合/未收敛等）。
+    pub warnings: Vec<String>,
+}
+
+impl CurveProjectionReport {
+    /// 采样点对应的 UV 折线。
+    pub fn uv_points(&self) -> Vec<Uv> {
+        self.samples
+            .iter()
+            .map(|sample| [sample.u, sample.v])
+            .collect()
+    }
+}
+
+fn is_analytic(surface: &Surface) -> bool {
+    matches!(
+        surface,
+        Surface::Plane(_)
+            | Surface::Cylinder(_)
+            | Surface::Cone(_)
+            | Surface::Sphere(_)
+            | Surface::Torus(_)
+    )
+}
+
+/// 数值曲面（NURBS / 旋转 / 拉伸）的参数域；无界方向从曲线采样点推导。
+fn numeric_domain(surface: &Surface, points: &[Point3]) -> OpsResult<([f64; 2], [f64; 2])> {
+    let (u_range, v_range) = surface_domain(surface).ok_or_else(|| {
+        OpsError::new(
+            "project.surface-domain",
+            format!("曲面 {} 没有可用的参数域", surface.kind()),
+        )
+    })?;
+    let u_range = if u_range[0].is_finite() && u_range[1].is_finite() {
+        u_range
+    } else {
+        derive_unbounded_u(surface, points)?
+    };
+    let v_range = if v_range[0].is_finite() && v_range[1].is_finite() {
+        v_range
+    } else {
+        return Err(OpsError::new(
+            "project.surface-domain",
+            format!("曲面 {} 的 v 方向无界，M4.1 不支持数值反解", surface.kind()),
+        ));
+    };
+    if u_range[0] >= u_range[1] || v_range[0] >= v_range[1] {
+        return Err(OpsError::new(
+            "project.surface-domain",
+            "曲面参数域必须是非退化区间",
+        ));
+    }
+    Ok((u_range, v_range))
+}
+
+/// 拉伸曲面 u 方向无界：用 `P = profile(v) + u * vector` 反推。
+fn derive_unbounded_u(surface: &Surface, points: &[Point3]) -> OpsResult<[f64; 2]> {
+    let Surface::Extrusion(extrusion) = surface else {
+        return Err(OpsError::new(
+            "project.surface-domain",
+            format!("曲面 {} 的 u 方向无界，无法推导参数域", surface.kind()),
+        ));
+    };
+    let vector = extrusion.vector;
+    let length_squared = vector.dot(vector);
+    if length_squared <= 0.0 {
+        return Err(OpsError::new(
+            "project.surface-domain",
+            "拉伸曲面的拉伸向量为零，无法推导 u 参数域",
+        ));
+    }
+    let profile_domain = geom_nurbs::any_domain(&extrusion.profile)
+        .ok_or_else(|| OpsError::new("project.surface-domain", "拉伸曲面轮廓曲线参数域非法"))?;
+    let middle = 0.5 * (profile_domain[0] + profile_domain[1]);
+    let anchor = evaluate_any(&extrusion.profile, middle)?;
+    let mut minimum = f64::INFINITY;
+    let mut maximum = f64::NEG_INFINITY;
+    for point in points {
+        let value = (*point - anchor).dot(vector) / length_squared;
+        minimum = minimum.min(value);
+        maximum = maximum.max(value);
+    }
+    if !minimum.is_finite() || !maximum.is_finite() || minimum >= maximum {
+        return Err(OpsError::new(
+            "project.surface-domain",
+            "拉伸曲面 u 参数域推导失败（曲线采样点退化）",
+        ));
+    }
+    let margin = (maximum - minimum) * 0.25 + 1e-6;
+    Ok([minimum - margin, maximum + margin])
+}
+
+/// 数值曲面的种子网格 + 周期信息。
+struct NumericSeeds {
+    seeds: Vec<(f64, f64, Point3)>,
+    domain: ([f64; 2], [f64; 2]),
+    periodic: (bool, bool),
+    scale: f64,
+}
+
+impl NumericSeeds {
+    fn build(surface: &Surface, points: &[Point3], grid_samples: usize) -> OpsResult<Self> {
+        let domain = numeric_domain(surface, points)?;
+        let periodic = geom_nurbs::surface::is_periodic(surface);
+        let samples = grid_samples.max(2);
+        let mut seeds = Vec::with_capacity((samples + 1) * (samples + 1));
+        for i in 0..=samples {
+            let u = domain.0[0] + (domain.0[1] - domain.0[0]) * i as f64 / samples as f64;
+            for j in 0..=samples {
+                let v = domain.1[0] + (domain.1[1] - domain.1[0]) * j as f64 / samples as f64;
+                let point = evaluate_surface(surface, u, v)?;
+                seeds.push((u, v, point));
+            }
+        }
+        let scale = (domain.0[1] - domain.0[0])
+            .abs()
+            .max((domain.1[1] - domain.1[0]).abs())
+            .max(1.0);
+        Ok(Self {
+            seeds,
+            domain,
+            periodic,
+            scale,
+        })
+    }
+
+    fn add_seed(&mut self, surface: &Surface, u: f64, v: f64) -> OpsResult<()> {
+        let point = evaluate_surface(surface, u, v)?;
+        self.seeds.push((u, v, point));
+        Ok(())
+    }
+
+    fn nearest(&self, target: Point3) -> (f64, f64) {
+        let mut best = self.seeds[0];
+        let mut best_distance = best.2.distance_to(target);
+        for seed in self.seeds.iter().skip(1) {
+            let distance = seed.2.distance_to(target);
+            if distance < best_distance {
+                best = *seed;
+                best_distance = distance;
+            }
+        }
+        (best.0, best.1)
+    }
+}
+
+struct Projector<'a> {
+    surface: &'a Surface,
+    options: ProjectionOptions,
+    numeric: Option<NumericSeeds>,
+}
+
+impl<'a> Projector<'a> {
+    fn new(surface: &'a Surface, points: &[Point3], options: ProjectionOptions) -> OpsResult<Self> {
+        let numeric = if is_analytic(surface) {
+            None
+        } else {
+            Some(NumericSeeds::build(surface, points, options.grid_samples)?)
+        };
+        Ok(Self {
+            surface,
+            options,
+            numeric,
+        })
+    }
+
+    fn add_intersection_seeds(&mut self, hits: &[CurveSurfaceHit]) -> OpsResult<()> {
+        if let Some(seeds) = &mut self.numeric {
+            for hit in hits {
+                seeds.add_seed(self.surface, hit.u, hit.v)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn project(&self, point: Point3) -> OpsResult<(f64, f64)> {
+        if let Some(analytic) = analytic_parameters(self.surface, point)? {
+            return Ok(normalize_parameters(self.surface, analytic.0, analytic.1));
+        }
+        let seeds = self.numeric.as_ref().ok_or_else(|| {
+            OpsError::new(
+                "project.surface",
+                "数值反解缺少参数种子（曲面既非解析也不是可反解的 NURBS）",
+            )
+        })?;
+        refine_surface_inverse(self.surface, point, seeds, &self.options)
+    }
+}
+
+/// 解析曲面反解：返回参数 `(u, v)`；无解析解返回 `None`。
+fn analytic_parameters(surface: &Surface, point: Point3) -> OpsResult<Option<(f64, f64)>> {
+    match surface {
+        Surface::Plane(plane) => {
+            let direction = point - plane.origin;
+            let x_axis = plane.x_axis;
+            let y_axis = plane.y_axis();
+            let xx = x_axis.dot(x_axis);
+            let xy = x_axis.dot(y_axis);
+            let yy = y_axis.dot(y_axis);
+            let determinant = xx * yy - xy * xy;
+            let scale = (xx + yy).max(1.0);
+            if determinant.abs() <= 1e-24 * scale * scale {
+                return Err(OpsError::new(
+                    "project.plane-axes",
+                    "平面 xAxis 与 yAxis 线性相关，无法反解参数",
+                ));
+            }
+            let bx = direction.dot(x_axis);
+            let by = direction.dot(y_axis);
+            let u = (bx * yy - by * xy) / determinant;
+            let v = (xx * by - xy * bx) / determinant;
+            Ok(Some((u, v)))
+        }
+        Surface::Cylinder(cylinder) => {
+            let axis = unit(cylinder.axis, "cylinder.axis")?;
+            let x_axis = unit(cylinder.x_axis, "cylinder.xAxis")?;
+            let y_axis = axis.cross(x_axis);
+            let direction = point - cylinder.origin;
+            let v = direction.dot(axis);
+            let radial = direction - axis * v;
+            let radial_length = radial.length();
+            if radial_length <= 1e-15 {
+                return Ok(None);
+            }
+            let u = radial.dot(y_axis).atan2(radial.dot(x_axis));
+            Ok(Some((u.rem_euclid(TAU), v)))
+        }
+        Surface::Cone(cone) => {
+            let axis = unit(cone.axis, "cone.axis")?;
+            let x_axis = unit(cone.x_axis, "cone.xAxis")?;
+            let y_axis = axis.cross(x_axis);
+            let direction = point - cone.apex;
+            let v = direction.dot(axis);
+            let radial = direction - axis * v;
+            if radial.length() <= 1e-15 {
+                return Ok(None);
+            }
+            let u = radial.dot(y_axis).atan2(radial.dot(x_axis));
+            Ok(Some((u.rem_euclid(TAU), v)))
+        }
+        Surface::Sphere(sphere) => {
+            let direction = point - sphere.center;
+            if direction.length() <= 1e-15 {
+                return Ok(None);
+            }
+            let u = direction.y.atan2(direction.x).rem_euclid(TAU);
+            let sine = (direction.z / sphere.radius).clamp(-1.0, 1.0);
+            let v = sine.asin();
+            Ok(Some((u, v)))
+        }
+        Surface::Torus(torus) => {
+            let axis = unit(torus.axis, "torus.axis")?;
+            let x_axis = unit(torus.x_axis, "torus.xAxis")?;
+            let y_axis = axis.cross(x_axis);
+            let direction = point - torus.center;
+            let axial = direction.dot(axis);
+            let radial = direction - axis * axial;
+            let radial_length = radial.length();
+            if radial_length <= 1e-15 {
+                return Ok(None);
+            }
+            let u = radial.dot(y_axis).atan2(radial.dot(x_axis));
+            let v = axial.atan2(radial_length - torus.major_radius);
+            Ok(Some((u.rem_euclid(TAU), v.rem_euclid(TAU))))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn unit(vector: Vec3, code: &'static str) -> OpsResult<Vec3> {
+    vector
+        .normalized()
+        .ok_or_else(|| OpsError::new(code, "曲面轴向量退化（长度为 0），无法反解参数"))
+}
+
+/// 数值最小距离反解：Gauss-Newton（`JᵀJ + λI`）。
+fn refine_surface_inverse(
+    surface: &Surface,
+    target: Point3,
+    seeds: &NumericSeeds,
+    options: &ProjectionOptions,
+) -> OpsResult<(f64, f64)> {
+    let (mut u, mut v) = seeds.nearest(target);
+    let mut best = {
+        let partials = surface_derivatives(surface, u, v)?;
+        let distance = partials.point.distance_to(target);
+        (distance, u, v)
+    };
+    let step_limit_u = (seeds.domain.0[1] - seeds.domain.0[0]).abs() * 0.25;
+    let step_limit_v = (seeds.domain.1[1] - seeds.domain.1[0]).abs() * 0.25;
+    for _ in 0..options.max_iterations {
+        let partials = surface_derivatives(surface, u, v)?;
+        let residual = partials.point - target;
+        let distance = residual.length();
+        if distance < best.0 {
+            best = (distance, u, v);
+        }
+        if distance <= 1e-14 * seeds.scale {
+            break;
+        }
+        let a = partials.du.dot(partials.du);
+        let b = partials.du.dot(partials.dv);
+        let c = partials.dv.dot(partials.dv);
+        let g1 = partials.du.dot(residual);
+        let g2 = partials.dv.dot(residual);
+        let mut aaa = a;
+        let mut ccc = c;
+        let mut determinant = aaa * ccc - b * b;
+        let trace = (a + c).max(1e-30);
+        if determinant.abs() <= 1e-20 * trace * trace {
+            let lambda = 1e-10 * trace;
+            aaa += lambda;
+            ccc += lambda;
+            determinant = aaa * ccc - b * b;
+        }
+        if determinant.abs() <= 1e-30 * trace * trace {
+            break;
+        }
+        let mut step_u = (-g1 * ccc + b * g2) / determinant;
+        let mut step_v = (-aaa * g2 + b * g1) / determinant;
+        if !step_u.is_finite() || !step_v.is_finite() {
+            break;
+        }
+        step_u = step_u.clamp(-step_limit_u, step_limit_u);
+        step_v = step_v.clamp(-step_limit_v, step_limit_v);
+        u = wrap_or_clamp(u + step_u, seeds.domain.0, seeds.periodic.0);
+        v = wrap_or_clamp(v + step_v, seeds.domain.1, seeds.periodic.1);
+        let step = (step_u.abs() / seeds.scale).max(step_v.abs() / seeds.scale);
+        if step <= options.parameter_tolerance {
+            break;
+        }
+    }
+    let partials = surface_derivatives(surface, u, v)?;
+    let distance = partials.point.distance_to(target);
+    if distance < best.0 {
+        best = (distance, u, v);
+    }
+    Ok((best.1, best.2))
+}
+
+fn wrap_or_clamp(value: f64, range: [f64; 2], periodic: bool) -> f64 {
+    if periodic {
+        let period = range[1] - range[0];
+        if period > 0.0 {
+            return range[0] + (value - range[0]).rem_euclid(period);
+        }
+    }
+    value.clamp(range[0], range[1])
+}
+
+/// 曲线初始采样参数：定义域端点 + 结点断点 + 每个非零结点区间均分。
+fn projection_parameters(nurbs: &geom_core::NurbsCurve, per_span: usize) -> OpsResult<Vec<f64>> {
+    let domain = geom_nurbs::curve_domain(nurbs)?;
+    let span = (domain[1] - domain[0]).abs().max(1.0);
+    let mut breaks: Vec<f64> = vec![domain[0], domain[1]];
+    for knot in &nurbs.knots {
+        if *knot > domain[0] && *knot < domain[1] {
+            breaks.push(*knot);
+        }
+    }
+    breaks.sort_by(|first, second| {
+        first
+            .partial_cmp(second)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    breaks.dedup_by(|first, second| (*first - *second).abs() <= 1e-12 * span);
+    let per_span = per_span.max(2);
+    let mut parameters = Vec::with_capacity(breaks.len() * per_span + 1);
+    for pair in breaks.windows(2) {
+        let (start, end) = (pair[0], pair[1]);
+        if end <= start {
+            continue;
+        }
+        for index in 0..per_span {
+            parameters.push(start + (end - start) * index as f64 / per_span as f64);
+        }
+    }
+    parameters.push(domain[1]);
+    parameters.dedup_by(|first, second| (*first - *second).abs() <= 1e-12 * span);
+    Ok(parameters)
+}
+
+/// 在参数中点做 UV 自适应细分：UV 中点与弦中点偏差超过容差才继续细分。
+#[allow(clippy::too_many_arguments)]
+fn refine_projection_interval(
+    nurbs: &geom_core::NurbsCurve,
+    projector: &Projector<'_>,
+    start_parameter: f64,
+    start_uv: (f64, f64),
+    end_parameter: f64,
+    end_point: Point3,
+    end_uv: (f64, f64),
+    tolerance: f64,
+    depth: usize,
+    output: &mut Vec<(f64, Point3, (f64, f64))>,
+) -> OpsResult<()> {
+    let middle_parameter = 0.5 * (start_parameter + end_parameter);
+    let middle_point = geom_nurbs::evaluate(nurbs, middle_parameter)?;
+    let middle_uv = projector.project(middle_point)?;
+    let chord_uv = (0.5 * (start_uv.0 + end_uv.0), 0.5 * (start_uv.1 + end_uv.1));
+    let deviation = distance([middle_uv.0, middle_uv.1], [chord_uv.0, chord_uv.1]);
+    if deviation <= tolerance || depth >= 24 {
+        output.push((end_parameter, end_point, end_uv));
+        return Ok(());
+    }
+    refine_projection_interval(
+        nurbs,
+        projector,
+        start_parameter,
+        start_uv,
+        middle_parameter,
+        middle_point,
+        middle_uv,
+        tolerance,
+        depth + 1,
+        output,
+    )?;
+    refine_projection_interval(
+        nurbs,
+        projector,
+        middle_parameter,
+        middle_uv,
+        end_parameter,
+        end_point,
+        end_uv,
+        tolerance,
+        depth + 1,
+        output,
+    )
+}
+
+/// 把 3D 曲线投影到曲面参数域。
+///
+/// 做法：曲线自适应折线化 → 每个采样点求曲面反解（解析或 Newton）→ 统一检查
+/// 最大 3D 残差。NURBS/旋转/拉伸曲面额外调用 M4.0
+/// [`intersect_curve_surface_report`]，把横截命中作为 Newton 种子并写进报告；
+/// 解析曲面不需要种子，因此只保留求交诊断信息。
+pub fn project_curve_to_surface(
+    curve: &Curve,
+    surface: &Surface,
+    options: &ProjectionOptions,
+) -> OpsResult<CurveProjectionReport> {
+    if !options.tolerance.is_finite() || options.tolerance < 0.0 {
+        return Err(OpsError::new(
+            "project.tolerance",
+            format!("投影容差必须是非负有限数，实际为 {}", options.tolerance),
+        ));
+    }
+    let nurbs = to_nurbs(curve)?;
+    let parameters = projection_parameters(&nurbs, 8)?;
+    let mut sample_points = Vec::with_capacity(parameters.len());
+    for parameter in &parameters {
+        sample_points.push(geom_nurbs::evaluate(&nurbs, *parameter)?);
+    }
+    if parameters.len() < 2 {
+        return Err(OpsError::new(
+            "project.curve",
+            "曲线采样后少于 2 个点，无法投影",
+        ));
+    }
+
+    let mut projector = Projector::new(surface, &sample_points, *options)?;
+    let mut warnings = Vec::new();
+    let mut hits = Vec::new();
+    // 解析曲面有精确反解；曲线落在曲面上时 C-S 只会返回“重合”warning，没有
+    // 离散交点。为控制耗时，只在数值曲面（NURBS/旋转/拉伸）上调用 C-S 取种子。
+    if options.intersection_seeds && !is_analytic(surface) {
+        let intersect_options = IntersectOptions {
+            tolerance: options.tolerance.max(1e-9),
+            polyline_chord_tolerance: options.chord_tolerance.max(1e-9),
+            surface_samples: 4,
+            max_iterations: 64,
+            ..IntersectOptions::default()
+        };
+        match intersect_curve_surface_report(curve, surface, &intersect_options) {
+            Ok(report) => {
+                hits = report.hits;
+                warnings.extend(report.warnings);
+            }
+            Err(error) => warnings.push(format!("曲线-曲面求交诊断失败（投影继续）：{error}")),
+        }
+        projector.add_intersection_seeds(&hits)?;
+    }
+
+    // 先投影初始采样，再在 UV 空间按弦高细化（对“曲线落在曲面上”最稳，
+    // 也避免 3D 自适应折线在 C0 结点附近过度细分）。
+    let mut initial: Vec<(f64, Point3, (f64, f64))> = Vec::with_capacity(parameters.len());
+    for (parameter, point) in parameters.iter().zip(&sample_points) {
+        initial.push((*parameter, *point, projector.project(*point)?));
+    }
+    let uv_tolerance = options.chord_tolerance.max(1e-12);
+    let mut refined: Vec<(f64, Point3, (f64, f64))> = Vec::with_capacity(initial.len() * 2);
+    refined.push(initial[0]);
+    for pair in initial.windows(2) {
+        refine_projection_interval(
+            &nurbs,
+            &projector,
+            pair[0].0,
+            pair[0].2,
+            pair[1].0,
+            pair[1].1,
+            pair[1].2,
+            uv_tolerance,
+            0,
+            &mut refined,
+        )?;
+    }
+
+    let mut projected_samples = Vec::with_capacity(refined.len());
+    let mut max_residual = 0.0_f64;
+    for (parameter, point, (u, v)) in refined {
+        let projected = evaluate_surface(surface, u, v)?;
+        let residual = projected.distance_to(point);
+        max_residual = max_residual.max(residual);
+        projected_samples.push(ProjectedSample {
+            parameter,
+            u,
+            v,
+            point,
+            residual,
+        });
+    }
+    if options.require_on_surface && max_residual > options.tolerance {
+        return Err(OpsError::new(
+            "project.off-surface",
+            format!(
+                "曲线不在曲面上：最大 3D 残差 {max_residual} 超过容差 {}（面投影失败）",
+                options.tolerance
+            ),
+        ));
+    }
+    Ok(CurveProjectionReport {
+        samples: projected_samples,
+        max_residual,
+        intersection_hits: hits,
+        warnings,
+    })
+}
+
+/* ───────────────────────── UV 环提取 ───────────────────────── */
+
+/// 一个面环在 UV 平面的多边形表示。
+#[derive(Clone, Debug, PartialEq)]
+pub struct UvLoop {
+    pub kind: LoopKind,
+    /// 使用方向（沿环遍历）的多边形点列，不含重复首点。
+    pub points: Vec<Uv>,
+    /// 原始 trim 下标（诊断用）。
+    pub trims: Vec<usize>,
+}
+
+/// 2D pcurve 采样成 UV 折线。
+pub fn sample_pcurve(curve: &Curve, chord_tolerance: f64) -> OpsResult<Vec<Uv>> {
+    let nurbs = to_nurbs(curve)?;
+    let parameters = projection_parameters(&nurbs, 2)?;
+    let tolerance = chord_tolerance.max(1e-12);
+    let mut samples: Vec<(f64, Uv)> = Vec::with_capacity(parameters.len());
+    for parameter in &parameters {
+        samples.push((
+            *parameter,
+            point3_to_uv(geom_nurbs::evaluate(&nurbs, *parameter)?),
+        ));
+    }
+    let mut output: Vec<(f64, Uv)> = Vec::with_capacity(samples.len() * 2);
+    output.push(samples[0]);
+    for pair in samples.windows(2) {
+        refine_uv_interval(
+            &nurbs,
+            pair[0].0,
+            pair[0].1,
+            pair[1].0,
+            pair[1].1,
+            tolerance,
+            0,
+            &mut output,
+        )?;
+    }
+    if output.len() < 2 {
+        return Err(OpsError::new("trim.pcurve", "2D pcurve 采样后少于 2 个点"));
+    }
+    Ok(output.into_iter().map(|(_, point)| point).collect())
+}
+
+/// 2D pcurve 的 UV 自适应细分（偏差以参数平面距离衡量）。
+#[allow(clippy::too_many_arguments)]
+fn refine_uv_interval(
+    nurbs: &geom_core::NurbsCurve,
+    start_parameter: f64,
+    start_uv: Uv,
+    end_parameter: f64,
+    end_uv: Uv,
+    tolerance: f64,
+    depth: usize,
+    output: &mut Vec<(f64, Uv)>,
+) -> OpsResult<()> {
+    let middle_parameter = 0.5 * (start_parameter + end_parameter);
+    let middle_point = geom_nurbs::evaluate(nurbs, middle_parameter)?;
+    let middle_uv = point3_to_uv(middle_point);
+    let chord_middle = [
+        0.5 * (start_uv[0] + end_uv[0]),
+        0.5 * (start_uv[1] + end_uv[1]),
+    ];
+    if distance(middle_uv, chord_middle) <= tolerance || depth >= 24 {
+        output.push((end_parameter, end_uv));
+        return Ok(());
+    }
+    refine_uv_interval(
+        nurbs,
+        start_parameter,
+        start_uv,
+        middle_parameter,
+        middle_uv,
+        tolerance,
+        depth + 1,
+        output,
+    )?;
+    refine_uv_interval(
+        nurbs,
+        middle_parameter,
+        middle_uv,
+        end_parameter,
+        end_uv,
+        tolerance,
+        depth + 1,
+        output,
+    )
+}
+
+/// 单条 trim 在使用方向上的 UV 折线。
+fn trim_uv_points(
+    brep: &Brep,
+    trim_index: usize,
+    surface: &Surface,
+    chord_tolerance: f64,
+) -> OpsResult<Vec<Uv>> {
+    let trim = brep.trims.get(trim_index).ok_or_else(|| {
+        OpsError::new(
+            "trim.index",
+            format!(
+                "trim 索引 {trim_index} 越界（trims 表长度 {}）",
+                brep.trims.len()
+            ),
+        )
+    })?;
+    if let Some(curve_index) = trim.curve_2d {
+        let curve = brep.curves.get(curve_index).ok_or_else(|| {
+            OpsError::new(
+                "trim.curve2d",
+                format!("trim {trim_index} 的 curve2d 索引 {curve_index} 越界"),
+            )
+        })?;
+        let mut points = sample_pcurve(curve, chord_tolerance)?;
+        // 2D pcurve 的 `reversed` 是 loop 使用方向（ON_Brep 语义：m_c2 已按环
+        // 方向存储）；trim.reversed 只描述 3D 边方向，这里不重复使用。
+        if curve.reversed() {
+            points.reverse();
+        }
+        return Ok(points);
+    }
+    if let Some(curve_index) = trim.curve_3d {
+        let curve = brep.curves.get(curve_index).ok_or_else(|| {
+            OpsError::new(
+                "trim.curve3d",
+                format!("trim {trim_index} 的 curve3d 索引 {curve_index} 越界"),
+            )
+        })?;
+        let report = project_curve_to_surface(
+            curve,
+            surface,
+            &ProjectionOptions {
+                tolerance: (chord_tolerance * 10.0).max(1e-7),
+                chord_tolerance,
+                intersection_seeds: false,
+                ..ProjectionOptions::default()
+            },
+        )?;
+        let mut points = report.uv_points();
+        if trim.reversed {
+            points.reverse();
+        }
+        return Ok(points);
+    }
+    Err(OpsError::new(
+        "trim.no-uv",
+        format!("trim {trim_index} 既没有 curve2d 也没有 curve3d，无法得到 UV"),
+    ))
+}
+
+/// 把面的所有环采样成 UV 多边形。
+///
+/// 环按 trim 顺序拼接，相邻 trim 的重复端点会在 `chord_tolerance` 容差内去掉；
+/// 首尾不闭合时报 `loop.not-closed`（不伪造拓扑）。
+pub fn face_uv_loops(
+    brep: &Brep,
+    face_index: usize,
+    chord_tolerance: f64,
+) -> OpsResult<Vec<UvLoop>> {
+    let face = brep.faces.get(face_index).ok_or_else(|| {
+        OpsError::new(
+            "face.index",
+            format!(
+                "面索引 {face_index} 越界（faces 表长度 {}）",
+                brep.faces.len()
+            ),
+        )
+    })?;
+    let surface = brep.surfaces.get(face.surface).ok_or_else(|| {
+        OpsError::new(
+            "face.surface",
+            format!(
+                "faces[{face_index}].surface 索引 {} 越界（surfaces 表长度 {}）",
+                face.surface,
+                brep.surfaces.len()
+            ),
+        )
+    })?;
+    let tolerance = chord_tolerance.max(1e-12);
+    let mut loops = Vec::with_capacity(face.loops.len());
+    for (position, loop_index) in face.loops.iter().enumerate() {
+        let loop_ = brep.loops.get(*loop_index).ok_or_else(|| {
+            OpsError::new(
+                "face.loop",
+                format!(
+                    "faces[{face_index}].loops[{position}] 索引 {loop_index} 越界（loops 表长度 {}）",
+                    brep.loops.len()
+                ),
+            )
+        })?;
+        let mut points: Vec<Uv> = Vec::new();
+        for trim_index in &loop_.trims {
+            let mut trim_points = trim_uv_points(brep, *trim_index, surface, tolerance)?;
+            if let Some(last) = points.last().copied() {
+                if let Some(first) = trim_points.first().copied() {
+                    if distance(last, first) <= tolerance {
+                        trim_points.remove(0);
+                    }
+                }
+            }
+            for point in trim_points {
+                if points
+                    .last()
+                    .map_or(true, |last| distance(*last, point) > tolerance)
+                {
+                    points.push(point);
+                }
+            }
+        }
+        if points.len() < 3 {
+            return Err(OpsError::new(
+                "loop.degenerate",
+                format!(
+                    "faces[{face_index}].loops[{position}] 采样后不足 3 个 UV 点（实际 {}）",
+                    points.len()
+                ),
+            ));
+        }
+        let gap = distance(points[0], *points.last().unwrap());
+        if gap <= tolerance * 10.0 {
+            points.pop();
+        } else {
+            return Err(OpsError::new(
+                "loop.not-closed",
+                format!(
+                    "faces[{face_index}].loops[{position}] 首尾相距 {gap}，超过容差 {}，环不闭合",
+                    tolerance * 10.0
+                ),
+            ));
+        }
+        let points = clean_polygon(&points, tolerance);
+        if points.len() < 3 {
+            return Err(OpsError::new(
+                "loop.degenerate",
+                format!("faces[{face_index}].loops[{position}] 清理后不足 3 个点（共线/重复）"),
+            ));
+        }
+        loops.push(UvLoop {
+            kind: loop_.kind,
+            points,
+            trims: loop_.trims.clone(),
+        });
+    }
+    Ok(loops)
+}
+
+/// 面的外环（UV 多边形）；没有 outer 环时报错。
+pub fn face_outer_uv_loop(
+    brep: &Brep,
+    face_index: usize,
+    chord_tolerance: f64,
+) -> OpsResult<UvLoop> {
+    let loops = face_uv_loops(brep, face_index, chord_tolerance)?;
+    loops
+        .iter()
+        .find(|loop_| loop_.kind == LoopKind::Outer)
+        .cloned()
+        .ok_or_else(|| {
+            OpsError::new(
+                "face.outer-loop",
+                format!("面 {face_index} 没有 outer 环（校验应已拒绝）"),
+            )
+        })
+}
+
+/* ───────────────────────── 自然域 ───────────────────────── */
+
+/// 由 UV 多边形包围盒推导自然域。
+pub fn natural_domain_from_polygon(polygon: &[Uv]) -> Option<NaturalDomain> {
+    let (minimum, maximum) = crate::uv::bounding_box(polygon)?;
+    let domain = NaturalDomain::new([minimum[0], maximum[0]], [minimum[1], maximum[1]]);
+    domain.is_valid().then_some(domain)
+}
+
+/// 面的未修剪自然域。
+///
+/// 优先返回 [`geom_core::FaceAttributes::natural_domain`] 记录；缺失时：
+/// - 曲面参数域**有限**的方向直接取参数域（周期方向取 `[0, 2π]`）；
+/// - **无界**方向（平面 u/v、圆柱 v 等）取外环 UV 包围盒；
+/// - 两者都不可用时返回 `natural-domain.unknown`。
+pub fn face_natural_domain(
+    brep: &Brep,
+    face_index: usize,
+    chord_tolerance: f64,
+) -> OpsResult<NaturalDomain> {
+    if let Some(domain) = brep.face_natural_domain(face_index) {
+        if domain.is_valid() {
+            return Ok(domain);
+        }
+        return Err(OpsError::new(
+            "natural-domain.invalid",
+            format!(
+                "面 {face_index} 记录的自然域非法：u={:?}, v={:?}",
+                domain.u, domain.v
+            ),
+        ));
+    }
+    let face = brep.faces.get(face_index).ok_or_else(|| {
+        OpsError::new(
+            "face.index",
+            format!(
+                "面索引 {face_index} 越界（faces 表长度 {}）",
+                brep.faces.len()
+            ),
+        )
+    })?;
+    let surface = brep
+        .surfaces
+        .get(face.surface)
+        .ok_or_else(|| OpsError::new("face.surface", format!("面 {face_index} 的曲面索引越界")))?;
+    let outer = face_outer_uv_loop(brep, face_index, chord_tolerance)?;
+    let bbox = crate::uv::bounding_box(&outer.points).ok_or_else(|| {
+        OpsError::new(
+            "natural-domain.unknown",
+            format!("面 {face_index} 的外环为空，无法推导自然域"),
+        )
+    })?;
+    let (surface_u, surface_v) = match surface_domain(surface) {
+        Some((u, v)) => (u, v),
+        None => (
+            [f64::NEG_INFINITY, f64::INFINITY],
+            [f64::NEG_INFINITY, f64::INFINITY],
+        ),
+    };
+    let u = if surface_u[0].is_finite() && surface_u[1].is_finite() {
+        surface_u
+    } else {
+        [bbox.0[0], bbox.1[0]]
+    };
+    let v = if surface_v[0].is_finite() && surface_v[1].is_finite() {
+        surface_v
+    } else {
+        [bbox.0[1], bbox.1[1]]
+    };
+    let domain = NaturalDomain::new(u, v);
+    if !domain.is_valid() {
+        return Err(OpsError::new(
+            "natural-domain.unknown",
+            format!(
+                "面 {face_index} 的自然域无法推导：曲面 {} 参数域无界且外环包围盒退化",
+                surface.kind()
+            ),
+        ));
+    }
+    Ok(domain)
+}
+
+/* ───────────────────────── 面积 ───────────────────────── */
+
+/// 面的面积（含内环扣减）。
+///
+/// - 平面：Green 公式逐条 pcurve 精确积分（Line/Arc/Polyline 有闭式，NURBS 自适应
+///   Gauss）；内环按 [`LoopKind`] 扣除；
+/// - 圆柱：`|S_u × S_v| = R` 为常数，面积 = `R ·` UV 多边形有符号面积；
+/// - 其它曲面：UV 多边形耳切 + 7 点 Gauss 数值积分 `∬|S_u × S_v| du dv`。
+///
+/// `tolerance` 同时用作 3D 曲线投影残差与数值积分目标。
+pub fn face_area(brep: &Brep, face_index: usize, tolerance: f64) -> OpsResult<f64> {
+    let face = brep.faces.get(face_index).ok_or_else(|| {
+        OpsError::new(
+            "face.index",
+            format!(
+                "面索引 {face_index} 越界（faces 表长度 {}）",
+                brep.faces.len()
+            ),
+        )
+    })?;
+    let surface = brep.surfaces.get(face.surface).ok_or_else(|| {
+        OpsError::new(
+            "face.surface",
+            format!("faces[{face_index}].surface 索引 {} 越界", face.surface),
+        )
+    })?;
+    let chord_tolerance = (tolerance * 1e-3).max(1e-6);
+    match surface {
+        Surface::Plane(_) | Surface::Cylinder(_) => {
+            // 解析路径不需要采样：直接对 pcurve 做 Green 积分（圆孔面积精确）。
+            let factor = match surface {
+                Surface::Cylinder(cylinder) => cylinder.radius,
+                _ => 1.0,
+            };
+            let mut total = 0.0;
+            for (position, loop_index) in face.loops.iter().enumerate() {
+                let loop_ = brep.loops.get(*loop_index).ok_or_else(|| {
+                    OpsError::new(
+                        "face.loop",
+                        format!("faces[{face_index}].loops[{position}] 索引 {loop_index} 越界"),
+                    )
+                })?;
+                let signed = loop_signed_uv_area(brep, &loop_.trims, surface, chord_tolerance)?;
+                total += loop_sign(loop_.kind) * signed.abs() * factor;
+            }
+            Ok(total)
+        }
+        _ => {
+            let loops = face_uv_loops(brep, face_index, chord_tolerance)?;
+            let mut total = 0.0;
+            for loop_ in &loops {
+                let area = integrate_uv_polygon(surface, &loop_.points, tolerance)?;
+                total += loop_sign(loop_.kind) * area;
+            }
+            Ok(total)
+        }
+    }
+}
+
+fn loop_sign(kind: LoopKind) -> f64 {
+    match kind {
+        LoopKind::Outer => 1.0,
+        LoopKind::Inner => -1.0,
+    }
+}
+
+/// 单环的有符号 UV 面积（使用方向，逆时针为正）。
+fn loop_signed_uv_area(
+    brep: &Brep,
+    trims: &[usize],
+    surface: &Surface,
+    chord_tolerance: f64,
+) -> OpsResult<f64> {
+    let mut green = 0.0;
+    for trim_index in trims {
+        let trim = brep.trims.get(*trim_index).ok_or_else(|| {
+            OpsError::new("trim.index", format!("环引用的 trim {trim_index} 越界"))
+        })?;
+        if let Some(curve_index) = trim.curve_2d {
+            let curve = brep.curves.get(curve_index).ok_or_else(|| {
+                OpsError::new(
+                    "trim.curve2d",
+                    format!("trim {trim_index} 的 curve2d 索引 {curve_index} 越界"),
+                )
+            })?;
+            green += green_integral_usage(curve)?;
+        } else if let Some(curve_index) = trim.curve_3d {
+            let curve = brep.curves.get(curve_index).ok_or_else(|| {
+                OpsError::new(
+                    "trim.curve3d",
+                    format!("trim {trim_index} 的 curve3d 索引 {curve_index} 越界"),
+                )
+            })?;
+            let report = project_curve_to_surface(
+                curve,
+                surface,
+                &ProjectionOptions {
+                    tolerance: (chord_tolerance * 10.0).max(1e-7),
+                    chord_tolerance,
+                    intersection_seeds: false,
+                    ..ProjectionOptions::default()
+                },
+            )?;
+            let mut points = report.uv_points();
+            if trim.reversed {
+                points.reverse();
+            }
+            green += polyline_green(&points);
+        } else {
+            return Err(OpsError::new(
+                "trim.no-uv",
+                format!("trim {trim_index} 没有 2D/3D 曲线，无法算面积"),
+            ));
+        }
+    }
+    Ok(0.5 * green)
+}
+
+/// 使用方向的 Green 积分 `∫(u dv - v du)`。
+fn green_integral_usage(curve: &Curve) -> OpsResult<f64> {
+    let natural = green_integral_natural(curve)?;
+    Ok(if curve.reversed() { -natural } else { natural })
+}
+
+/// 自然方向的 Green 积分。
+fn green_integral_natural(curve: &Curve) -> OpsResult<f64> {
+    match curve {
+        Curve::Line(line) => {
+            let (x0, y0) = (line.start.x, line.start.y);
+            let (x1, y1) = (line.end.x, line.end.y);
+            Ok(x0 * y1 - x1 * y0)
+        }
+        Curve::Arc(arc) => {
+            let normal = arc.normal.normalized();
+            let x_axis = arc.x_axis.normalized();
+            let canonical = normal
+                .map(|normal| (normal - Vec3::Z).length() <= 1e-9)
+                .unwrap_or(false)
+                && x_axis
+                    .map(|x_axis| (x_axis - Vec3::X).length() <= 1e-9)
+                    .unwrap_or(false);
+            if canonical {
+                let (cx, cy) = (arc.center.x, arc.center.y);
+                let sweep = arc.end_angle - arc.start_angle;
+                Ok(arc.radius * arc.radius * sweep
+                    + arc.radius
+                        * (cx * (arc.end_angle.sin() - arc.start_angle.sin())
+                            - cy * (arc.end_angle.cos() - arc.start_angle.cos())))
+            } else {
+                // 非标准 2D 轴（带缩放/旋转）：退回数值积分。
+                let nurbs = to_nurbs(curve)?;
+                integrate_green_nurbs(&nurbs)
+            }
+        }
+        Curve::Polyline(polyline) => {
+            let mut points = polyline.points.clone();
+            if polyline.closed {
+                if let (Some(first), Some(last)) = (points.first().copied(), points.last().copied())
+                {
+                    if first.distance_to(last) > 0.0 {
+                        points.push(first);
+                    }
+                }
+            }
+            if points.len() < 2 {
+                return Err(OpsError::new("curve.degenerate", "折线少于 2 个点"));
+            }
+            let mut total = 0.0;
+            for pair in points.windows(2) {
+                total += pair[0].x * pair[1].y - pair[1].x * pair[0].y;
+            }
+            Ok(total)
+        }
+        Curve::Nurbs(nurbs) => integrate_green_nurbs(nurbs),
+    }
+}
+
+fn polyline_green(points: &[Uv]) -> f64 {
+    if points.len() < 2 {
+        return 0.0;
+    }
+    let mut total = 0.0;
+    for window in points.windows(2) {
+        total += window[0][0] * window[1][1] - window[1][0] * window[0][1];
+    }
+    total
+}
+
+/// NURBS pcurve 的 Green 积分：自适应 Simpson（被积函数在结点处连续）。
+fn integrate_green_nurbs(nurbs: &geom_core::NurbsCurve) -> OpsResult<f64> {
+    let domain = geom_nurbs::curve_domain(nurbs)?;
+    if domain[1] <= domain[0] {
+        return Ok(0.0);
+    }
+    let integrand = |parameter: f64| -> OpsResult<f64> {
+        let values = geom_nurbs::derivatives(nurbs, parameter, 1)?;
+        let point = values[0];
+        let tangent = values[1];
+        Ok(point.x * tangent.y - point.y * tangent.x)
+    };
+    adaptive_simpson(&integrand, domain[0], domain[1], 1e-13, 26)
+}
+
+fn adaptive_simpson<F>(function: &F, a: f64, b: f64, tolerance: f64, depth: usize) -> OpsResult<f64>
+where
+    F: Fn(f64) -> OpsResult<f64>,
+{
+    let middle = 0.5 * (a + b);
+    let fa = function(a)?;
+    let fm = function(middle)?;
+    let fb = function(b)?;
+    simpson_recursive(function, a, b, fa, fm, fb, tolerance, depth)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn simpson_recursive<F>(
+    function: &F,
+    a: f64,
+    b: f64,
+    fa: f64,
+    fm: f64,
+    fb: f64,
+    tolerance: f64,
+    depth: usize,
+) -> OpsResult<f64>
+where
+    F: Fn(f64) -> OpsResult<f64>,
+{
+    let middle = 0.5 * (a + b);
+    let left_middle = 0.5 * (a + middle);
+    let right_middle = 0.5 * (middle + b);
+    let flm = function(left_middle)?;
+    let frm = function(right_middle)?;
+    let whole = (b - a) / 6.0 * (fa + 4.0 * fm + fb);
+    let left = (middle - a) / 6.0 * (fa + 4.0 * flm + fm);
+    let right = (b - middle) / 6.0 * (fm + 4.0 * frm + fb);
+    let delta = left + right - whole;
+    if depth == 0 || delta.abs() <= 15.0 * tolerance {
+        return Ok(left + right + delta / 15.0);
+    }
+    Ok(
+        simpson_recursive(function, a, middle, fa, flm, fm, tolerance * 0.5, depth - 1)?
+            + simpson_recursive(function, middle, b, fm, frm, fb, tolerance * 0.5, depth - 1)?,
+    )
+}
+
+/// 曲面上参数多边形的数值面积 `∬|S_u × S_v| du dv`。
+fn integrate_uv_polygon(surface: &Surface, polygon: &[Uv], tolerance: f64) -> OpsResult<f64> {
+    let triangles = triangulate_uv(polygon);
+    if triangles.is_empty() {
+        return Err(OpsError::new(
+            "area.degenerate",
+            "参数多边形退化，无法三角化积分面积",
+        ));
+    }
+    let nodes = triangle_gauss_nodes();
+    let mut total = 0.0;
+    for triangle in triangles {
+        let area = polygon_area(&triangle);
+        if area <= 0.0 {
+            continue;
+        }
+        let mut average = 0.0;
+        for (weight, r, s) in &nodes {
+            let u = triangle[0][0]
+                + (triangle[1][0] - triangle[0][0]) * r
+                + (triangle[2][0] - triangle[0][0]) * s;
+            let v = triangle[0][1]
+                + (triangle[1][1] - triangle[0][1]) * r
+                + (triangle[2][1] - triangle[0][1]) * s;
+            let partials = surface_derivatives(surface, u, v)?;
+            average += weight * partials.du.cross(partials.dv).length();
+        }
+        total += area * average;
+    }
+    let _ = tolerance;
+    Ok(total)
+}
+
+fn triangulate_uv(polygon: &[Uv]) -> Vec<[Uv; 3]> {
+    crate::uv::triangulate(polygon, 1e-12)
+}
+
+/// Dunavant 7 点规则（权重和为 1，作用在参数三角形上）。
+fn triangle_gauss_nodes() -> Vec<(f64, f64, f64)> {
+    let a = 0.059_715_871_789_770;
+    let b = 0.470_142_064_105_115;
+    let c = 0.797_426_985_353_087;
+    let d = 0.101_286_507_323_456;
+    vec![
+        (0.225, 1.0 / 3.0, 1.0 / 3.0),
+        (0.132_394_152_788_506, a, b),
+        (0.132_394_152_788_506, b, a),
+        (0.132_394_152_788_506, b, b),
+        (0.125_939_180_544_827, c, d),
+        (0.125_939_180_544_827, d, c),
+        (0.125_939_180_544_827, d, d),
+    ]
+}
+
+/* ───────────────────────── 曲线 → UV pcurve ───────────────────────── */
+
+/// 3D 曲线 → UV pcurve。
+///
+/// 平面曲面（轴单位正交）走仿射精确映射：Line/Arc/Polyline 保持类型，
+/// Nurbs 只映射控制点（仿射映射与有理求值可交换，几何精确）。其它曲面
+/// （或平面轴被缩放/非正交）返回投影采样折线。
+pub fn curve_to_uv_curve(
+    curve: &Curve,
+    surface: &Surface,
+    options: &ProjectionOptions,
+) -> OpsResult<Curve> {
+    if let Surface::Plane(plane) = surface {
+        if plane_is_isometric(plane) {
+            return map_curve_to_plane_uv(curve, plane);
+        }
+    }
+    let report = project_curve_to_surface(curve, surface, options)?;
+    let mut points: Vec<Uv> = report.uv_points();
+    if points.len() < 2 {
+        return Err(OpsError::new("trim.pcurve", "曲线投影后少于 2 个 UV 点"));
+    }
+    let tolerance = options.tolerance.max(1e-9);
+    let first = points[0];
+    let last = *points.last().unwrap();
+    let closed = distance(first, last) <= tolerance * 10.0;
+    if closed {
+        points.pop();
+    }
+    let points = dedupe_polygon(&points, tolerance * 0.01);
+    if points.len() < 2 {
+        return Err(OpsError::new(
+            "trim.pcurve",
+            "曲线投影到参数域后退化为一个点",
+        ));
+    }
+    Ok(Curve::Polyline(PolylineCurve {
+        reversed: false,
+        points: points.into_iter().map(uv_to_point3).collect(),
+        closed,
+    }))
+}
+
+fn plane_is_isometric(plane: &geom_core::PlaneSurface) -> bool {
+    let x_axis = plane.x_axis;
+    let y_axis = plane.y_axis();
+    ((x_axis.length() - 1.0).abs() <= 1e-9)
+        && ((y_axis.length() - 1.0).abs() <= 1e-9)
+        && (x_axis.dot(y_axis)).abs() <= 1e-9
+}
+
+fn plane_point_uv(plane: &geom_core::PlaneSurface, point: Point3) -> Uv {
+    let direction = point - plane.origin;
+    let x_axis = plane.x_axis;
+    let y_axis = plane.y_axis();
+    let xx = x_axis.dot(x_axis);
+    let xy = x_axis.dot(y_axis);
+    let yy = y_axis.dot(y_axis);
+    let determinant = xx * yy - xy * xy;
+    let bx = direction.dot(x_axis);
+    let by = direction.dot(y_axis);
+    if determinant.abs() <= 1e-30 {
+        return [bx, by];
+    }
+    [
+        (bx * yy - by * xy) / determinant,
+        (xx * by - xy * bx) / determinant,
+    ]
+}
+
+fn map_curve_to_plane_uv(curve: &Curve, plane: &geom_core::PlaneSurface) -> OpsResult<Curve> {
+    match curve {
+        Curve::Line(line) => {
+            let start = plane_point_uv(plane, line.start);
+            let end = plane_point_uv(plane, line.end);
+            if distance(start, end) <= 1e-15 {
+                return Err(OpsError::new(
+                    "trim.degenerate-projection",
+                    "直线投影到参数域后退化为一个点（曲线垂直于曲面）",
+                ));
+            }
+            Ok(Curve::Line(geom_core::LineCurve {
+                reversed: false,
+                start: uv_to_point3(start),
+                end: uv_to_point3(end),
+            }))
+        }
+        Curve::Polyline(polyline) => {
+            let mut source = polyline.points.clone();
+            if polyline.closed {
+                if let (Some(first), Some(last)) = (source.first().copied(), source.last().copied())
+                {
+                    if first.distance_to(last) > 0.0 {
+                        source.push(first);
+                    }
+                }
+            }
+            let mut points: Vec<Uv> = source
+                .iter()
+                .map(|point| plane_point_uv(plane, *point))
+                .collect();
+            let closed = points.len() > 2 && distance(points[0], *points.last().unwrap()) <= 1e-12;
+            if closed {
+                points.pop();
+            }
+            if points.len() < 2 {
+                return Err(OpsError::new(
+                    "trim.degenerate-projection",
+                    "折线投影到参数域后少于 2 个点",
+                ));
+            }
+            Ok(Curve::Polyline(PolylineCurve {
+                reversed: false,
+                points: points.into_iter().map(uv_to_point3).collect(),
+                closed,
+            }))
+        }
+        Curve::Arc(arc) => {
+            let x_axis = arc.x_axis;
+            let normal = arc.normal;
+            if (x_axis.length() - 1.0).abs() > 1e-9 || (normal.length() - 1.0).abs() > 1e-9 {
+                return sampled_curve_to_uv(curve, &Surface::Plane(plane.clone()));
+            }
+            let center = plane_point_uv(plane, arc.center);
+            let start_point = plane_point_uv(plane, arc.point_at(arc.start_angle));
+            let radial = crate::uv::sub(start_point, center);
+            if crate::uv::norm(radial) <= 1e-15 {
+                return sampled_curve_to_uv(curve, &Surface::Plane(plane.clone()));
+            }
+            let start_angle = radial[1].atan2(radial[0]);
+            let plane_normal = plane
+                .normal
+                .normalized()
+                .ok_or_else(|| OpsError::new("project.plane-axes", "平面法向退化，无法映射圆弧"))?;
+            let sign = if normal.dot(plane_normal) >= 0.0 {
+                1.0
+            } else {
+                -1.0
+            };
+            let sweep = arc.end_angle - arc.start_angle;
+            if sweep.abs() <= f64::EPSILON {
+                return Err(OpsError::new(
+                    "trim.arc",
+                    "圆弧扫掠角为零，无法映射到参数域",
+                ));
+            }
+            Ok(Curve::Arc(geom_core::ArcCurve {
+                reversed: false,
+                center: uv_to_point3(center),
+                radius: arc.radius,
+                normal: Vec3::Z,
+                x_axis: Vec3::X,
+                start_angle,
+                end_angle: start_angle + sign * sweep,
+            }))
+        }
+        Curve::Nurbs(nurbs) => {
+            let control_points: Vec<Point3> = nurbs
+                .control_points
+                .iter()
+                .map(|point| uv_to_point3(plane_point_uv(plane, *point)))
+                .collect();
+            let mut mapped = nurbs.clone();
+            mapped.control_points = control_points;
+            mapped.reversed = false;
+            Ok(Curve::Nurbs(mapped))
+        }
+    }
+}
+
+fn sampled_curve_to_uv(curve: &Curve, surface: &Surface) -> OpsResult<Curve> {
+    let options = ProjectionOptions {
+        require_on_surface: false,
+        intersection_seeds: false,
+        ..ProjectionOptions::default()
+    };
+    curve_to_uv_curve(curve, surface, &options)
+}
+
+/* ───────────────────────── 3D 边界采样 ───────────────────────── */
+
+/// 沿曲面参数直线 `uv_a → uv_b` 采样 3D 折线（自适应弦高）。
+///
+/// UV 直线在一般曲面上是曲线（如圆柱上的等 v 线是圆弧）；这个采样保证 3D 边
+/// 不会退化成弦。
+pub fn sample_surface_segment(
+    surface: &Surface,
+    from: Uv,
+    to: Uv,
+    chord_tolerance: f64,
+) -> OpsResult<Vec<Point3>> {
+    let chord = chord_tolerance.max(1e-12);
+    let mut points = Vec::with_capacity(8);
+    points.push(evaluate_surface(surface, from[0], from[1])?);
+    let mut stack = vec![(from, to, 0usize)];
+    while let Some((start, end, depth)) = stack.pop() {
+        let middle = crate::uv::lerp(start, end, 0.5);
+        let middle_point = evaluate_surface(surface, middle[0], middle[1])?;
+        let start_point = evaluate_surface(surface, start[0], start[1])?;
+        let end_point = evaluate_surface(surface, end[0], end[1])?;
+        let chord_middle = start_point.lerp(end_point, 0.5);
+        let deviation = middle_point.distance_to(chord_middle);
+        if deviation <= chord || depth >= 20 {
+            points.push(end_point);
+        } else {
+            stack.push((middle, end, depth + 1));
+            stack.push((start, middle, depth + 1));
+        }
+    }
+    Ok(points)
+}
+
+/// 点到曲面参数折线的最近距离（用于孔间隙判定等诊断）。
+pub fn distance_point_to_uv_polyline(point: Uv, polygon: &[Uv]) -> f64 {
+    if polygon.len() < 2 {
+        return f64::INFINITY;
+    }
+    let mut minimum = f64::INFINITY;
+    for index in 0..polygon.len() {
+        let next = (index + 1) % polygon.len();
+        minimum = minimum.min(distance_point_segment(point, polygon[index], polygon[next]));
+    }
+    minimum
+}
+
+/// 把一条闭合 UV 折线规整成环、并去掉重复首点。
+pub fn closed_uv_polygon(points: &[Uv], tolerance: f64) -> Vec<Uv> {
+    let cleaned = dedupe_polygon(points, tolerance);
+    if cleaned.len() >= 3 && signed_area(&cleaned).abs() <= tolerance * tolerance {
+        return Vec::new();
+    }
+    cleaned
+}
+
+/// 常用常量：完整周期（供调用方构造周期域）。
+pub const FULL_TURN: f64 = TAU;
+
+/// 常用常量：半球（供调用方构造球面 v 域）。
+pub const HALF_TURN: f64 = PI;
+
+/// `-π/2`（球面 v 下界）。
+pub const MIN_LATITUDE: f64 = -FRAC_PI_2;
+
+/// `+π/2`（球面 v 上界）。
+pub const MAX_LATITUDE: f64 = FRAC_PI_2;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use geom_core::surface::PlaneSurface;
+
+    fn xy_plane() -> Surface {
+        Surface::Plane(PlaneSurface {
+            origin: Point3::ORIGIN,
+            normal: Vec3::Z,
+            x_axis: Vec3::X,
+        })
+    }
+
+    fn line(start: Point3, end: Point3) -> Curve {
+        Curve::Line(geom_core::LineCurve {
+            reversed: false,
+            start,
+            end,
+        })
+    }
+
+    #[test]
+    fn plane_projection_is_exact() {
+        let curve = line(Point3::new(0.3, 0.4, 0.0), Point3::new(2.0, 1.0, 0.0));
+        let report = project_curve_to_surface(&curve, &xy_plane(), &ProjectionOptions::default())
+            .expect("平面投影应成功");
+        assert!(report.max_residual < 1e-15);
+        for sample in &report.samples {
+            assert!((sample.u - sample.point.x).abs() < 1e-12);
+            assert!((sample.v - sample.point.y).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn off_surface_curve_is_rejected() {
+        let curve = line(Point3::new(0.0, 0.0, 1.0), Point3::new(1.0, 0.0, 1.0));
+        let error = project_curve_to_surface(&curve, &xy_plane(), &ProjectionOptions::default())
+            .unwrap_err();
+        assert_eq!(error.code, "project.off-surface");
+    }
+
+    #[test]
+    fn plane_arc_maps_to_exact_arc_pcurve() {
+        let arc = Curve::Arc(geom_core::ArcCurve {
+            reversed: false,
+            center: Point3::new(1.0, 2.0, 0.0),
+            radius: 0.5,
+            normal: Vec3::Z,
+            x_axis: Vec3::X,
+            start_angle: 0.0,
+            end_angle: std::f64::consts::FRAC_PI_2,
+        });
+        let mapped = curve_to_uv_curve(&arc, &xy_plane(), &ProjectionOptions::default())
+            .expect("平面圆弧映射应成功");
+        match mapped {
+            Curve::Arc(mapped_arc) => {
+                assert!((mapped_arc.center.x - 1.0).abs() < 1e-15);
+                assert!((mapped_arc.center.y - 2.0).abs() < 1e-15);
+                assert!((mapped_arc.radius - 0.5).abs() < 1e-15);
+                assert!((mapped_arc.start_angle - 0.0).abs() < 1e-15);
+                assert!((mapped_arc.end_angle - std::f64::consts::FRAC_PI_2).abs() < 1e-15);
+            }
+            other => panic!("期望 Arc pcurve，实际 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cylinder_projection_is_exact() {
+        let surface = Surface::Cylinder(geom_core::CylinderSurface {
+            origin: Point3::ORIGIN,
+            axis: Vec3::Z,
+            x_axis: Vec3::X,
+            radius: 2.0,
+        });
+        let arc = Curve::Arc(geom_core::ArcCurve {
+            reversed: false,
+            center: Point3::new(0.0, 0.0, 1.5),
+            radius: 2.0,
+            normal: Vec3::Z,
+            x_axis: Vec3::X,
+            start_angle: 0.0,
+            end_angle: std::f64::consts::FRAC_PI_2,
+        });
+        let report =
+            project_curve_to_surface(&arc, &surface, &ProjectionOptions::default()).unwrap();
+        assert!(report.max_residual < 1e-12);
+        for sample in &report.samples {
+            assert!((sample.v - 1.5).abs() < 1e-12);
+        }
+    }
+
+    fn bilinear_patch() -> Surface {
+        Surface::Nurbs(geom_core::NurbsSurface {
+            degree_u: 1,
+            degree_v: 1,
+            knots_u: vec![0.0, 0.0, 1.0, 1.0],
+            knots_v: vec![0.0, 0.0, 1.0, 1.0],
+            control_points: vec![
+                vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.0, 1.0, 0.0)],
+                vec![Point3::new(1.0, 0.0, 0.0), Point3::new(1.0, 1.0, 0.0)],
+            ],
+            weights: Vec::new(),
+            rational: false,
+            periodic_u: false,
+            periodic_v: false,
+        })
+    }
+
+    #[test]
+    fn nurbs_patch_projection_uses_numeric_inverse() {
+        let surface = bilinear_patch();
+        let curve = line(Point3::new(0.2, 0.5, 0.0), Point3::new(0.8, 0.5, 0.0));
+        let report = project_curve_to_surface(&curve, &surface, &ProjectionOptions::default())
+            .expect("NURBS 曲面投影应成功");
+        assert!(report.max_residual < 1e-9);
+        for sample in &report.samples {
+            assert!((sample.u - sample.point.x).abs() < 1e-8);
+            assert!((sample.v - sample.point.y).abs() < 1e-8);
+        }
+    }
+
+    #[test]
+    fn curve_surface_hits_are_reported_for_transverse_curves() {
+        let surface = bilinear_patch();
+        // 垂直穿过参数域中心的直线：C-S 命中用于数值反解种子。
+        let curve = line(Point3::new(0.5, 0.5, -1.0), Point3::new(0.5, 0.5, 1.0));
+        let report = project_curve_to_surface(
+            &curve,
+            &surface,
+            &ProjectionOptions {
+                require_on_surface: false,
+                ..ProjectionOptions::default()
+            },
+        )
+        .expect("投影应成功（允许不在面上）");
+        assert!(
+            !report.intersection_hits.is_empty(),
+            "NURBS 曲面上的横截曲线应报告 C-S 命中"
+        );
+        let hit = report.intersection_hits[0];
+        assert!((hit.u - 0.5).abs() < 1e-6, "命中 u = {}", hit.u);
+        assert!((hit.v - 0.5).abs() < 1e-6, "命中 v = {}", hit.v);
+    }
+
+    #[test]
+    fn green_integral_matches_polygon_area() {
+        let square = Curve::Polyline(PolylineCurve {
+            reversed: false,
+            points: vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(2.0, 0.0, 0.0),
+                Point3::new(2.0, 3.0, 0.0),
+                Point3::new(0.0, 3.0, 0.0),
+            ],
+            closed: true,
+        });
+        let area = 0.5 * green_integral_natural(&square).unwrap();
+        assert!((area - 6.0).abs() < 1e-15);
+    }
+
+    #[test]
+    fn full_circle_green_integral_is_pi_r_squared() {
+        let radius = 0.75;
+        let circle = Curve::Arc(geom_core::ArcCurve {
+            reversed: false,
+            center: Point3::new(1.0, -2.0, 0.0),
+            radius,
+            normal: Vec3::Z,
+            x_axis: Vec3::X,
+            start_angle: 0.0,
+            end_angle: std::f64::consts::TAU,
+        });
+        let area = 0.5 * green_integral_natural(&circle).unwrap();
+        assert!((area - std::f64::consts::PI * radius * radius).abs() < 1e-14);
+    }
+}

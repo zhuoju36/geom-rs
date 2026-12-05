@@ -68,6 +68,9 @@ pub struct Trim {
 }
 
 /// 面：一张曲面 + 若干环。
+///
+/// M4.1 的未修剪自然域与 trim 历史**不放在本结构体**，而在 [`Brep::face_attributes`]
+/// 平行表里（语义等价于给面加可选 `naturalDomain`，但不破坏外部结构体字面量）。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Face {
@@ -78,6 +81,77 @@ pub struct Face {
     /// 面方向是否与曲面法向相反。
     #[serde(default)]
     pub reversed: bool,
+}
+
+/// 曲面自然参数域（面未修剪时的 `(u, v)` 矩形域）。
+///
+/// M4.1 的 trim 在裁剪前把面域记录到 [`FaceAttributes::natural_domain`]，
+/// untrim 据此恢复；两段区间均要求有限且**递增**（`low < high`）。
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NaturalDomain {
+    pub u: [f64; 2],
+    pub v: [f64; 2],
+}
+
+impl NaturalDomain {
+    pub const fn new(u: [f64; 2], v: [f64; 2]) -> Self {
+        Self { u, v }
+    }
+
+    /// 是否所有端点有限且区间递增。
+    pub fn is_valid(&self) -> bool {
+        self.u[0].is_finite()
+            && self.u[1].is_finite()
+            && self.v[0].is_finite()
+            && self.v[1].is_finite()
+            && self.u[0] < self.u[1]
+            && self.v[0] < self.v[1]
+    }
+
+    /// 参数点是否落在域内（含边界）。
+    pub fn contains(&self, u: f64, v: f64) -> bool {
+        u >= self.u[0] && u <= self.u[1] && v >= self.v[0] && v <= self.v[1]
+    }
+
+    pub fn u_span(&self) -> f64 {
+        self.u[1] - self.u[0]
+    }
+
+    pub fn v_span(&self) -> f64 {
+        self.v[1] - self.v[0]
+    }
+}
+
+/// trim 历史：记录裁剪前的环，供 untrim 精确恢复。
+///
+/// `original_loops` 是**裁剪前** `loops` 表下标的集合（按面原来的环顺序）；
+/// trim 会保留这些环对象，因此历史在同一个 Brep 内（含 JSON round-trip）
+/// 仍然有效。`natural_domain` 与 [`FaceAttributes::natural_domain`] 冗余保存，
+/// 便于单独消费历史。
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrimHistory {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub original_loops: Vec<Vec<usize>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub natural_domain: Option<NaturalDomain>,
+}
+
+/// 面级附加属性（M4.1，加法式）：未修剪自然域 + trim 历史。
+///
+/// 为了不破坏 `geom-mesh`（并行 M3.5c 修复中）与既有 `Face` 结构体字面量，
+/// 属性放在 `Brep` 的平行表 [`Brep::face_attributes`] 里，而不是给 `Face`
+/// 增加字段；语义等价于「面增加可选 `naturalDomain`」。
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FaceAttributes {
+    /// 底层曲面的未修剪域（可能来自曲面自然域，也可能由原外环包围盒推导）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub natural_domain: Option<NaturalDomain>,
+    /// 裁剪历史；未裁剪的面为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trim_history: Option<TrimHistory>,
 }
 
 /// 边：一条 3D 曲线 + 可选起止顶点。
@@ -197,6 +271,11 @@ pub struct Brep {
     /// 壳表；没有 `topology` 的旧 3dm 行为空（空表不序列化，保持旧 JSON 不变）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shells: Vec<Shell>,
+    /// 面级附加属性表，与 `faces` 平行（长度为空表示所有面都没有附加属性）。
+    ///
+    /// 空表不序列化，保证 M0/M1/M4.0 的旧 JSON 完全不变。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub face_attributes: Vec<FaceAttributes>,
     /// 全局建模容差。
     #[serde(default = "default_tolerance")]
     pub tolerance: f64,
@@ -215,6 +294,7 @@ impl Default for Brep {
             edges: Vec::new(),
             vertices: Vec::new(),
             shells: Vec::new(),
+            face_attributes: Vec::new(),
             tolerance: default_tolerance(),
             flags: BrepFlags::default(),
         }
@@ -244,6 +324,35 @@ impl Brep {
     /// 校验索引范围、NURBS 结点/权重、环闭合、容差、outer 唯一性等。
     pub fn validate(&self) -> Result<(), ValidationErrors> {
         crate::validate::validate_brep(self)
+    }
+
+    /// 取面级附加属性；表为空或索引越界时返回 `None`。
+    pub fn face_attributes(&self, face: usize) -> Option<&FaceAttributes> {
+        self.face_attributes.get(face)
+    }
+
+    /// 取面的未修剪自然域（没有记录时返回 `None`，由调用方推导）。
+    pub fn face_natural_domain(&self, face: usize) -> Option<NaturalDomain> {
+        self.face_attributes(face)
+            .and_then(|attributes| attributes.natural_domain)
+    }
+
+    /// 把平行表补齐到 `faces.len()`（只增不减；删除面时应由调用方同步收缩）。
+    pub fn ensure_face_attributes(&mut self) {
+        if self.face_attributes.len() < self.faces.len() {
+            self.face_attributes
+                .resize(self.faces.len(), FaceAttributes::default());
+        }
+    }
+
+    /// 写入面级附加属性；必要时先补齐平行表。面索引越界时返回 `false`。
+    pub fn set_face_attributes(&mut self, face: usize, attributes: FaceAttributes) -> bool {
+        if face >= self.faces.len() {
+            return false;
+        }
+        self.ensure_face_attributes();
+        self.face_attributes[face] = attributes;
+        true
     }
 
     /// 取 trim 的 3D 起点。
@@ -324,6 +433,77 @@ mod tests {
         assert!(brep.flags.topology_complete);
         assert!(!brep.flags.solid);
         assert_eq!(brep.counts(), BrepCounts::default());
+    }
+
+    #[test]
+    fn natural_domain_validation_and_containment() {
+        let domain = NaturalDomain::new([0.0, 4.0], [0.0, 3.0]);
+        assert!(domain.is_valid());
+        assert_eq!(domain.u_span(), 4.0);
+        assert_eq!(domain.v_span(), 3.0);
+        assert!(domain.contains(2.0, 1.5));
+        assert!(!domain.contains(-0.1, 1.5));
+        assert!(!NaturalDomain::new([1.0, 1.0], [0.0, 1.0]).is_valid());
+        assert!(!NaturalDomain::new([0.0, f64::INFINITY], [0.0, 1.0]).is_valid());
+    }
+
+    #[test]
+    fn face_attributes_are_skipped_when_absent() {
+        let brep = Brep::default();
+        let value = serde_json::to_value(&brep).unwrap();
+        assert!(
+            value.get("faceAttributes").is_none(),
+            "空追加属性表不应出现在旧 JSON 里：{value}"
+        );
+
+        // 旧 JSON（没有 faceAttributes）仍可解析。
+        let parsed: Brep = serde_json::from_value(value).unwrap();
+        assert!(parsed.face_attributes.is_empty());
+        assert_eq!(parsed.face_natural_domain(0), None);
+    }
+
+    #[test]
+    fn face_attributes_serialize_camel_case_domain_and_history() {
+        let mut brep = Brep::default();
+        brep.faces.push(Face {
+            surface: 0,
+            loops: vec![3],
+            reversed: false,
+        });
+        let domain = NaturalDomain::new([0.0, 4.0], [0.0, 3.0]);
+        assert!(brep.set_face_attributes(
+            0,
+            FaceAttributes {
+                natural_domain: Some(domain),
+                trim_history: Some(TrimHistory {
+                    original_loops: vec![vec![3]],
+                    natural_domain: Some(domain),
+                }),
+            }
+        ));
+        assert_eq!(brep.face_natural_domain(0), Some(domain));
+
+        let value = serde_json::to_value(&brep).unwrap();
+        let attributes = &value["faceAttributes"][0];
+        assert_eq!(
+            attributes["naturalDomain"]["u"],
+            serde_json::json!([0.0, 4.0])
+        );
+        assert_eq!(
+            attributes["naturalDomain"]["v"],
+            serde_json::json!([0.0, 3.0])
+        );
+        assert_eq!(
+            attributes["trimHistory"]["originalLoops"],
+            serde_json::json!([[3]])
+        );
+        assert_eq!(
+            attributes["trimHistory"]["naturalDomain"]["u"],
+            serde_json::json!([0.0, 4.0])
+        );
+
+        let parsed: Brep = serde_json::from_value(value).unwrap();
+        assert_eq!(parsed, brep);
     }
 
     #[test]
