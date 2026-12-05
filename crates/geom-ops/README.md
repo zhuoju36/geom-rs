@@ -64,7 +64,8 @@
 - 曲线 offset 只支持平面曲线；NURBS 偏移返回拟合 NURBS（近似），不保持原
   曲线次数/结点；自交不裁剪，显式报 `offset.self-intersection`；
 - `solid_volume` 面向 M4.2/M4.4 构造的闭合实体（平面/拉伸/旋转/圆柱/NURBS
-  侧面），其它曲面类型返回 `volume.unsupported`；要求实体相对参考点星形；
+  侧面），其它曲面类型返回 `volume.unsupported`；面定向由环方向确定，不依赖
+  内部参考点，因此凹体/多壳/空腔/带孔实体都正确（M4.5 修复）；
 - sweep/rail revolve 已在 M4.4 实现（见下节）；实体布尔在 `geom-adv`（M4.3）；
   不伪造闭合——拓扑不水密时 `validate` 直接报错。
 

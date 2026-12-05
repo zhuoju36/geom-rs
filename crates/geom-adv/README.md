@@ -60,9 +60,9 @@
 - 变半径圆角、角部相交（多条圆角边共享顶点）、凹边圆角/倒角、斜端面圆角、
   一般曲面（NURBS/圆柱交界）圆角 → M5；
 - 抽壳只支持凸平面体、单 outer 环；凹多面体/带孔面/一般曲面抽壳 → M5；
-- 抽壳结果可能含内腔（多个闭合壳）；`geom_ops::solid_volume` 的「星形参考点」
-  假设不适用于薄壁/带腔实体，请用 `PlanarSolid::from_brep(&brep)?.volume()`
-  或 `BooleanReport` 口径。
+- 抽壳结果可能含内腔（多个闭合壳）；M4.5 起 `geom_ops::solid_volume` 按环
+  方向定号、空腔为负贡献，与 `PlanarSolid::from_brep(&brep)?.volume()` /
+  `BooleanReport.volume` 口径一致（F1 已修复）。
 
 ## M4.3 状态：平面体布尔（已实现）
 

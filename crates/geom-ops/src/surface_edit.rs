@@ -1044,7 +1044,11 @@ fn loop_sign(kind: LoopKind) -> f64 {
 }
 
 /// 单环的有符号 UV 面积（使用方向，逆时针为正）。
-fn loop_signed_uv_area(
+///
+/// 只依赖 pcurve 的解析 Green 积分（Line/Arc/Polyline 闭式、NURBS 自适应
+/// Gauss），不按弦高采样整环；体积的“环方向定号”复用它，避免为判符号付出
+/// 细采样成本。
+pub(crate) fn loop_signed_uv_area(
     brep: &Brep,
     trims: &[usize],
     surface: &Surface,

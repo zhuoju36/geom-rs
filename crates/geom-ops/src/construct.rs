@@ -22,9 +22,10 @@
 //! - loft 目前是 ruled（u/v 均一次曲线）；非 `Polyline` 截面按参数均匀重采样，
 //!   点数不一致默认报错，可用 [`LoftOptions::resample`] 显式重采样；
 //!   smooth loft 未实现（M4.4）；
-//! - [`solid_volume`] 用散度定理 + 平面/解析曲面分片 Gauss 积分，要求实体相对
-//!   内部参考点星形（M4.2 构造的凸/楔形实体满足）；一般实体请等 M4.3 的
-//!   通用质量属性。
+//! - [`solid_volume`] 用散度定理 + 平面/解析曲面分片 Gauss 积分。每张面的外法向
+//!   由**环方向**（UV 环的有符号面积）确定，不依赖内部参考点/星形假设：凹体、
+//!   多壳、空腔（抽壳/包含差集）、带孔实体都成立（M4.5 修复 F1；见
+//!   `docs/m4.5-benchmark.md` §8）。
 
 use std::f64::consts::TAU;
 
@@ -1658,8 +1659,12 @@ fn knot_edges(breaks: Vec<f64>, domain: [f64; 2]) -> Vec<f64> {
     edges
 }
 
-/// 内部参考点：对所有面按自然域粗采样后取平均（M4.2 星形实体的内点）。
-fn interior_reference(brep: &Brep) -> OpsResult<Point3> {
+/// 体积积分的参考点：对所有面按自然域粗采样后取平均。
+///
+/// 参考点只用于减小大坐标下的消减误差——散度定理给出的体积与参考点无关。
+/// **不再**用「法向背离参考点」定号（M4.5 之前的做法：参考点落进空腔时会把
+/// 内壳翻成正贡献，单位盒 0.1 抽壳得到 1.512 而不是 0.488）。
+fn volume_reference_point(brep: &Brep) -> OpsResult<Point3> {
     let mut sum = Vec3::ZERO;
     let mut count = 0usize;
     for face in 0..brep.faces.len() {
@@ -1687,7 +1692,7 @@ fn interior_reference(brep: &Brep) -> OpsResult<Point3> {
     if count == 0 {
         return Err(OpsError::new(
             "volume.reference",
-            "无法从曲面采样得到实体内部参考点",
+            "无法从曲面采样得到体积积分的参考点",
         ));
     }
     Ok(Point3::new(
@@ -1697,77 +1702,84 @@ fn interior_reference(brep: &Brep) -> OpsResult<Point3> {
     ))
 }
 
-/// 平面面片对体积的精确贡献 `(1/3) * S·n * Area`。
+/// 面的定向符号：`+1` 表示环方向与曲面参数法向（`S_u × S_v`）一致，`-1` 相反。
+///
+/// B-Rep 的环方向（trim 的使用方向）编码了面的真实外法向：对一张合法面，沿外
+/// 法向看外环是逆时针。这里用 UV 环的有符号面积恢复该符号，因此**不依赖**任何
+/// “内部参考点”或星形假设；凹体、多壳（空腔）、带孔实体都成立。空腔壁的外法向
+/// 指向空腔内部，符号自动为负，体积积分因此是相减而不是相加。
+fn face_orientation_sign(brep: &Brep, face: usize, tolerance: f64) -> OpsResult<f64> {
+    let face_object = brep
+        .faces
+        .get(face)
+        .ok_or_else(|| OpsError::new("volume.face", format!("面索引 {face} 越界")))?;
+    let surface = brep
+        .surfaces
+        .get(face_object.surface)
+        .ok_or_else(|| OpsError::new("volume.surface", format!("面 {face} 的曲面索引越界")))?;
+    let chord_tolerance = (tolerance * 1e-3).max(1e-6);
+    let mut signed = 0.0_f64;
+    let mut magnitude = 0.0_f64;
+    for loop_index in &face_object.loops {
+        let loop_ = brep.loops.get(*loop_index).ok_or_else(|| {
+            OpsError::new(
+                "volume.loop",
+                format!("面 {face} 引用的环 {loop_index} 越界"),
+            )
+        })?;
+        let signed_area =
+            crate::surface_edit::loop_signed_uv_area(brep, &loop_.trims, surface, chord_tolerance)?;
+        signed += signed_area;
+        magnitude += signed_area.abs();
+    }
+    if !signed.is_finite() || !magnitude.is_finite() || magnitude <= 0.0 {
+        return Err(OpsError::new(
+            "volume.orientation",
+            format!("面 {face} 的 UV 环面积退化，无法由环方向确定外法向"),
+        ));
+    }
+    if signed.abs() <= magnitude * 1e-12 {
+        return Err(OpsError::new(
+            "volume.orientation",
+            format!("面 {face} 的 UV 环有符号面积相互抵消（{signed}），无法确定外法向"),
+        ));
+    }
+    Ok(signed.signum())
+}
+
+/// 平面面片对体积的精确贡献 `(1/3) · orientation · (S − ref)·n · Area`。
+///
+/// `orientation` 是 [`face_orientation_sign`] 给出的面定向符号；`Area` 是面域
+/// 面积（内环已扣减）。
 fn planar_volume_contribution(
     brep: &Brep,
     face: usize,
     plane: &PlaneSurface,
+    orientation: f64,
     reference: Point3,
     tolerance: f64,
 ) -> OpsResult<f64> {
     let area = crate::surface_edit::face_area(brep, face, tolerance)?;
-    let origin = plane.origin;
-    let mut normal = plane.normal;
-    if (origin - reference).dot(normal) < 0.0 {
-        normal = -normal;
-    }
-    Ok(area * origin.to_vec3().dot(normal) / 3.0)
+    let height = (plane.origin - reference).dot(plane.normal);
+    Ok(orientation * area * height / 3.0)
 }
 
 /// 非平面面片的分片 Gauss 体积贡献。
 ///
-/// 曲面参数化的法向在同一张面上方向一致（拉伸/旋转/张量积 NURBS 都满足），
-/// 但可能整体朝内（例如逆时针 profile 的拉伸曲面）。因此先用「相对内部参考
-/// 点的加权定向分数」确定这张面的整体定向，再归一化积分；凹面（如圆环扇段的
-/// 内柱面）不会被逐点符号翻转，从而避免逐点定向在非星形区域出错。
+/// 曲面参数化的法向（`S_u × S_v`）在同一张面上方向一致，但可能整体朝内；用
+/// [`face_orientation_sign`] 把面翻到“环方向定义的外法向”后积分。积分按曲线
+/// 结点/折线分段，因此多段线轮廓不会跨折角积分。
 fn curved_volume_contribution(
     brep: &Brep,
     face: usize,
     surface: &Surface,
+    orientation: f64,
     reference: Point3,
 ) -> OpsResult<f64> {
     let (u_domain, v_domain) = face_parameter_domain(brep, face)?;
     let u_edges = knot_edges(surface_breaks_u(surface, u_domain), u_domain);
     let v_edges = knot_edges(surface_breaks_v(surface, v_domain), v_domain);
     let nodes = gauss8();
-    // 第一遍：加权定向分数（权重 = 节点体积权 × |S-G| 的投影）。
-    let mut orientation_score = 0.0_f64;
-    for u_pair in u_edges.windows(2) {
-        let (u0, u1) = (u_pair[0], u_pair[1]);
-        if u1 <= u0 {
-            continue;
-        }
-        for v_pair in v_edges.windows(2) {
-            let (v0, v1) = (v_pair[0], v_pair[1]);
-            if v1 <= v0 {
-                continue;
-            }
-            let scale = (u1 - u0) * (v1 - v0) / 4.0;
-            for node_u in &nodes {
-                let u = 0.5 * (u0 + u1) + 0.5 * (u1 - u0) * node_u.x;
-                for node_v in &nodes {
-                    let v = 0.5 * (v0 + v1) + 0.5 * (v1 - v0) * node_v.x;
-                    let partials = surface_derivatives(surface, u, v)?;
-                    let normal = partials.du.cross(partials.dv);
-                    let Some(unit) = normal.normalized() else {
-                        continue;
-                    };
-                    orientation_score += (partials.point - reference).dot(unit)
-                        * node_u.weight
-                        * node_v.weight
-                        * scale;
-                }
-            }
-        }
-    }
-    if orientation_score.abs() <= 1e-14 {
-        return Err(OpsError::new(
-            "volume.orientation",
-            "曲面片相对内部参考点的定向分数为 0，无法判定内外方向",
-        ));
-    }
-    let orientation = orientation_score.signum();
-    // 第二遍：按整体定向积分 S·(S_u × S_v)。
     let mut total = 0.0;
     for u_pair in u_edges.windows(2) {
         let (u0, u1) = (u_pair[0], u_pair[1]);
@@ -1789,8 +1801,7 @@ fn curved_volume_contribution(
                     if normal.length() <= 1e-300 {
                         continue;
                     }
-                    total += partials.point.to_vec3().dot(normal)
-                        * orientation
+                    total += (partials.point - reference).dot(normal)
                         * node_u.weight
                         * node_v.weight
                         * scale;
@@ -1798,16 +1809,106 @@ fn curved_volume_contribution(
             }
         }
     }
-    Ok(total / 3.0)
+    Ok(orientation * total / 3.0)
+}
+
+/// 面按 shell 分组。
+///
+/// 优先使用 `brep.shells`（构造/布尔/抽壳都会填，且每个面恰好属于一个 shell）；
+/// 壳表缺失或不完整时按共享 edge 做面连通分量。体积对每张面独立积分、按壳
+/// 累加：外层壳贡献为正、空腔壳（外法向指向空腔）贡献为负，最后 `abs` 只兜底
+/// “整体法向朝内”的输入。
+fn shell_face_groups(brep: &Brep) -> Vec<Vec<usize>> {
+    if !brep.shells.is_empty() {
+        let mut owner = vec![usize::MAX; brep.faces.len()];
+        let mut groups: Vec<Vec<usize>> = Vec::with_capacity(brep.shells.len());
+        let mut valid = true;
+        'shells: for (shell_index, shell) in brep.shells.iter().enumerate() {
+            let mut group = Vec::with_capacity(shell.faces.len());
+            for &face in &shell.faces {
+                if face >= brep.faces.len() || owner[face] != usize::MAX {
+                    valid = false;
+                    break 'shells;
+                }
+                owner[face] = shell_index;
+                group.push(face);
+            }
+            if group.is_empty() {
+                valid = false;
+                break;
+            }
+            groups.push(group);
+        }
+        if valid && owner.iter().all(|value| *value != usize::MAX) {
+            return groups;
+        }
+    }
+
+    // 回退：按共享 edge 求面连通分量。
+    let mut parent: Vec<usize> = (0..brep.faces.len()).collect();
+    let mut edge_first_face: std::collections::HashMap<usize, usize> =
+        std::collections::HashMap::new();
+    for (face_index, face) in brep.faces.iter().enumerate() {
+        for loop_index in &face.loops {
+            let Some(loop_) = brep.loops.get(*loop_index) else {
+                continue;
+            };
+            for trim_index in &loop_.trims {
+                let Some(trim) = brep.trims.get(*trim_index) else {
+                    continue;
+                };
+                let Some(edge) = trim.edge else {
+                    continue;
+                };
+                match edge_first_face.get(&edge) {
+                    Some(other) => union_faces(&mut parent, *other, face_index),
+                    None => {
+                        edge_first_face.insert(edge, face_index);
+                    }
+                }
+            }
+        }
+    }
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    let mut group_of_root: std::collections::HashMap<usize, usize> =
+        std::collections::HashMap::new();
+    for face in 0..brep.faces.len() {
+        let root = find_face(&mut parent, face);
+        let group_index = *group_of_root.entry(root).or_insert_with(|| {
+            groups.push(Vec::new());
+            groups.len() - 1
+        });
+        groups[group_index].push(face);
+    }
+    groups
+}
+
+fn find_face(parent: &mut [usize], mut index: usize) -> usize {
+    while parent[index] != index {
+        parent[index] = parent[parent[index]];
+        index = parent[index];
+    }
+    index
+}
+
+fn union_faces(parent: &mut [usize], first: usize, second: usize) {
+    let root_first = find_face(parent, first);
+    let root_second = find_face(parent, second);
+    if root_first != root_second {
+        parent[root_second] = root_first;
+    }
 }
 
 /// 闭合实体体积（散度定理）。
 ///
-/// 说明：对平面端盖用 `face_area` 的精确 Green 积分；对旋转/拉伸/NURBS 侧面
-/// 在参数域的分片 8×8 Gauss 上积分 `S·(S_u × S_v) / 3`，断点取曲线结点/折线
-/// 分段，因此多段线轮廓不会跨折角积分。每张面先用「相对内部参考点的加权定向
-/// 分数」确定整体法向（同一张参数曲面的法向方向一致），再统一积分；因此凹面
-/// （空心圆柱内壁、圆环扇段）不会因逐点符号翻转而算错。
+/// 说明：
+/// - 平面面片用 `face_area` 的精确 Green 积分；旋转/拉伸/NURBS 侧面在参数域的
+///   分片 8×8 Gauss 上积分 `(S − ref)·(S_u × S_v) / 3`，断点取曲线结点/折线分段；
+/// - 每张面先由**环方向**确定外法向（[`face_orientation_sign`]），再统一积分。
+///   这是“每张面的外法向指向实体外部”的定向规则：不依赖内部参考点，空腔壁的
+///   贡献为负，因此多壳/空腔/抽壳/带孔实体都正确；
+/// - 最终取绝对值只是为了兼容“整体法向朝内”的输入；外层壳与空腔壳的相对符号
+///   由各自的环方向决定，不会被整体取绝对值破坏。
 pub fn solid_volume(brep: &Brep, tolerance: f64) -> OpsResult<f64> {
     if !tolerance.is_finite() || tolerance <= 0.0 {
         return Err(OpsError::new(
@@ -1821,40 +1922,73 @@ pub fn solid_volume(brep: &Brep, tolerance: f64) -> OpsResult<f64> {
             "体积只对闭合实体有意义（flags.closed=false 或存在开放 shell）",
         ));
     }
-    if !naked_edges(brep).is_empty() {
+    if brep.faces.is_empty() {
+        return Err(OpsError::new(
+            "volume.empty",
+            "闭合实体没有面，无法计算体积",
+        ));
+    }
+    let naked = naked_edges(brep);
+    if !naked.is_empty() {
         return Err(OpsError::new(
             "volume.naked-edge",
             "实体存在裸边（edge 使用次数 != 2），无法计算体积",
         ));
     }
-    let reference = interior_reference(brep)?;
+    let reference = volume_reference_point(brep)?;
+    let groups = shell_face_groups(brep);
     let mut total = 0.0;
-    for face in 0..brep.faces.len() {
-        let surface = brep
-            .surfaces
-            .get(brep.faces[face].surface)
-            .ok_or_else(|| OpsError::new("volume.surface", "面曲面索引越界"))?
-            .clone();
-        match &surface {
-            Surface::Plane(plane) => {
-                total += planar_volume_contribution(brep, face, plane, reference, tolerance)?;
-            }
-            Surface::Extrusion(_)
-            | Surface::Revolution(_)
-            | Surface::Cylinder(_)
-            | Surface::Nurbs(_) => {
-                total += curved_volume_contribution(brep, face, &surface, reference)?;
-            }
-            other => {
-                return Err(OpsError::new(
-                    "volume.unsupported",
-                    format!(
-                        "M4.2 体积积分暂不支持曲面类型 {}（仅 plane/extrusion/revolution/nurbs）",
-                        other.kind()
-                    ),
-                ));
+    for faces in &groups {
+        let mut shell_total = 0.0;
+        for face in faces {
+            let surface = brep
+                .surfaces
+                .get(brep.faces[*face].surface)
+                .ok_or_else(|| OpsError::new("volume.surface", "面曲面索引越界"))?
+                .clone();
+            let orientation = face_orientation_sign(brep, *face, tolerance)?;
+            match &surface {
+                Surface::Plane(plane) => {
+                    shell_total += planar_volume_contribution(
+                        brep,
+                        *face,
+                        plane,
+                        orientation,
+                        reference,
+                        tolerance,
+                    )?;
+                }
+                Surface::Extrusion(_)
+                | Surface::Revolution(_)
+                | Surface::Cylinder(_)
+                | Surface::Nurbs(_) => {
+                    shell_total +=
+                        curved_volume_contribution(brep, *face, &surface, orientation, reference)?;
+                }
+                other => {
+                    return Err(OpsError::new(
+                        "volume.unsupported",
+                        format!(
+                            "M4.2 体积积分暂不支持曲面类型 {}（仅 plane/extrusion/revolution/nurbs）",
+                            other.kind()
+                        ),
+                    ));
+                }
             }
         }
+        if !shell_total.is_finite() {
+            return Err(OpsError::new(
+                "volume.non-finite",
+                format!("某个 shell 的体积贡献非有限（{shell_total}）"),
+            ));
+        }
+        total += shell_total;
+    }
+    if !total.is_finite() {
+        return Err(OpsError::new(
+            "volume.non-finite",
+            format!("体积积分结果非有限（{total}）"),
+        ));
     }
     Ok(total.abs())
 }

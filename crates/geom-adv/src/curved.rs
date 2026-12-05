@@ -5,8 +5,11 @@
 //! 这里提供最小但严格的装配器：
 //!
 //! - 每条边界段是 [`SegmentGeom`]（直线或圆弧），按面的环方向给出；
-//! - 相邻面共享的边按「焊接后的起/止/中点顶点」做几何键匹配（圆弧用中点
-//!   区分优弧/劣弧），匹配失败/一条边被 3 个面使用都显式报错；
+//! - 相邻面共享的边按「焊接后的起/止顶点 + 中点键」做几何键匹配（圆弧用中点
+//!   区分优弧/劣弧）。中点只参与匹配、**不写进 `vertices` 表**；收尾时再压缩
+//!   所有未被 edge 引用的顶点并重映射 `edge.vertex_start/end`，保证
+//!   `counts().vertices` 等于被引用的顶点数（M4.5 的 F2：单边圆角曾有 15 个
+//!   死顶点，25 vs 有效 10）；
 //! - 2D pcurve 按曲面类型精确构造：平面上的直线/圆弧保持类型（Green 积分
 //!   精确）；圆柱上的等 v 圆弧与母线投影成 UV 直线；
 //! - 收尾时检查每条边恰好两条 trim、方向相反，并调用 `Brep::validate`。
@@ -202,6 +205,8 @@ struct EdgeTemplate {
 pub(crate) struct CurvedSolidBuilder {
     tolerance: f64,
     vertices: Vec<Point3>,
+    /// 只用于边匹配的中点键（不进入 `vertices` 表）。
+    key_points: Vec<Point3>,
     curves: Vec<Curve>,
     surfaces: Vec<Surface>,
     edges: Vec<EdgeTemplate>,
@@ -218,6 +223,7 @@ impl CurvedSolidBuilder {
         Self {
             tolerance,
             vertices: Vec::new(),
+            key_points: Vec::new(),
             curves: Vec::new(),
             surfaces: Vec::new(),
             edges: Vec::new(),
@@ -241,6 +247,20 @@ impl CurvedSolidBuilder {
         }
         self.vertices.push(point);
         Ok(self.vertices.len() - 1)
+    }
+
+    /// 边匹配用的中点键：只做几何去重，不写入 `vertices` 表。
+    fn weld_key_point(&mut self, point: Point3) -> AdvResult<usize> {
+        if !point.is_finite() {
+            return Err(AdvError::new("blend.non-finite", "装配中出现非有限点"));
+        }
+        for (index, existing) in self.key_points.iter().enumerate() {
+            if existing.distance_to(point) <= self.tolerance {
+                return Ok(index);
+            }
+        }
+        self.key_points.push(point);
+        Ok(self.key_points.len() - 1)
     }
 
     /// 加入一张面；`segments` 按环方向，必须闭合。
@@ -272,7 +292,8 @@ impl CurvedSolidBuilder {
         for segment in segments {
             let start_vertex = self.weld(segment.start())?;
             let end_vertex = self.weld(segment.end())?;
-            let mid_vertex = self.weld(segment.midpoint())?;
+            // 中点键只用于区分优弧/劣弧，不进入 vertices 表（否则会留下死顶点）。
+            let mid_key = self.weld_key_point(segment.midpoint())?;
             if start_vertex == end_vertex {
                 return Err(AdvError::new(
                     "blend.degenerate-edge",
@@ -282,7 +303,7 @@ impl CurvedSolidBuilder {
             let key = (
                 start_vertex.min(end_vertex),
                 start_vertex.max(end_vertex),
-                mid_vertex,
+                mid_key,
             );
             let edge_index = match self.edge_map.get(&key).copied() {
                 Some(edge_index) => edge_index,
@@ -398,17 +419,28 @@ impl CurvedSolidBuilder {
             ));
         }
         let face_count = self.faces.len();
+        // 压缩未被任何 edge 引用的顶点，并重映射 edge 的起止顶点：
+        // `counts().vertices` 必须等于“被引用顶点数”（F2）。
+        let mut remap = vec![None; self.vertices.len()];
+        let mut used = Vec::with_capacity(self.vertices.len());
+        for edge in &self.edges {
+            for vertex in [edge.start, edge.end] {
+                if remap[vertex].is_none() {
+                    remap[vertex] = Some(used.len());
+                    used.push(vertex);
+                }
+            }
+        }
         let mut brep = Brep::new(self.tolerance);
         brep.surfaces = self.surfaces;
         brep.curves = self.curves;
         brep.trims = self.trims;
         brep.loops = self.loops;
         brep.faces = self.faces;
-        brep.vertices = self
-            .vertices
+        brep.vertices = used
             .iter()
-            .map(|point| Vertex {
-                point: *point,
+            .map(|index| Vertex {
+                point: self.vertices[*index],
                 tolerance: self.tolerance,
             })
             .collect();
@@ -417,8 +449,8 @@ impl CurvedSolidBuilder {
             .iter()
             .map(|edge| Edge {
                 curve: edge.curve,
-                vertex_start: Some(edge.start),
-                vertex_end: Some(edge.end),
+                vertex_start: remap[edge.start],
+                vertex_end: remap[edge.end],
                 tolerance: self.tolerance,
                 domain: None,
             })

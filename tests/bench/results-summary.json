@@ -1,6 +1,6 @@
 {
   "meta": {
-    "generatedAt": "2026-12-05T22:44:51.629Z",
+    "generatedAt": "2026-12-05T22:55:47.392Z",
     "machine": {
       "hostname": "tjad-hzj",
       "platform": "linux-x64",
@@ -13,7 +13,7 @@
     "warmup": 3,
     "geom": {
       "source": "cargo run --release -p geom-adv --example m45_bench",
-      "wallMs": 328,
+      "wallMs": 13859,
       "meta": {
         "tool": "geom-rs m4.5 bench",
         "crate": "geom-adv",
@@ -21,7 +21,7 @@
         "reps": 10,
         "warmup": 3,
         "massTolerance": 1e-9,
-        "generatedAtEpochMs": 1796510691192,
+        "generatedAtEpochMs": 1796511347038,
         "timer": "std::time::Instant",
         "profile": "release"
       }
@@ -67,18 +67,18 @@
     },
     "rpcBaseline": {
       "method": "status",
-      "medianMs": 0.368536,
+      "medianMs": 0.30502399999999996,
       "msSamples": [
-        0.497248,
-        0.480029,
-        0.409527,
-        0.482229,
-        0.512171,
-        0.327545,
-        0.261633,
-        0.256181,
-        0.299899,
-        0.238484
+        0.414676,
+        0.453922,
+        0.401753,
+        0.29617,
+        0.416303,
+        0.313878,
+        0.237299,
+        0.24601,
+        0.231652,
+        0.24467
       ]
     },
     "occtOpMapping": {
@@ -109,8 +109,8 @@
       },
       "volumeRelDiff": 0,
       "areaRelDiff": 0,
-      "geomMs": 0.8875945000000001,
-      "occtMs": 21.827489
+      "geomMs": 0.7426455,
+      "occtMs": 18.6180005
     },
     {
       "section": "boolean",
@@ -126,8 +126,8 @@
       },
       "volumeRelDiff": 1.1102230246251568e-16,
       "areaRelDiff": 0,
-      "geomMs": 0.4359285,
-      "occtMs": 15.287359
+      "geomMs": 0.351881,
+      "occtMs": 16.0287185
     },
     {
       "section": "boolean",
@@ -143,8 +143,8 @@
       },
       "volumeRelDiff": 1.2688263138573217e-16,
       "areaRelDiff": 0,
-      "geomMs": 0.653033,
-      "occtMs": 17.153091
+      "geomMs": 0.5297835000000001,
+      "occtMs": 15.4572955
     },
     {
       "section": "boolean",
@@ -160,8 +160,8 @@
       },
       "volumeRelDiff": 8.881784197001246e-16,
       "areaRelDiff": 0,
-      "geomMs": 1.9381955,
-      "occtMs": 9.755882499999998
+      "geomMs": 1.0460705,
+      "occtMs": 8.0945045
     },
     {
       "section": "boolean",
@@ -177,8 +177,8 @@
       },
       "volumeRelDiff": 2.220446049250313e-16,
       "areaRelDiff": 0,
-      "geomMs": 0.585591,
-      "occtMs": 8.2556255
+      "geomMs": 0.4931220000000001,
+      "occtMs": 8.325438
     },
     {
       "section": "boolean",
@@ -194,8 +194,8 @@
       },
       "volumeRelDiff": 1.7763568394002483e-15,
       "areaRelDiff": 0,
-      "geomMs": 1.2390545,
-      "occtMs": 9.151207
+      "geomMs": 1.117289,
+      "occtMs": 9.1920735
     },
     {
       "section": "boolean",
@@ -211,8 +211,8 @@
       },
       "volumeRelDiff": 2.220446049250313e-16,
       "areaRelDiff": 0,
-      "geomMs": 0.301859,
-      "occtMs": 5.034084999999999
+      "geomMs": 0.2373475,
+      "occtMs": 4.8151965
     },
     {
       "section": "boolean",
@@ -227,8 +227,8 @@
       },
       "volumeRelDiff": null,
       "areaRelDiff": null,
-      "geomMs": 0.1026445,
-      "occtMs": 3.0604465000000003
+      "geomMs": 0.091703,
+      "occtMs": 2.7490924999999997
     },
     {
       "section": "boolean",
@@ -244,8 +244,8 @@
       },
       "volumeRelDiff": 2.220446049250313e-16,
       "areaRelDiff": 0,
-      "geomMs": 0.216625,
-      "occtMs": 3.621836
+      "geomMs": 0.162922,
+      "occtMs": 3.43371
     },
     {
       "section": "boolean",
@@ -261,8 +261,8 @@
       },
       "volumeRelDiff": 4.440892098500626e-16,
       "areaRelDiff": 0,
-      "geomMs": 0.430715,
-      "occtMs": 17.2409555
+      "geomMs": 0.351067,
+      "occtMs": 15.754518000000001
     },
     {
       "section": "boolean",
@@ -278,8 +278,8 @@
       },
       "volumeRelDiff": 2.220446049250313e-16,
       "areaRelDiff": 0,
-      "geomMs": 0.3009025,
-      "occtMs": 15.681962500000001
+      "geomMs": 0.2353375,
+      "occtMs": 13.777102
     },
     {
       "section": "boolean",
@@ -295,8 +295,8 @@
       },
       "volumeRelDiff": 2.220446049250313e-16,
       "areaRelDiff": 0,
-      "geomMs": 0.2888015,
-      "occtMs": 15.032229999999998
+      "geomMs": 0.219064,
+      "occtMs": 13.6868825
     },
     {
       "section": "boolean",
@@ -311,8 +311,8 @@
       },
       "volumeRelDiff": null,
       "areaRelDiff": null,
-      "geomMs": 0.1272775,
-      "occtMs": 7.692610500000001
+      "geomMs": 0.1087425,
+      "occtMs": 7.8140335
     },
     {
       "section": "boolean",
@@ -327,8 +327,8 @@
       },
       "volumeRelDiff": null,
       "areaRelDiff": null,
-      "geomMs": 0.0769115,
-      "occtMs": 4.159166
+      "geomMs": 0.06308250000000001,
+      "occtMs": 4.4000905
     },
     {
       "section": "boolean",
@@ -344,8 +344,8 @@
       },
       "volumeRelDiff": 2.220446049250313e-16,
       "areaRelDiff": 0,
-      "geomMs": 0.170516,
-      "occtMs": 5.9297625
+      "geomMs": 0.165267,
+      "occtMs": 5.7350069999999995
     },
     {
       "section": "boolean",
@@ -361,8 +361,8 @@
       },
       "volumeRelDiff": 1.421085471520201e-16,
       "areaRelDiff": 0,
-      "geomMs": 1.7996305,
-      "occtMs": 18.8893925
+      "geomMs": 1.677178,
+      "occtMs": 19.8738505
     },
     {
       "section": "boolean",
@@ -378,8 +378,8 @@
       },
       "volumeRelDiff": 6.661338147750936e-16,
       "areaRelDiff": 0,
-      "geomMs": 0.982012,
-      "occtMs": 14.086473999999999
+      "geomMs": 0.8806114999999999,
+      "occtMs": 14.896545
     },
     {
       "section": "boolean",
@@ -395,62 +395,62 @@
       },
       "volumeRelDiff": 4.844609562000682e-16,
       "areaRelDiff": 0,
-      "geomMs": 1.8607575,
-      "occtMs": 18.8079855
+      "geomMs": 1.5732695,
+      "occtMs": 16.6023435
     },
     {
       "section": "construct",
       "feature": "construct.box",
       "case": "box",
       "geom": {
-        "volume": 23.99999999999999,
+        "volume": 24.00000000000001,
         "area": 51.99999999999996
       },
       "occt": {
         "volume": 23.999999999999996,
         "area": 52
       },
-      "volumeRelDiff": 2.960594732333752e-16,
+      "volumeRelDiff": 5.921189464667499e-16,
       "areaRelDiff": 8.198570028001162e-16,
-      "geomMs": 0.0824125,
-      "geomMsWithMass": 0.40656,
-      "occtMs": 0.7942765
+      "geomMs": 0.0399645,
+      "geomMsWithMass": 0.1567485,
+      "occtMs": 0.78082
     },
     {
       "section": "construct",
       "feature": "construct.cylinder",
       "case": "cylinder",
       "geom": {
-        "volume": 62.83185307179588,
+        "volume": 62.83185307179591,
         "area": 87.96459430051411
       },
       "occt": {
         "volume": 62.83185307179585,
         "area": 87.96459430051421
       },
-      "volumeRelDiff": 4.523455546970334e-16,
+      "volumeRelDiff": 1.0177774980683246e-15,
       "areaRelDiff": 1.130863886742585e-15,
-      "geomMs": 0.0258285,
-      "geomMsWithMass": 0.5490965,
-      "occtMs": 0.718178
+      "geomMs": 0.011104,
+      "geomMsWithMass": 0.150382,
+      "occtMs": 0.715009
     },
     {
       "section": "construct",
       "feature": "construct.cone",
       "case": "cone",
       "geom": {
-        "volume": 12.56637061435918,
+        "volume": 12.56637061435917,
         "area": 35.22071741263709
       },
       "occt": {
         "volume": 12.566370614359176,
         "area": 35.22071741263712
       },
-      "volumeRelDiff": 2.827159716856458e-16,
+      "volumeRelDiff": 4.24073957528469e-16,
       "areaRelDiff": 8.069599803269873e-16,
-      "geomMs": 0.013871,
-      "geomMsWithMass": 0.2049545,
-      "occtMs": 0.8620045000000001
+      "geomMs": 0.0106735,
+      "geomMsWithMass": 0.0961545,
+      "occtMs": 0.7983370000000001
     },
     {
       "section": "construct",
@@ -465,26 +465,26 @@
       },
       "volumeRelDiff": null,
       "areaRelDiff": null,
-      "geomMs": 0.428993,
+      "geomMs": 0.3659519999999999,
       "geomMsWithMass": null,
-      "occtMs": 0.7705045
+      "occtMs": 0.7381745
     },
     {
       "section": "blend",
       "feature": "fillet",
       "case": "unit-box",
       "geom": {
-        "volume": 0.9914159265358978,
+        "volume": 0.991415926535898,
         "area": 5.896991118430775
       },
       "occt": {
         "volume": 0.9914159265358979,
         "area": 5.896991118430775
       },
-      "volumeRelDiff": 1.1198357772044091e-16,
+      "volumeRelDiff": 1.119835777204409e-16,
       "areaRelDiff": 0,
-      "geomMs": 0.0910215,
-      "occtMs": 9.949023
+      "geomMs": 0.079546,
+      "occtMs": 8.612034999999999
     },
     {
       "section": "blend",
@@ -499,7 +499,7 @@
       },
       "volumeRelDiff": null,
       "areaRelDiff": null,
-      "geomMs": 0.133639,
+      "geomMs": 0.118506,
       "occtMs": null
     },
     {
@@ -515,7 +515,7 @@
       },
       "volumeRelDiff": null,
       "areaRelDiff": null,
-      "geomMs": 0.2234175,
+      "geomMs": 0.1825455,
       "occtMs": null
     }
   ]

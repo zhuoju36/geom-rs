@@ -168,9 +168,9 @@ cargo run -p geom-sidecar --release -- --input /tmp/breps.ndjson \
 - 圆角/倒角只支持**凸平面体**的**直线边**：变半径、角部相交（多条边共享顶点）、
   凹边、斜端面圆角、一般曲面转接 → M5；抽壳只支持凸平面体/单 outer 环，
   凹多面体/带孔面/一般曲面抽壳 → M5；
-- 抽壳输出是多壳/薄壁实体，`geom_ops::solid_volume` 的星形参考点假设不适用，
-  请用 `PlanarSolid::from_brep(..)?.volume()`；扫掠面沿 u 方向是一次插值
-  （站位直纹），曲轨精度由站数控制。
+- 抽壳输出是多壳/薄壁实体；M4.5 起 `geom_ops::solid_volume` 按环方向定号
+  （空腔为负贡献），与 `PlanarSolid::from_brep(..)?.volume()` 一致；扫掠面沿 u
+  方向是一次插值（站位直纹），曲轨精度由站数控制。
 
 细节（语义/算法/支持矩阵/精度与性能）见 [`docs/m4.4-report.md`](docs/m4.4-report.md)。
 
