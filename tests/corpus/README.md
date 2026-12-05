@@ -48,17 +48,24 @@ DEFLECTION=0.05 RESULTS_FILE=results-coarse.json node tests/corpus/compare-occt.
   `occt-failed-*` / `reference-*`，只做 geom 自检，不算 geom 失败；
   不可信原因写在 `manifest.json` 的 `referenceStatus`/`referenceNote`。
 
-## 当前结果（2026-12-06，release，第二轮）
+## 当前结果（2026-12-06，release，M3.5c 第三轮）
 
-- 细档（deflection=0.01）：**17 / 20 通过，0 个 geom 失败**；非 geom 失败 3 个：
-  `#8` OCCT 三角化失败、`#14` OCCT 拒绝导入（控制点 256 上限）、
-  `#13` OCCT 重建参考失效（网格包围盒超出输入曲面凸包、面积差 55 倍）。
-  geom 总 6.35 s / OCCT 4.44 s（第一轮 27.4 s / 4.6 s）。
-- coarse（deflection=0.05）：**16 / 20 通过**，geom 失败 1 个（#3 面积 1.66e-4）；
-  geom 总 2.10 s / OCCT 3.67 s（第一轮 25.7 s / 3.6 s）。
+- 细档（deflection=0.01）：**17 / 20 对 OCCT 通过，geom 自检 20 / 20**
+  （`summary.geomClean`；0 个 geom 失败）；3 个参考不可用：
+  `#8` OCCT 三角化失败（geom 0 边界边/0 非流形）、`#14` OCCT 拒绝导入
+  （控制点 256 上限；geom 开放网格 8 条边界边，非流形 0）、
+  `#13` OCCT 重建参考失效（geom 0 边界边/0 非流形，面积 22.276 m² 与
+  输入曲面数值积分真值相对差 4e-8）。
+  geom 总 6.08–6.54 s / OCCT 4.5–4.9 s（M3.5b 6.35 s，0.96–1.03×，≤1.2×）。
+- coarse（deflection=0.05）：**17 / 20 对 OCCT 通过，geom 自检 20 / 20**；
+  #3 面积 8.70e-5（M3.5b 1.66e-4，已达标）、#6 8.91e-5；geom 总 2.1 s。
 - 体积：13 个闭合例全部拿到参考（焊接+定向的 OCCT 网格），
   `volRel` 多为 1e-6~2e-5；#5/#16/#17 的 1.2e-4~2.7e-4 是参考侧 Float32
   精度（deflection 从 0.01 到 0.0005 差值不变）。解析体积 fixture
   （`crates/geom-mesh/tests/volume_regression.rs`）<1e-12。
-- 已知 geom 缺口：#13/#8 的闭合圆边（circle seam）自接触环（见
-  `docs/watertight-report.md` §7）；#3 coarse 档边界面积。
+- 闭合圆边（circle seam）修复见 `docs/watertight-report.md` §10：
+  #13 边界边 272→0、非流形 1→0；#8 边界边 260→0、非流形 1476→0。
+  新增回归 `crates/geom-mesh/tests/seam_corpus.rs`。
+- 已知参考缺口：`#14` OCCT sidecar 拒绝导入（开放网格 8 条边界边，geom
+  明确开放）；`#13` OCCT 重建参考自身失效；`#8` 没有外部面积真值（用
+  输入曲面数值积分量级锁定）。

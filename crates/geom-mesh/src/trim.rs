@@ -50,6 +50,11 @@ pub(crate) struct ParamFace {
     pub boundary_segments: HashSet<(usize, usize)>,
     /// 基础三角形的最大参数域边长（旧 faces-only 路径估计细分级别用）。
     pub base_max_edge: f64,
+    /// 边界是否锁定：含闭合边（circle seam）的面，其端部圆边与相邻面共用
+    /// 同一批规范采样点，细分时不能再按 3D 长边二分，否则两侧插入的弦中点
+    /// 在曲率上彼此偏离，焊接无法配对。其它面保持原有“边界也参与自适应细分”
+    /// 的行为（对开放面/普通闭合面的面积精度很重要）。
+    pub boundary_locked: bool,
     /// 自动修复记录（例如 pcurve 与拓扑不一致后按 3D 反投影重建参数环）。
     pub repairs: Vec<String>,
 }
@@ -312,6 +317,59 @@ pub(crate) fn extract_face(
         .ok_or_else(|| format!("faces[{face_index}].surface 索引 {} 越界", face.surface))?
         .clone();
 
+    // 闭合圆边（circle seam）模式：单 outer 环、4 条 trim，其中第 0/2 条是同一
+    // 条开放边的正反两遍，第 1/3 条是两条闭合圆边。这种面的参数域是一个矩形，
+    // 两条“边”实际上在 3D 里重合（接缝），两条“侧边”是完整的端部圆。
+    let seam_pattern = face.loops.len() == 1 && {
+        let loop_ = brep.loops.get(face.loops[0]);
+        loop_.is_some_and(|loop_| {
+            if loop_.trims.len() != 4 {
+                return false;
+            }
+            let edges: Vec<Option<usize>> = loop_
+                .trims
+                .iter()
+                .map(|trim| brep.trims.get(*trim).and_then(|trim| trim.edge))
+                .collect();
+            let (Some(e0), Some(e1), Some(e2), Some(e3)) = (edges[0], edges[1], edges[2], edges[3])
+            else {
+                return false;
+            };
+            let closed = |edge: usize| {
+                brep.edges.get(edge).is_some_and(|edge| {
+                    edge.vertex_start.is_some() && edge.vertex_start == edge.vertex_end
+                })
+            };
+            e0 == e2 && e1 != e3 && closed(e1) && closed(e3)
+        })
+    };
+    // 闭合边 trim 建环：能建规则网格就直接返回，绕过耳切。
+    if seam_pattern {
+        if let Some(plan) = extract_seam_face(
+            brep,
+            face_index,
+            &surface,
+            edge_samples,
+            scale,
+            chord_tolerance,
+        ) {
+            return Ok(plan);
+        }
+    }
+    // 含闭合边的面锁定边界采样；闭合边两侧必须共用同一批规范点。
+    let boundary_locked = face.loops.iter().any(|loop_index| {
+        brep.loops.get(*loop_index).is_some_and(|loop_| {
+            loop_.trims.iter().any(|trim| {
+                brep.trims
+                    .get(*trim)
+                    .and_then(|trim| trim.edge)
+                    .and_then(|edge| brep.edges.get(edge))
+                    .is_some_and(|edge| {
+                        edge.vertex_start.is_some() && edge.vertex_start == edge.vertex_end
+                    })
+            })
+        })
+    });
     let mut outer: Option<(Vec<Point2>, Vec<Option<Point3>>)> = None;
     let mut inner: Vec<(Vec<Point2>, Vec<Option<Point3>>)> = Vec::new();
     let mut repairs: Vec<String> = Vec::new();
@@ -452,12 +510,20 @@ pub(crate) fn extract_face(
     for (hole, hole_boundary) in &inner {
         bridge_hole(&mut outer_points, &mut outer_boundary, hole, hole_boundary);
     }
+    // 通用路径：参数域耳切。共线链展开会保留全部边界点（必要时补内部扇心），
+    // 因此返回的顶点数可能大于多边形点数，边界 3D 需要补齐 None。
+    let boundary_count = outer_points.len();
     let (vertices, triangles) = ear_clip(&outer_points)
         .map_err(|message| format!("face[{face_index}] 参数域耳切失败：{message}"))?;
-    // 多边形所有相邻点对都是裁剪边界（含孔桥）；细分时用弦中点。
-    let mut boundary_segments = HashSet::with_capacity(vertices.len());
-    for index in 0..vertices.len() {
-        let next = (index + 1) % vertices.len();
+    // 耳切可能为展开共线链补一个内部扇心顶点（无规范 3D）；边界点之外补 None。
+    if outer_boundary.len() < vertices.len() {
+        outer_boundary.resize(vertices.len(), None);
+    }
+    // 多边形所有相邻点对都是裁剪边界（含孔桥）；扇心/内部点不算边界。
+    // 细分时边界边用弦中点，保证相邻面逐点一致。
+    let mut boundary_segments = HashSet::with_capacity(boundary_count);
+    for index in 0..boundary_count {
+        let next = (index + 1) % boundary_count;
         boundary_segments.insert((index.min(next), index.max(next)));
     }
     let base_max_edge = triangles
@@ -477,6 +543,7 @@ pub(crate) fn extract_face(
         triangles,
         boundary_3d: outer_boundary,
         boundary_segments,
+        boundary_locked,
         base_max_edge,
         repairs,
     })
@@ -575,6 +642,20 @@ fn sample_trim_from_edge(
         if first.distance_to(canonical_end) < first.distance_to(canonical_start) {
             poly_uv.reverse();
             poly_3d.reverse();
+        }
+    }
+    // 闭合边（circle seam）：首尾是同一个拓扑顶点，端点判据没有方向信息。
+    // 若 pcurve 的后继采样点更贴近规范采样的“链尾”，说明 pcurve 走向与边
+    // 自身参数方向相反；此时必须反转规范采样，否则 map_by_arc_length 会把
+    // 圆上一整圈点按相反方向摊到 pcurve 上（内点错位达 0.48），触发不必要的
+    // 3D 反投影，参数域环也会在接缝处失去共线/共点结构（#13 接缝圆边）。
+    let closed_edge =
+        points[0].distance_to(*points.last().unwrap()) <= (brep.tolerance * 4.0).max(1e-9 * scale);
+    if closed_edge && poly_3d.len() >= 2 && points.len() >= 3 {
+        let second = poly_3d[1];
+        if second.distance_to(points[1]) > second.distance_to(points[points.len() - 2]) {
+            points.reverse();
+            params.reverse();
         }
     }
     let uvs = map_by_arc_length(&points, &poly_uv, &poly_3d);
@@ -1354,6 +1435,9 @@ fn ear_clip(points: &[Point2]) -> Result<(Vec<Point2>, Vec<[usize; 3]>), String>
     }
     let reduced_points: Vec<Point2> = reduced.iter().map(|index| points[*index]).collect();
     let (_, local_triangles) = ear_clip_simple(&reduced_points, epsilon)?;
+    // 展开链时需要为“展开多边形”补一个内部扇心顶点；返回的顶点表因此可能比
+    // 输入长（扇心没有规范 3D，调用方补 None）。
+    let mut vertices = points.to_vec();
     let mut triangles = Vec::with_capacity(local_triangles.len() + chains.len());
     for triangle in local_triangles {
         emit_with_chains(
@@ -1363,10 +1447,246 @@ fn ear_clip(points: &[Point2]) -> Result<(Vec<Point2>, Vec<[usize; 3]>), String>
                 reduced[triangle[2]],
             ],
             &chains,
+            &mut vertices,
             &mut triangles,
         );
     }
-    Ok((points.to_vec(), triangles))
+    Ok((vertices, triangles))
+}
+
+/// 闭合边 trim 的规则网格计划（参数域矩形 + 两条 3D 重合的接缝边）。
+///
+/// #13/#8 的管面：outer 环由 4 条 trim 组成——接缝边的正反两遍 + 两条端部
+/// 闭合圆边。参数域是矩形，但接缝两行在 3D 里是同一条曲线。耳切会在矩形上
+/// 生成跨越半个环面的长对角线弦，自适应细分收敛慢、面积系统性偏大；这里直接
+/// 建规则网格：接缝两行共用同一批规范 3D 点（焊接后成对），两条端部圆边沿用
+/// 拓扑边规范采样（与端盖/相邻管逐点相同），内部点按曲面求值。
+fn extract_seam_face(
+    brep: &Brep,
+    face_index: usize,
+    surface: &Surface,
+    edge_samples: &[Option<EdgeSamples>],
+    scale: f64,
+    chord_tolerance: f64,
+) -> Option<ParamFace> {
+    let face = brep.faces.get(face_index)?;
+    let loop_ = brep.loops.get(*face.loops.first()?)?;
+    let trims: Vec<usize> = loop_.trims.clone();
+    if trims.len() != 4 {
+        return None;
+    }
+    let mut repairs: Vec<String> = Vec::new();
+    let mut sampled: Vec<(Vec<Point2>, Vec<Point3>)> = Vec::with_capacity(4);
+    for (position, trim_index) in trims.iter().enumerate() {
+        let trim = brep.trims.get(*trim_index)?;
+        let edge = trim.edge?;
+        let samples = edge_samples.get(edge)?.as_ref()?;
+        let (uvs, points, repair) =
+            sample_trim_from_edge(brep, surface, *trim_index, samples, scale, chord_tolerance)
+                .ok()?;
+        if let Some(reason) = repair {
+            repairs.push(format!(
+                "face[{face_index}] loop[0] trim[{position}]：{reason}"
+            ));
+        }
+        if uvs.len() < 2 || points.len() != uvs.len() {
+            return None;
+        }
+        sampled.push((uvs, points));
+    }
+    let tolerance = 1e-7 * scale.max(1.0);
+    // 接缝 trim（0/2）沿 u 展开：0 号正向、2 号反向，统一成 u 递增。
+    let (mut seam_u, mut seam_forward) = sampled[0].clone();
+    if seam_u.first()?.x > seam_u.last()?.x {
+        seam_u.reverse();
+        seam_forward.reverse();
+    }
+    let (mut seam_back, mut seam_backward) = sampled[2].clone();
+    if seam_back.first()?.x > seam_back.last()?.x {
+        seam_back.reverse();
+        seam_backward.reverse();
+    }
+    // 端部圆 trim（1/3）沿 v 展开：统一成 v 递增。
+    let (mut circle_right, mut right_points) = sampled[1].clone();
+    if circle_right.first()?.y > circle_right.last()?.y {
+        circle_right.reverse();
+        right_points.reverse();
+    }
+    let (mut circle_left, mut left_points) = sampled[3].clone();
+    if circle_left.first()?.y > circle_left.last()?.y {
+        circle_left.reverse();
+        left_points.reverse();
+    }
+    // 2D 必须是矩形：接缝两行 v 相同、端部圆两列 u 相同。
+    let vmin = circle_left.first()?.y;
+    let vmax = circle_left.last()?.y;
+    let umin = seam_u.first()?.x;
+    let umax = seam_u.last()?.x;
+    if !(vmax > vmin && umax > umin) {
+        return None;
+    }
+    for point in &seam_u {
+        if (point.y - vmin).abs() > tolerance {
+            return None;
+        }
+    }
+    for point in &seam_back {
+        if (point.y - vmax).abs() > tolerance {
+            return None;
+        }
+    }
+    for point in &circle_right {
+        if (point.x - umax).abs() > tolerance {
+            return None;
+        }
+    }
+    for point in &circle_left {
+        if (point.x - umin).abs() > tolerance {
+            return None;
+        }
+    }
+    // 接缝正反两遍必须落在同一批 u 上（同一拓扑边的规范采样）。
+    if seam_u.len() != seam_back.len() {
+        return None;
+    }
+    for index in 0..seam_u.len() {
+        if (seam_u[index].x - seam_back[index].x).abs() > tolerance {
+            return None;
+        }
+        if seam_forward[index].distance_to(seam_backward[index]) > 1e-6 {
+            return None;
+        }
+    }
+    // 两条端部圆边的参数化必须一致，才能共用同一组网格行。
+    if circle_left.len() != circle_right.len() {
+        return None;
+    }
+    let mut v_values: Vec<f64> = Vec::with_capacity(circle_right.len());
+    for index in 0..circle_right.len() {
+        if (circle_right[index].y - circle_left[index].y).abs() > tolerance {
+            return None;
+        }
+        v_values.push(circle_right[index].y);
+    }
+    let mut u_values: Vec<f64> = seam_u.iter().map(|point| point.x).collect();
+    for index in 1..u_values.len() {
+        if u_values[index] <= u_values[index - 1] {
+            return None;
+        }
+    }
+    // 接缝两行是同一张面的内部接缝（不与其它面共享），可以按索引抽稀，减少
+    // 网格行数；抽稀只影响沿管长方向的弦高，端部圆列（与端盖共享）保持不变。
+    const MAX_SEAM_ROWS: usize = 32;
+    if u_values.len() > MAX_SEAM_ROWS {
+        let step = u_values.len().div_ceil(MAX_SEAM_ROWS);
+        let mut sampled_u = Vec::with_capacity(MAX_SEAM_ROWS + 1);
+        let mut index = 0;
+        while index + step < u_values.len() {
+            sampled_u.push(u_values[index]);
+            index += step;
+        }
+        sampled_u.push(*u_values.last().expect("非空"));
+        // 抽稀后重新对齐两行接缝的 3D 点（两行来自同一条边的正反采样）。
+        let mut forward = Vec::with_capacity(sampled_u.len());
+        let mut backward = Vec::with_capacity(sampled_u.len());
+        let mut cursor = 0usize;
+        for target in &sampled_u {
+            while cursor < u_values.len() && u_values[cursor] < *target - tolerance {
+                cursor += 1;
+            }
+            if cursor >= u_values.len() {
+                return None;
+            }
+            forward.push(seam_forward[cursor]);
+            backward.push(seam_backward[cursor]);
+        }
+        u_values = sampled_u;
+        seam_forward = forward;
+        seam_backward = backward;
+    }
+    for index in 1..v_values.len() {
+        if v_values[index] <= v_values[index - 1] {
+            return None;
+        }
+    }
+    // 行/列两端的 3D 必须落在同一个拓扑顶点上。
+    let corner_tolerance = 1e-6 * scale.max(1.0);
+    if seam_forward[0].distance_to(left_points[0]) > corner_tolerance
+        || seam_forward[seam_forward.len() - 1].distance_to(right_points[0]) > corner_tolerance
+    {
+        return None;
+    }
+    let nu = u_values.len() - 1;
+    let nv = v_values.len() - 1;
+    let width = nv + 1;
+    let mut vertices = Vec::with_capacity((nu + 1) * width);
+    let mut boundary_3d = Vec::with_capacity((nu + 1) * width);
+    for i in 0..=nu {
+        for j in 0..=nv {
+            let u = u_values[i];
+            let v = v_values[j];
+            vertices.push(Point2::new(u, v));
+            let point_3d = if j == 0 {
+                Some(seam_forward[i])
+            } else if j == nv {
+                Some(seam_backward[i])
+            } else if i == 0 {
+                Some(left_points[j])
+            } else if i == nu {
+                Some(right_points[j])
+            } else {
+                evaluate_surface(surface, u, v).ok()
+            };
+            point_3d?;
+            boundary_3d.push(point_3d);
+        }
+    }
+    let index = |i: usize, j: usize| i * width + j;
+    let mut triangles = Vec::with_capacity(2 * nu * nv);
+    for i in 0..nu {
+        for j in 0..nv {
+            let a = index(i, j);
+            let b = index(i + 1, j);
+            let c = index(i + 1, j + 1);
+            let d = index(i, j + 1);
+            triangles.push([a, b, c]);
+            triangles.push([a, c, d]);
+        }
+    }
+    let mut boundary_segments = HashSet::with_capacity(2 * (nu + nv));
+    for i in 0..nu {
+        for j in [0, nv] {
+            let a = index(i, j);
+            let b = index(i + 1, j);
+            boundary_segments.insert((a.min(b), a.max(b)));
+        }
+    }
+    for j in 0..nv {
+        for i in [0, nu] {
+            let a = index(i, j);
+            let b = index(i, j + 1);
+            boundary_segments.insert((a.min(b), a.max(b)));
+        }
+    }
+    let base_max_edge = triangles
+        .iter()
+        .map(|triangle| {
+            distance2(vertices[triangle[0]], vertices[triangle[1]])
+                .max(distance2(vertices[triangle[1]], vertices[triangle[2]]))
+                .max(distance2(vertices[triangle[2]], vertices[triangle[0]]))
+        })
+        .fold(0.0_f64, f64::max);
+    Some(ParamFace {
+        surface: surface.clone(),
+        reversed: face.reversed,
+        vertices,
+        triangles,
+        boundary_3d,
+        boundary_segments,
+        boundary_locked: true,
+        base_max_edge,
+        repairs,
+    })
 }
 
 /// 把参数域上共线的连续点压缩成链：返回保留点下标和“保留点对 → 链内点”。
@@ -1410,41 +1730,76 @@ fn compact_collinear(points: &[Point2], distance_tolerance: f64) -> CompactedLoo
     (kept, chains)
 }
 
-/// 把三角形中属于“共线链”的边换成扇形细分，链上的边界点全部保留。
+/// 把耳切三角形中被压缩的共线链全部展开后再扇形三角化，链上边界点全部保留。
+///
+/// 旧实现只展开“命中的第一条链”就返回。闭合圆边（circle seam）的参数域
+/// 矩形四条边都是共线链、压缩后只剩四个角，于是每个耳切三角形有两条边是链，
+/// 第二条链（整整一个圆）被静默丢弃——闭合边接缝无法与邻面配对，还会让
+/// 两个耳切三角形在环面上反向卷绕（#8/#13 的过覆盖与边界边来源）。
+///
+/// 这里按三角形走向把三条边上的链依次插入，得到“展开多边形”。链点按定义
+/// 与简化边共线（`compact_collinear` 的距离容差 1e-9·scale），展开多边形与
+/// 简化三角形区域一致。扇心取简化三角形的重心：重心严格在三角形内部，
+/// 任何“扇心 + 链上相邻两点”的三角形参数域面积都 > 0。不能用某个角点做
+/// 扇心——角点落在相邻两条链的直线上，会生成参数域零面积、3D 却有面积的
+/// 退化三角形（端盖圆盘扇形），既丢边界又让自适应细分无法收敛。
 fn emit_with_chains(
     triangle: [usize; 3],
     chains: &HashMap<(usize, usize), Vec<usize>>,
+    vertices: &mut Vec<Point2>,
     out: &mut Vec<[usize; 3]>,
 ) {
+    // 按三角形的三条边收集“带方向的链点”。
+    let mut edge_chains: [Option<Vec<usize>>; 3] = [None, None, None];
     for corner in 0..3 {
         let start = triangle[corner];
         let end = triangle[(corner + 1) % 3];
-        let opposite = triangle[(corner + 2) % 3];
         if let Some(chain) = chains.get(&(start, end)) {
-            let mut previous = start;
-            for point in chain {
-                out.push([previous, *point, opposite]);
-                previous = *point;
-            }
-            out.push([previous, end, opposite]);
-            return;
+            edge_chains[corner] = Some(chain.clone());
+        } else if let Some(chain) = chains.get(&(end, start)) {
+            edge_chains[corner] = Some(chain.iter().rev().copied().collect());
         }
     }
+    let chain_count = edge_chains.iter().filter(|chain| chain.is_some()).count();
+    if chain_count == 0 {
+        out.push(triangle);
+        return;
+    }
+    if chain_count == 1 {
+        // 只有一条边是共线链：沿用“从对角顶点扇形展开”的经典做法，三角形
+        // 都是非退化且贴近曲面；这类面（普通矩形环）的面积精度最好。
+        let corner = edge_chains
+            .iter()
+            .position(|chain| chain.is_some())
+            .expect("已确认恰有一条链");
+        let start = triangle[corner];
+        let end = triangle[(corner + 1) % 3];
+        let opposite = triangle[(corner + 2) % 3];
+        let chain = edge_chains[corner].as_ref().expect("已确认有链");
+        let mut previous = start;
+        for point in chain {
+            out.push([previous, *point, opposite]);
+            previous = *point;
+        }
+        out.push([previous, end, opposite]);
+        return;
+    }
+    // 多条边是链（矩形环压缩后每个耳切三角形两条边都是链）：从内部扇心展开。
+    let mut polygon: Vec<usize> = Vec::new();
     for corner in 0..3 {
-        let start = triangle[(corner + 1) % 3];
-        let end = triangle[corner];
-        let opposite = triangle[(corner + 2) % 3];
-        if let Some(chain) = chains.get(&(start, end)) {
-            let mut previous = start;
-            for point in chain {
-                out.push([previous, *point, opposite]);
-                previous = *point;
-            }
-            out.push([previous, end, opposite]);
-            return;
+        polygon.push(triangle[corner]);
+        if let Some(chain) = &edge_chains[corner] {
+            polygon.extend(chain.iter().copied());
         }
     }
-    out.push(triangle);
+    let center = vertices.len();
+    vertices.push(Point2::new(
+        (vertices[triangle[0]].x + vertices[triangle[1]].x + vertices[triangle[2]].x) / 3.0,
+        (vertices[triangle[0]].y + vertices[triangle[1]].y + vertices[triangle[2]].y) / 3.0,
+    ));
+    for index in 0..polygon.len() {
+        out.push([center, polygon[index], polygon[(index + 1) % polygon.len()]]);
+    }
 }
 
 fn dot2(a: Point2, b: Point2) -> f64 {

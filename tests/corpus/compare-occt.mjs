@@ -402,6 +402,11 @@ for (const row of rows) {
   else summary.failed++
   if (!row.occt) summary.occtFailed++
 }
+// geom 自检通过（无 leak/nonmanifold/area/bbox/volume 失败）；参考不可用但
+// geom 水密/明确开放的算例也算 geom 自检通过，与“对 OCCT 的 pass”区分开。
+summary.geomClean = rows.filter(
+  (row) => !/leak|nonmanifold|area-fail|bbox-fail|volume-fail|unexpected-closed/.test(row.verdict),
+).length
 summary.geomMs = rows.reduce((sum, row) => sum + (row.geomMs ?? 0), 0)
 summary.occtMs = rows.reduce((sum, row) => sum + (row.occt?.ms ?? 0), 0)
 console.log('\n汇总', JSON.stringify(summary))

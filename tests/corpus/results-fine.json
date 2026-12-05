@@ -10,8 +10,9 @@
   "failed": 0,
   "occtFailed": 2,
   "referenceInvalid": 3,
-  "geomMs": 6351,
-  "occtMs": 4441
+  "geomClean": 20,
+  "geomMs": 6075,
+  "occtMs": 4962
  },
  "rows": [
   {
@@ -46,7 +47,7 @@
    },
    "geomMs": 0,
    "occt": {
-    "ms": 41,
+    "ms": 35,
     "triangles": 4,
     "meshArea": 2.001027654129195,
     "meshVolume": 6.008334125396969e-8,
@@ -242,9 +243,9 @@
     "boundaryEdges": 189,
     "nonManifoldEdges": 0
    },
-   "geomMs": 608,
+   "geomMs": 516,
    "occt": {
-    "ms": 1490,
+    "ms": 1654,
     "triangles": 29917,
     "meshArea": 21723.796364291346,
     "meshVolume": 7307.142034462291,
@@ -312,7 +313,7 @@
    },
    "geomMs": 0,
    "occt": {
-    "ms": 65,
+    "ms": 66,
     "triangles": 12,
     "meshArea": 1.108346365203839,
     "meshVolume": 0.06962589504516448,
@@ -382,7 +383,7 @@
    },
    "geomMs": 0,
    "occt": {
-    "ms": 76,
+    "ms": 64,
     "triangles": 12,
     "meshArea": 40.79759151257224,
     "meshVolume": 0.37770550451162227,
@@ -453,7 +454,7 @@
    },
    "geomMs": 1,
    "occt": {
-    "ms": 349,
+    "ms": 327,
     "triangles": 12,
     "meshArea": 106.14699554679967,
     "meshVolume": 0.945404274075431,
@@ -524,7 +525,7 @@
    },
    "geomMs": 0,
    "occt": {
-    "ms": 31,
+    "ms": 45,
     "triangles": 12,
     "meshArea": 137.33992700826198,
     "meshVolume": 43.78992380292645,
@@ -577,11 +578,11 @@
    "brepClosed": true,
    "brepSolid": true,
    "referenceStatus": "occt-failed",
-   "referenceNote": "OCCT 三角化后仍有面没有网格（OCCT 内部不一致），无法给出参考；geom 网格 0 边界边/0 非流形，按 geom 自检记录。",
+   "referenceNote": "OCCT 三角化后仍有面没有网格（OCCT 内部不一致），无法给出参考。M3.5c 闭合圆边建环后 geom 网格 0 边界边/0 非流形，面积 0.325884 m²（输入曲面数值积分约 0.3260），按 geom 自检记录。",
    "geom": {
-    "triangles": 33738,
-    "area": 0.5146395450996478,
-    "volume": 0.012305251905595163,
+    "triangles": 14852,
+    "area": 0.3258842902763907,
+    "volume": 0.004024102990735463,
     "min": [
      157.18639306619204,
      167.61421994410028,
@@ -592,12 +593,12 @@
      169.1018405522777,
      50.31907833946226
     ],
-    "boundaryEdges": 260,
-    "nonManifoldEdges": 1476
+    "boundaryEdges": 0,
+    "nonManifoldEdges": 0
    },
-   "geomMs": 197,
+   "geomMs": 88,
    "occtError": "三角剖分后仍有面没有网格（OCCT 内部不一致）。",
-   "verdict": "occt-failed-geom-leak"
+   "verdict": "occt-failed-geom-clean"
   },
   {
    "index": 9,
@@ -632,7 +633,7 @@
    },
    "geomMs": 0,
    "occt": {
-    "ms": 123,
+    "ms": 140,
     "triangles": 28,
     "meshArea": 125.03680727597214,
     "meshVolume": 31.834878022685107,
@@ -703,7 +704,7 @@
    },
    "geomMs": 0,
    "occt": {
-    "ms": 132,
+    "ms": 144,
     "triangles": 28,
     "meshArea": 121.93710702068911,
     "meshVolume": 30.777546246873214,
@@ -771,9 +772,9 @@
     "boundaryEdges": 0,
     "nonManifoldEdges": 0
    },
-   "geomMs": 2,
+   "geomMs": 1,
    "occt": {
-    "ms": 183,
+    "ms": 234,
     "triangles": 36,
     "meshArea": 248.92322406583963,
     "meshVolume": 31.114976816506644,
@@ -843,7 +844,7 @@
    },
    "geomMs": 1,
    "occt": {
-    "ms": 240,
+    "ms": 298,
     "triangles": 48,
     "meshArea": 219.02656467878356,
     "meshVolume": 27.378184890774552,
@@ -896,11 +897,11 @@
    "brepClosed": true,
    "brepSolid": true,
    "referenceStatus": "occt-invalid",
-   "referenceNote": "OCCT 重建后网格包围盒 19.1×31.2×6.9 m，超过输入曲面控制点包围盒（约 9.7×10.1×4.0 m），面积 1237.6 m² 与按输入曲面数值积分得到的 22.27 m² 不符——OCCT 重建/参考失效。",
+   "referenceNote": "OCCT 重建后网格包围盒 19.1×31.2×6.9 m 超出输入曲面范围、面积 1237.6 m² 与输入曲面数值积分 22.276 m² 差 55 倍——OCCT 参考失效。M3.5c 闭合圆边建环后 geom 网格 0 边界边/0 非流形，面积 22.276001 m²（相对曲面数值积分真值 4e-8）。",
    "geom": {
-    "triangles": 54717,
-    "area": 24.47684047587372,
-    "volume": 1.8042386380404585,
+    "triangles": 27136,
+    "area": 22.276000911469545,
+    "volume": 2.735194604837634,
     "min": [
      -88.65359399945208,
      174.63672788591026,
@@ -909,14 +910,14 @@
     "max": [
      -79.07341977657909,
      184.7421979060665,
-     28.793615199237337
+     28.795035783351555
     ],
-    "boundaryEdges": 272,
-    "nonManifoldEdges": 1
+    "boundaryEdges": 0,
+    "nonManifoldEdges": 0
    },
-   "geomMs": 395,
+   "geomMs": 179,
    "occt": {
-    "ms": 1388,
+    "ms": 1533,
     "triangles": 22816,
     "meshArea": 1235.730251284354,
     "meshVolume": 2.7833729128719575,
@@ -947,11 +948,11 @@
     "inputFaceCount": 4,
     "faceCount": 4
    },
-   "areaRel": 0.980222661136798,
-   "bboxRel": 1.4599185588454344,
+   "areaRel": 0.9820009441587293,
+   "bboxRel": 1.459879275618315,
    "occtMeshClosed": false,
-   "areaMeshRel": 0.9801924081324109,
-   "verdict": "reference-occt-invalid-geom-leak"
+   "areaMeshRel": 0.9819734113587355,
+   "verdict": "reference-occt-invalid"
   },
   {
    "index": 14,
@@ -985,7 +986,7 @@
     "boundaryEdges": 8,
     "nonManifoldEdges": 0
    },
-   "geomMs": 5147,
+   "geomMs": 5289,
    "occtError": "face[1].surface.poles 单方向不能超过 256。",
    "verdict": "occt-failed-open"
   },
@@ -1022,7 +1023,7 @@
    },
    "geomMs": 0,
    "occt": {
-    "ms": 82,
+    "ms": 105,
     "triangles": 36,
     "meshArea": 153.28876610376318,
     "meshVolume": 41.203245275949506,
@@ -1095,7 +1096,7 @@
    },
    "geomMs": 0,
    "occt": {
-    "ms": 67,
+    "ms": 100,
     "triangles": 12,
     "meshArea": 26.0097167322667,
     "meshVolume": 0.24005034012458193,
@@ -1167,7 +1168,7 @@
    },
    "geomMs": 0,
    "occt": {
-    "ms": 90,
+    "ms": 111,
     "triangles": 12,
     "meshArea": 21.61590115346759,
     "meshVolume": 0.19452591218293191,
@@ -1239,7 +1240,7 @@
    },
    "geomMs": 0,
    "occt": {
-    "ms": 57,
+    "ms": 73,
     "triangles": 28,
     "meshArea": 197.64706341494522,
     "meshVolume": 55.55307681191356,
@@ -1313,7 +1314,7 @@
    },
    "geomMs": 0,
    "occt": {
-    "ms": 20,
+    "ms": 26,
     "triangles": 12,
     "meshArea": 66.84811365829685,
     "meshVolume": 18.185189883418516,

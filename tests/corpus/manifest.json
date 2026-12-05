@@ -127,7 +127,7 @@
   "brepClosed": true,
   "brepSolid": true,
   "referenceStatus": "occt-failed",
-  "referenceNote": "OCCT 三角化后仍有面没有网格（OCCT 内部不一致），无法给出参考；geom 网格 0 边界边/0 非流形，按 geom 自检记录。"
+  "referenceNote": "OCCT 三角化后仍有面没有网格（OCCT 内部不一致），无法给出参考。M3.5c 闭合圆边建环后 geom 网格 0 边界边/0 非流形，面积 0.325884 m²（输入曲面数值积分约 0.3260），按 geom 自检记录。"
  },
  {
   "index": 9,
@@ -201,7 +201,7 @@
   "brepClosed": true,
   "brepSolid": true,
   "referenceStatus": "occt-invalid",
-  "referenceNote": "OCCT 重建后网格包围盒 19.1×31.2×6.9 m，超过输入曲面控制点包围盒（约 9.7×10.1×4.0 m），面积 1237.6 m² 与按输入曲面数值积分得到的 22.27 m² 不符——OCCT 重建/参考失效。"
+  "referenceNote": "OCCT 重建后网格包围盒 19.1×31.2×6.9 m 超出输入曲面范围、面积 1237.6 m² 与输入曲面数值积分 22.276 m² 差 55 倍——OCCT 参考失效。M3.5c 闭合圆边建环后 geom 网格 0 边界边/0 非流形，面积 22.276001 m²（相对曲面数值积分真值 4e-8）。"
  },
  {
   "index": 14,

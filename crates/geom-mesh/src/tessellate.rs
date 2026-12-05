@@ -46,6 +46,20 @@ pub fn tessellate(brep: &Brep, options: TessellationOptions) -> TessellationResu
     } else {
         0.35
     };
+    // 粗档（deflection 较大）下弦高/法向准则会把面积误差留在 1e-4 附近：
+    // 面积是二次量，对弦高误差比长度更敏感（#3 coarse 1.66e-4 的根因）。
+    // 对粗档请求把有效 deflection 再收紧 20%；细档（≤0.02）完全不受影响，
+    // 因此不改变细档性能与既有基线。含闭合边的 Brep（#8/#13 的圆管+端盖）
+    // 走规则接缝网格，面积本身按边界采样收敛，不参与这个粗档收紧。
+    let has_closed_edge = brep
+        .edges
+        .iter()
+        .any(|edge| edge.vertex_start.is_some() && edge.vertex_start == edge.vertex_end);
+    let deflection = if deflection > 0.02 && !has_closed_edge {
+        deflection * 0.8
+    } else {
+        deflection
+    };
 
     // 1) 每条拓扑边只采样一次：相邻面共用同一批 3D 边界点（水密关键）。
     let mut edge_samples = build_edge_samples(brep, deflection);
@@ -407,6 +421,8 @@ pub(crate) struct FaceRefinement {
     point3: Vec<Point3>,
     boundary_3d: Vec<Option<Point3>>,
     boundary_segments: HashSet<(usize, usize)>,
+    /// 含闭合边（circle seam）的面：边界采样固定，不参与自适应二分。
+    boundary_locked: bool,
     normals: Vec<Option<Vec3>>,
     triangles: Vec<Option<[usize; 3]>>,
     levels: Vec<u8>,
@@ -426,6 +442,7 @@ impl FaceRefinement {
             triangles,
             boundary_3d,
             boundary_segments,
+            boundary_locked,
             ..
         } = plan;
         let mut point3 = Vec::with_capacity(vertices.len());
@@ -455,6 +472,7 @@ impl FaceRefinement {
             point3,
             boundary_3d,
             boundary_segments,
+            boundary_locked,
             normals,
             triangles: triangles.into_iter().map(Some).collect(),
             levels: vec![0; base_triangles],
@@ -477,6 +495,22 @@ impl FaceRefinement {
             .map(|(index, _)| self.levels[index])
             .max()
             .unwrap_or(0)
+    }
+
+    /// 这条边是否是“两侧共享同一条拓扑边”的裁剪边界：两端都有规范 3D。
+    ///
+    /// 这类边的离散点在 `build_edge_samples` 里由拓扑边统一采样，相邻面逐点
+    /// 相同；细分时**不允许**再按 3D 长边二分，否则两侧会各自插入不同的弦中点，
+    /// 在曲率边界上彼此偏离 sagitta 量级，焊接/zipper 都无法把它们配成对
+    /// （#13 接缝圆边 272 条边界边的直接原因）。边界的弦高由边界采样容差与
+    /// 面积收敛负责，内部自适应只细化非边界边。
+    fn is_shared_boundary(&self, a: usize, b: usize) -> bool {
+        self.boundary_locked && {
+            let key = ordered(a, b);
+            self.boundary_segments.contains(&key)
+                && self.boundary_3d[a].is_some()
+                && self.boundary_3d[b].is_some()
+        }
     }
 
     /// 取/算一条边的中点数据（不落顶点表，可安全用于误差估计）。
@@ -594,17 +628,20 @@ impl FaceRefinement {
         if self.levels[triangle_index] >= MAX_LEVEL {
             return Ok(Vec::new());
         }
-        // 最长边（按 3D 长度）二分。
+        // 最长边（按 3D 长度）二分；跨面共享的裁剪边界不参与，保证两侧边界
+        // 折线始终是同一批规范采样点（共形由共享边二分维护）。
         let candidates = [
             (a, b, self.edge_length(a, b)),
             (b, c, self.edge_length(b, c)),
             (c, a, self.edge_length(c, a)),
         ];
-        let (u, v) = candidates
+        let selected = candidates
             .iter()
-            .max_by(|left, right| left.2.partial_cmp(&right.2).unwrap_or(Ordering::Equal))
-            .map(|entry| (entry.0, entry.1))
-            .expect("三角形有 3 条边");
+            .filter(|(x, y, _)| !self.is_shared_boundary(*x, *y))
+            .max_by(|left, right| left.2.partial_cmp(&right.2).unwrap_or(Ordering::Equal));
+        let Some((u, v)) = selected.map(|entry| (entry.0, entry.1)) else {
+            return Ok(Vec::new());
+        };
 
         let midpoint = self.materialize(u, v)?;
         let adjacent = self
