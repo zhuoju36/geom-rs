@@ -1920,3 +1920,6 @@ fn point_in_triangle(point: Point2, a: Point2, b: Point2, c: Point2, epsilon: f6
     let d3 = cross2(sub(a, c), sub(point, c));
     d1 > epsilon && d2 > epsilon && d3 > epsilon
 }
+
+#[cfg(test)]
+mod tests;

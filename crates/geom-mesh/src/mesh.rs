@@ -391,3 +391,51 @@ impl TessellationResult {
         self.stats.skipped_faces == 0
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stitch_t_junctions_rejects_invalid_inputs() {
+        let mut empty = Mesh::default();
+        assert_eq!(empty.stitch_t_junctions(1e-6), 0);
+
+        let mut single = Mesh {
+            positions: vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.0, 0.0, 0.0),
+                Point3::new(0.0, 1.0, 0.0),
+            ],
+            normals: Vec::new(),
+            indices: vec![[0, 1, 2]],
+        };
+        assert_eq!(single.stitch_t_junctions(1e-6), 0);
+        assert_eq!(single.stitch_t_junctions(0.0), 0);
+    }
+
+    #[test]
+    fn stitch_t_junctions_splits_triangle_at_boundary_vertex() {
+        // 大三角形 ABC 的 AB 边内部有来自相邻小三角形的 T 顶点 M。
+        let mut mesh = Mesh {
+            positions: vec![
+                Point3::new(0.0, 0.0, 0.0), // A = 0
+                Point3::new(2.0, 0.0, 0.0), // B = 1
+                Point3::new(0.0, 2.0, 0.0), // C = 2
+                Point3::new(1.0, 0.0, 0.0), // M = 3
+                Point3::new(1.0, 1.0, 0.0), // D = 4
+            ],
+            normals: Vec::new(),
+            indices: vec![[0, 1, 2], [0, 3, 4], [3, 1, 4]],
+        };
+        let before = mesh.triangle_count();
+        let inserted = mesh.stitch_t_junctions(1e-9);
+        assert!(inserted >= 1, "应至少插入一次 T 顶点：{inserted}");
+        assert_eq!(mesh.positions.len(), 5, "缝合不新增空间顶点");
+        assert!(mesh.triangle_count() > before);
+        // 原先的 AB 边界边被 M 拆成两条，A/M/B 都参与三角化。
+        for vertex in [0u32, 1, 3] {
+            assert!(mesh.indices.iter().flatten().any(|index| *index == vertex));
+        }
+    }
+}

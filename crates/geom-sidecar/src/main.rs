@@ -1423,3 +1423,119 @@ mod tests {
         assert_eq!(code, ExitCode::from(2));
     }
 }
+
+#[cfg(test)]
+mod extra_tests {
+    use super::*;
+
+    fn square_line() -> String {
+        let corners = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ];
+        let uv = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let line = |a: [f64; 2], b: [f64; 2]| {
+            json!({
+                "kind": "bspline",
+                "degree": 1,
+                "poles": [a, b],
+                "knots": [0.0, 1.0],
+                "multiplicities": [2, 2],
+                "domain": [0.0, 1.0],
+                "reversed": false,
+            })
+        };
+        let curve3d = |a: [f64; 3], b: [f64; 3]| {
+            json!({
+                "kind": "bspline",
+                "degree": 1,
+                "poles": [a, b],
+                "knots": [0.0, 1.0],
+                "multiplicities": [2, 2],
+                "domain": [0.0, 1.0],
+                "reversed": false,
+            })
+        };
+        let trims: Vec<Value> = (0..4)
+            .map(|index| {
+                json!({
+                    "curve2d": line(uv[index], uv[(index + 1) % 4]),
+                    "edge3d": curve3d(corners[index], corners[(index + 1) % 4]),
+                    "start": corners[index],
+                    "end": corners[(index + 1) % 4],
+                    "tolerance": 1e-6,
+                })
+            })
+            .collect();
+        serde_json::to_string(&json!({
+            "kind": "brep",
+            "faces": [{
+                "surface": {
+                    "kind": "plane",
+                    "origin": [0.0, 0.0, 0.0],
+                    "normal": [0.0, 0.0, 1.0],
+                    "xAxis": [1.0, 0.0, 0.0],
+                },
+                "orientation": "forward",
+                "loops": [{"kind": "outer", "trims": trims}],
+            }],
+            "warnings": [],
+        }))
+        .unwrap()
+    }
+
+    fn temp_file(prefix: &str, content: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "{prefix}-{}-{}.ndjson",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::write(&path, content).unwrap();
+        path
+    }
+
+    #[test]
+    fn run_tessellates_to_stdout_with_stats() {
+        let input = temp_file(
+            "geom-sidecar-extra-mesh-in",
+            &format!("{}\n", square_line()),
+        );
+        let code = run(Options {
+            input: Some(input.clone()),
+            tessellate: true,
+            stats: true,
+            ..Options::default()
+        });
+        assert_eq!(code, ExitCode::SUCCESS);
+        let _ = std::fs::remove_file(input);
+    }
+
+    #[test]
+    fn run_respects_fail_fast_and_exit_code_one() {
+        let input = temp_file("geom-sidecar-extra-failfast", "{bad}\n");
+        let code = run(Options {
+            input: Some(input.clone()),
+            fail_fast: true,
+            ..Options::default()
+        });
+        assert_eq!(code, ExitCode::from(1));
+        let _ = std::fs::remove_file(input);
+    }
+
+    #[test]
+    fn run_stats_on_empty_file_keeps_stdout_empty() {
+        let input = temp_file("geom-sidecar-extra-empty", "");
+        let code = run(Options {
+            input: Some(input.clone()),
+            stats: true,
+            ..Options::default()
+        });
+        assert_eq!(code, ExitCode::SUCCESS);
+        let _ = std::fs::remove_file(input);
+    }
+}

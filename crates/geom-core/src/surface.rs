@@ -462,6 +462,21 @@ mod tests {
         assert_eq!(curved_surface("sphere").kind(), "sphere");
         assert_eq!(curved_surface("torus").kind(), "torus");
         assert_eq!(
+            Surface::Nurbs(NurbsSurface {
+                degree_u: 1,
+                degree_v: 1,
+                knots_u: Vec::new(),
+                knots_v: Vec::new(),
+                control_points: Vec::new(),
+                weights: Vec::new(),
+                rational: false,
+                periodic_u: false,
+                periodic_v: false,
+            })
+            .kind(),
+            "nurbs"
+        );
+        assert_eq!(
             Surface::Revolution(RevolutionSurface {
                 curve: line_curve(Point3::ORIGIN, Point3::new(0.0, 1.0, 0.0)),
                 axis_origin: Point3::ORIGIN,

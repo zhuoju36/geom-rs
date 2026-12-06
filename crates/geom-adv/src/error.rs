@@ -128,3 +128,37 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod extra_tests {
+    use super::{AdvError, AdvResult};
+
+    #[test]
+    fn display_handles_empty_message() {
+        assert_eq!(
+            AdvError::new("blend.empty", "").to_string(),
+            "blend.empty: "
+        );
+    }
+
+    #[test]
+    fn question_mark_propagates_ops_and_nurbs_errors() {
+        fn ops_chain() -> AdvResult<u32> {
+            let error = geom_ops::OpsError::new("offset.radius", "半径非法");
+            let _ = Err::<u32, _>(error)?;
+            Ok(1)
+        }
+        let error = ops_chain().unwrap_err();
+        assert_eq!(error.code, "offset.radius");
+        assert_eq!(error.message, "半径非法");
+
+        fn nurbs_chain() -> AdvResult<u32> {
+            let error = geom_nurbs::NurbsError::new("blend.degree", "次数过高");
+            let _ = Err::<u32, _>(error)?;
+            Ok(1)
+        }
+        let error = nurbs_chain().unwrap_err();
+        assert_eq!(error.code, "blend.degree");
+        assert_eq!(error.message, "次数过高");
+    }
+}
