@@ -26,6 +26,7 @@ use geom_nurbs::curve_surface::{
 use geom_nurbs::surface::{normalize_parameters, surface_domain};
 use geom_nurbs::{evaluate_any, evaluate_surface, surface_derivatives, to_nurbs};
 
+use crate::construct::{gauss4, gauss8};
 use crate::error::{OpsError, OpsResult};
 use crate::uv::{
     clean_polygon, dedupe_polygon, distance, distance_point_segment, point3_to_uv, polygon_area,
@@ -1391,9 +1392,18 @@ fn split_uv_polygon(
 
 /// 曲面上参数多边形的数值面积 `∬|S_u × S_v| du dv`。
 ///
-/// 先在曲面断点（NURBS 结点 / 拉伸-旋转轮廓的折角）处把多边形拆片，再逐片
-/// 耳切 + 7 点 Gauss；对分片多项式被积函数可以到机器精度（多段线拉伸/旋转
-/// 的侧面积即属此类）。
+/// 三层策略（F2 修复：固定 7 点对高曲率曲面只有 O(h⁶)，四边形球这类有理二次
+/// 面会留下 1e-3 量级系统误差）：
+/// 1. 先在曲面断点（NURBS 结点 / 拉伸-旋转轮廓的折角）处把多边形拆片；
+/// 2. **轴对齐矩形单元**优先走张量 Gauss 的 h 自适应细分
+///    （[`adaptive_rectangle_area`]）——未切割的 NURBS 面片、拉伸/旋转侧面都
+///    属于这一类；
+/// 3. 其余单元耳切成参数三角形，每个三角形用 **7 点 Dunavant 与其 4 等分
+///    细分的 4×7 点之差**做误差估计，超过容差就递归细分
+///    （[`adaptive_triangle_area`]）。
+///
+/// 对分片多项式被积函数（多段线拉伸/旋转的侧面）一次比较即可收敛；只有曲率
+/// 变化大的面才会真正细分，因此不会明显拖慢常规 B-Rep。
 fn integrate_uv_polygon(surface: &Surface, polygon: &[Uv], tolerance: f64) -> OpsResult<f64> {
     let Some((minimum, maximum)) = crate::uv::bounding_box(polygon) else {
         return Err(OpsError::new(
@@ -1401,29 +1411,22 @@ fn integrate_uv_polygon(surface: &Surface, polygon: &[Uv], tolerance: f64) -> Op
             "参数多边形为空，无法积分面积",
         ));
     };
+    let tolerance = tolerance.max(1e-15);
     let u_breaks = surface_breaks_u(surface, [minimum[0], maximum[0]]);
     let v_breaks = surface_breaks_v(surface, [minimum[1], maximum[1]]);
     let cells = split_uv_polygon(polygon, &u_breaks, &v_breaks, tolerance.max(1e-12));
     let nodes = triangle_gauss_nodes();
     let mut total = 0.0;
     for cell in cells {
+        // 轴对齐矩形（未切割的 NURBS 面片、拉伸/旋转侧面）走张量 Gauss 快路：
+        // 4×4 vs 8×8 的收敛阶远高于三角形 7 点，四边形球/棱柱侧面 1–2 次细分
+        // 即可到 1e-10；非矩形单元（孔、斜切边界）才退回三角形自适应。
+        if let Some((u_range, v_range)) = axis_aligned_rectangle_cell(&cell) {
+            total += adaptive_rectangle_area(surface, u_range, v_range, tolerance, 0, None)?;
+            continue;
+        }
         for triangle in triangulate_uv(&cell) {
-            let area = polygon_area(&triangle);
-            if area <= 0.0 {
-                continue;
-            }
-            let mut average = 0.0;
-            for (weight, r, s) in &nodes {
-                let u = triangle[0][0]
-                    + (triangle[1][0] - triangle[0][0]) * r
-                    + (triangle[2][0] - triangle[0][0]) * s;
-                let v = triangle[0][1]
-                    + (triangle[1][1] - triangle[0][1]) * r
-                    + (triangle[2][1] - triangle[0][1]) * s;
-                let partials = surface_derivatives(surface, u, v)?;
-                average += weight * partials.du.cross(partials.dv).length();
-            }
-            total += area * average;
+            total += adaptive_triangle_area(surface, &triangle, tolerance, &nodes, 0, None)?;
         }
     }
     if total <= 0.0 {
@@ -1435,8 +1438,199 @@ fn integrate_uv_polygon(surface: &Surface, polygon: &[Uv], tolerance: f64) -> Op
     Ok(total)
 }
 
+/// 自适应细分深度上限。4 等分下每层误差约降 64×，8 层已远超双精度。
+const UV_AREA_MAX_DEPTH: usize = 8;
+
+/// 单个参数三角形的 7 点 Dunavant 面积估计：`Area · Σ wᵢ |S_u × S_v|`。
+///
+/// 三角形面积由参数坐标用行列式解析给出，7 点规则只负责积分被积函数
+/// `|S_u × S_v|` 的平均值（权重和为 1）。
+fn triangle_area_estimate(
+    surface: &Surface,
+    triangle: &[Uv; 3],
+    nodes: &[(f64, f64, f64)],
+) -> OpsResult<f64> {
+    let area = polygon_area(triangle);
+    if area <= 0.0 {
+        return Ok(0.0);
+    }
+    let mut average = 0.0;
+    for (weight, r, s) in nodes {
+        let u = triangle[0][0]
+            + (triangle[1][0] - triangle[0][0]) * r
+            + (triangle[2][0] - triangle[0][0]) * s;
+        let v = triangle[0][1]
+            + (triangle[1][1] - triangle[0][1]) * r
+            + (triangle[2][1] - triangle[0][1]) * s;
+        let partials = surface_derivatives(surface, u, v)?;
+        average += weight * partials.du.cross(partials.dv).length();
+    }
+    Ok(area * average)
+}
+
+/// 递归自适应三角形面积（7 点 vs 4×7 点比较）。
+///
+/// `coarse` 是父层已经算过的本三角形 7 点估计，避免递归时重复求值；细分只
+/// 发生在参数三角形内部，不会跨越 `surface_breaks_*` 给出的断点。
+fn adaptive_triangle_area(
+    surface: &Surface,
+    triangle: &[Uv; 3],
+    tolerance: f64,
+    nodes: &[(f64, f64, f64)],
+    depth: usize,
+    coarse: Option<f64>,
+) -> OpsResult<f64> {
+    let coarse = match coarse {
+        Some(value) => value,
+        None => triangle_area_estimate(surface, triangle, nodes)?,
+    };
+    if depth >= UV_AREA_MAX_DEPTH {
+        return Ok(coarse);
+    }
+    let [p0, p1, p2] = *triangle;
+    let middle = |a: Uv, b: Uv| -> Uv { [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])] };
+    let m01 = middle(p0, p1);
+    let m12 = middle(p1, p2);
+    let m20 = middle(p2, p0);
+    // 4 等分：三个角三角形 + 中间倒三角形。
+    let children = [
+        [p0, m01, m20],
+        [m01, p1, m12],
+        [m20, m12, p2],
+        [m01, m12, m20],
+    ];
+    let mut estimates = [0.0_f64; 4];
+    let mut fine = 0.0;
+    for (index, child) in children.iter().enumerate() {
+        estimates[index] = triangle_area_estimate(surface, child, nodes)?;
+        fine += estimates[index];
+    }
+    // 与 geom_nurbs::area 同款口径：4 等分后容差按面积比例缩到 1/4。
+    if !fine.is_finite() || (fine - coarse).abs() <= tolerance * (1.0 + fine.abs()) {
+        return Ok(fine);
+    }
+    let child_tolerance = tolerance * 0.25;
+    let mut total = 0.0;
+    for (index, child) in children.iter().enumerate() {
+        total += adaptive_triangle_area(
+            surface,
+            child,
+            child_tolerance,
+            nodes,
+            depth + 1,
+            Some(estimates[index]),
+        )?;
+    }
+    Ok(total)
+}
+
 fn triangulate_uv(polygon: &[Uv]) -> Vec<[Uv; 3]> {
     crate::uv::triangulate(polygon, 1e-12)
+}
+
+/// 单元是否为轴对齐矩形：面积等于包围盒面积时返回 `(u 区间, v 区间)`。
+///
+/// `split_uv_polygon` 按断点半平面裁剪后，未跨越孔/斜边的单元会保持完整
+/// 矩形；这里用“面积 == 包围盒面积”判定，避免逐个顶点判平行。
+fn axis_aligned_rectangle_cell(cell: &[Uv]) -> Option<([f64; 2], [f64; 2])> {
+    let (minimum, maximum) = crate::uv::bounding_box(cell)?;
+    let width = maximum[0] - minimum[0];
+    let height = maximum[1] - minimum[1];
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    let box_area = width * height;
+    if (polygon_area(cell) - box_area).abs() > 1e-10 * box_area.max(1.0) {
+        return None;
+    }
+    Some(([minimum[0], maximum[0]], [minimum[1], maximum[1]]))
+}
+
+/// 矩形单元上的张量 Gauss 面积估计：`(u1−u0)(v1−v0)/4 · Σ wᵢ wⱼ |S_u×S_v|`。
+fn rectangle_area_estimate(
+    surface: &Surface,
+    u_range: [f64; 2],
+    v_range: [f64; 2],
+    nodes: &[crate::construct::GaussNode],
+) -> OpsResult<f64> {
+    if u_range[1] <= u_range[0] || v_range[1] <= v_range[0] {
+        return Ok(0.0);
+    }
+    let u_middle = 0.5 * (u_range[0] + u_range[1]);
+    let u_half = 0.5 * (u_range[1] - u_range[0]);
+    let v_middle = 0.5 * (v_range[0] + v_range[1]);
+    let v_half = 0.5 * (v_range[1] - v_range[0]);
+    let mut total = 0.0;
+    for node_u in nodes {
+        let u = u_middle + u_half * node_u.x;
+        for node_v in nodes {
+            let v = v_middle + v_half * node_v.x;
+            let partials = surface_derivatives(surface, u, v)?;
+            total += node_u.weight * node_v.weight * partials.du.cross(partials.dv).length();
+        }
+    }
+    Ok(0.25 * (u_range[1] - u_range[0]) * (v_range[1] - v_range[0]) * total)
+}
+
+/// 递归自适应矩形面积（同一 8×8 张量 Gauss 做 h 细分）。
+///
+/// 8 点 Gauss 每方向可精确积分 15 次多项式，对有理二次球面这类解析被积函数
+/// 收敛极快。误差估计用「父矩形 8×8」与「4 个子矩形 8×8 之和」比较：被积函数
+/// 光滑时细分一次误差约降 `2^17`，这里取差值的 `1/64` 作为**保守**上界（比
+/// 渐近比 1/131072 松 2000 倍），仍能在 1–2 层内收敛到远优于 `tolerance` 的
+/// 精度，同时避免为高曲率面付出过多次细分。
+fn adaptive_rectangle_area(
+    surface: &Surface,
+    u_range: [f64; 2],
+    v_range: [f64; 2],
+    tolerance: f64,
+    depth: usize,
+    coarse: Option<f64>,
+) -> OpsResult<f64> {
+    let coarse = match coarse {
+        Some(value) => value,
+        None => rectangle_area_estimate(surface, u_range, v_range, &gauss8())?,
+    };
+    if depth >= UV_AREA_MAX_DEPTH {
+        return Ok(coarse);
+    }
+    // 便宜的一步：4×4 与 8×8 已一致到机器精度时，本单元的被积函数对高阶
+    // Gauss 已是“精确”的（平面双线性片、直线拉伸侧面即属此类），直接返回，
+    // 省掉 4 个子单元的 8×8（320 → 80 次求值）。
+    let cheap4 = rectangle_area_estimate(surface, u_range, v_range, &gauss4())?;
+    if !cheap4.is_finite() || (coarse - cheap4).abs() <= 1e-13 * (1.0 + coarse.abs()) {
+        return Ok(coarse);
+    }
+    let u_middle = 0.5 * (u_range[0] + u_range[1]);
+    let v_middle = 0.5 * (v_range[0] + v_range[1]);
+    let children = [
+        ([u_range[0], u_middle], [v_range[0], v_middle]),
+        ([u_middle, u_range[1]], [v_range[0], v_middle]),
+        ([u_range[0], u_middle], [v_middle, v_range[1]]),
+        ([u_middle, u_range[1]], [v_middle, v_range[1]]),
+    ];
+    let mut estimates = [0.0_f64; 4];
+    let mut fine = 0.0;
+    for (index, (child_u, child_v)) in children.iter().enumerate() {
+        estimates[index] = rectangle_area_estimate(surface, *child_u, *child_v, &gauss8())?;
+        fine += estimates[index];
+    }
+    if !fine.is_finite() || (fine - coarse).abs() <= 64.0 * tolerance * (1.0 + fine.abs()) {
+        return Ok(fine);
+    }
+    let child_tolerance = tolerance * 0.25;
+    let mut total = 0.0;
+    for (index, (child_u, child_v)) in children.iter().enumerate() {
+        total += adaptive_rectangle_area(
+            surface,
+            *child_u,
+            *child_v,
+            child_tolerance,
+            depth + 1,
+            Some(estimates[index]),
+        )?;
+    }
+    Ok(total)
 }
 
 /// Dunavant 7 点规则（权重和为 1，作用在参数三角形上）。

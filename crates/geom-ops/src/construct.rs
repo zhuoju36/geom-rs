@@ -1617,13 +1617,34 @@ pub fn solid_area(brep: &Brep, tolerance: f64) -> OpsResult<f64> {
 /* ───────────────────────── 体积 ───────────────────────── */
 
 #[derive(Clone, Copy)]
-struct GaussNode {
-    x: f64,
-    weight: f64,
+pub(crate) struct GaussNode {
+    pub(crate) x: f64,
+    pub(crate) weight: f64,
 }
 
-/// 8 点 Gauss-Legendre（公开标准节点/权重）。
-fn gauss8() -> [GaussNode; 8] {
+/// 4 点 Gauss-Legendre（公开标准节点/权重），面积自适应求积的粗档。
+pub(crate) fn gauss4() -> [GaussNode; 4] {
+    const NODES: [f64; 2] = [0.339_981_043_584_856_3, 0.861_136_311_594_052_6];
+    const WEIGHTS: [f64; 2] = [0.652_145_154_862_546_1, 0.347_854_845_137_453_8];
+    let mut nodes = [GaussNode {
+        x: 0.0,
+        weight: 0.0,
+    }; 4];
+    for index in 0..2 {
+        nodes[index * 2] = GaussNode {
+            x: -NODES[index],
+            weight: WEIGHTS[index],
+        };
+        nodes[index * 2 + 1] = GaussNode {
+            x: NODES[index],
+            weight: WEIGHTS[index],
+        };
+    }
+    nodes
+}
+
+/// 8 点 Gauss-Legendre（公开标准节点/权重），面积自适应求积的细档。
+pub(crate) fn gauss8() -> [GaussNode; 8] {
     const NODES: [f64; 4] = [
         0.183_434_642_495_649_8,
         0.525_532_409_916_329,
@@ -1736,10 +1757,17 @@ fn volume_reference_point(brep: &Brep) -> OpsResult<Point3> {
 
 /// 面的定向符号：`+1` 表示环方向与曲面参数法向（`S_u × S_v`）一致，`-1` 相反。
 ///
-/// B-Rep 的环方向（trim 的使用方向）编码了面的真实外法向：对一张合法面，沿外
-/// 法向看外环是逆时针。这里用 UV 环的有符号面积恢复该符号，因此**不依赖**任何
-/// “内部参考点”或星形假设；凹体、多壳（空腔）、带孔实体都成立。空腔壁的外法向
-/// 指向空腔内部，符号自动为负，体积积分因此是相减而不是相加。
+/// 符号由两步合并而成：
+/// 1. **UV 环方向**：trim 的使用方向在参数平面上给出有符号面积，它相对的是
+///    **曲面参数法向**（`S_u × S_v`），与 `geom_adv` 的 pcurve 采样口径一致；
+/// 2. **`Face.reversed`**（ON_Brep 的 `m_bRev`）：面自身相对曲面反向时，真实
+///    外法向是 `-S_u × S_v`，必须在第 1 步之后再取反。
+///
+/// 只做第 1 步会把 ON_Brep 中 `m_bRev=true` 的端盖（sidecar
+/// `"orientation":"reversed"`）算成反号，两块端盖相互抵消（`prism` /
+/// `nurbs-prism` 体积恒为参考值的 2/3，见 `docs/openurbs-validation.md`）。
+/// 合并后仍**不依赖**“内部参考点”或星形假设；凹体、多壳（空腔）、带孔实体都
+/// 成立——空腔壁的外法向指向空腔内部，符号自动为负，体积相减而不是相加。
 fn face_orientation_sign(brep: &Brep, face: usize, tolerance: f64) -> OpsResult<f64> {
     let face_object = brep
         .faces
@@ -1776,7 +1804,13 @@ fn face_orientation_sign(brep: &Brep, face: usize, tolerance: f64) -> OpsResult<
             format!("面 {face} 的 UV 环有符号面积相互抵消（{signed}），无法确定外法向"),
         ));
     }
-    Ok(signed.signum())
+    // 第 2 步：合并面的反转标志（ON_Brep 的 m_bRev / sidecar 的 orientation）。
+    // UV 环只给出“相对曲面参数法向”的方向，面自身反向时真实外法向再翻一次。
+    Ok(if face_object.reversed {
+        -signed.signum()
+    } else {
+        signed.signum()
+    })
 }
 
 /// 平面面片对体积的精确贡献 `(1/3) · orientation · (S − ref)·n · Area`。
