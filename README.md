@@ -20,7 +20,7 @@
 | [`geom-mesh`](crates/geom-mesh) | **实现** | 逐面裁剪三角化、孔洞/周期接缝、焊接、质量检查、LOD |
 | [`geom-sidecar`](crates/geom-sidecar) | **M2 原型** | NDJSON：3dm Brep 行 → 校验 → 中性 JSON / `bio-geom-mesh` 网格 + 统计 |
 | [`geom-brep`](crates/geom-brep) | 空壳 | B-Rep 构建/编辑/缝合/质量属性（后续）；模型暂在 `geom-core` |
-| [`geom-ops`](crates/geom-ops) | **实现（曲线/面编辑 + 构造 + 扫掠）** | 曲线 split/trim/join/extend/offset、面 trim/untrim/split/join/explode/孔、曲面投影与面积（M4.0/M4.1）、extrude/revolve/loft 构造与封盖实体（M4.2）、sweep1/sweep2/rail revolve（M4.4） |
+| [`geom-ops`](crates/geom-ops) | **实现（曲线/面编辑 + 构造 + 扫掠）** | 曲线 split/trim/join/extend/offset、面 trim/untrim/split/join/explode/孔、曲面投影与面积（M4.0/M4.1）、extrude/revolve/loft 构造与封盖实体（M4.2）、sweep1/sweep2/rail revolve（M4.4，M5.3 扩展闭合轨道/闭合截面/径向缩放与扭转） |
 | [`geom-adv`](crates/geom-adv) | **实现（M4.3 布尔 + M4.4 圆角/倒角/抽壳）** | 平面体 union/intersection/difference（S-S 求交驱动）、定半径圆角/定距倒角/基础抽壳（凸平面体）、Brep 装配/退化校验；NURBS 布尔/变半径/复杂角部留 M5（M4–M5） |
 | [`geom-kernel`](crates/geom-kernel) | 空壳 | 算子注册、backend 路由/回退、能力协商（M3） |
 | [`geom-wasm`](crates/geom-wasm) | 空壳 | 可选 wasm 绑定（M3+） |
@@ -136,15 +136,17 @@ cargo run -p geom-sidecar --release -- --input /tmp/breps.ndjson \
   模式；profile 每站按标架刚体变换。闭合 profile → 两端平面端盖的封盖实体
   （`naked_edges=0`），开放 → 单张曲面。站参数：`Line` 2 站、`Polyline` 每顶点
   （逐段精确）、`Arc`/NURBS 均匀 `stations`（默认 48）。尖角（>45°）、零切向、
-  up 平行、标架翻转、闭合轨道、profile 越过曲率中心都是可读错误。
-- `sweep2(profile, rail1, rail2, options)`：双轨简化 MVP。profile 两端贴合两轨
+  up 平行、标架翻转、profile 越过曲率中心都是可读错误（闭合轨道自 M5.3 起支持，
+  见下文）。
+- `sweep2(profile, rail1, rail2, options)`：双轨扫掠。profile 两端贴合两轨
   起点；站位用 `Q=A_i+s_norm·(B_i−A_i)+λ_i(t·U_i+w·V_i)` 的**线性插值标架 +
-  统一尺度**；只支持开放 profile（闭合截面显式 `sweep2.closed-profile`）。
+  统一尺度**；闭合截面与双闭合轨道自 M5.3 起支持（见下文）。
 - `rail_revolve(profile, rail, axis_origin, axis_dir, options)`：语义显式定义为
   「profile 绕轴旋转、rail 的**轴向坐标**控制沿轴缩放」：`k(u)=a(u)/a(0)`，
   `Q=O+R((p−O)+axis·((k−1)(p−O)·axis), axis, u)`。轴向坐标恒定（rail 与轴垂直）
   时 `k≡1`，直接输出精确的 `revolution` 解析曲面（=普通 revolve，圆柱/圆锥
-  解析对拍）；整周要求 `a(1)=a(0)`，否则接缝不闭合显式报错。
+  解析对拍）；整周要求 `a(1)=a(0)`，否则接缝不闭合显式报错。M5.3 新增
+  径向缩放与 twist（见下文）。
 - `geom-adv::fillet_edges(brep, edges, radius)`：平面-平面**直边**定半径圆角。
   圆角轴 `C=e−r(n1+n2)/(1+n1·n2)`、半径 `r` 的圆柱面；两侧面沿切点直线修剪、
   端面插入圆角弧；输出水密 Brep。单边/两条对边（不共享顶点）体积/面积对解析
@@ -164,7 +166,8 @@ cargo run -p geom-sidecar --release -- --input /tmp/breps.ndjson \
 
 **不做/限制**（M4.4 明确跳过并报告，不伪造数据）：
 
-- 闭合轨道扫掠、sweep2 闭合截面、rail revolve 的径向缩放/扭转 → M5；
+- 闭合轨道扫掠、sweep2 闭合截面、rail revolve 的径向缩放/扭转 → 已在 M5.3
+  实现，见 [`docs/m5.3-sweep.md`](docs/m5.3-sweep.md)；
 - 圆角/倒角只支持**凸平面体**的**直线边**：变半径、角部相交（多条边共享顶点）、
   凹边、斜端面圆角、一般曲面转接 → M5；抽壳只支持凸平面体/单 outer 环，
   凹多面体/带孔面/一般曲面抽壳 → M5；
@@ -173,6 +176,39 @@ cargo run -p geom-sidecar --release -- --input /tmp/breps.ndjson \
   方向是一次插值（站位直纹），曲轨精度由站数控制。
 
 细节（语义/算法/支持矩阵/精度与性能）见 [`docs/m4.4-report.md`](docs/m4.4-report.md)。
+
+## M5.3 高级扫掠（已完成，2026-12-06）
+
+**做**：
+
+- **sweep1 闭合轨道**：轨道首末点重合时（圆/闭合 NURBS/闭合 Polyline）合并
+  首末站与 u seam；平行传输的 holonomy 残差角按站号线性摊回整圈，接缝两侧
+  profile 逐点重合、不复制接缝。闭合 profile → 环面/闭合管**实体**（单张侧面、
+  无端盖、`naked_edges=0`）；开放 profile → `u` 向闭合的管面。闭合轨道要求
+  `twist=0`、终端 `scale=1`，否则 `sweep.closed-twist` / `sweep.closed-scale`。
+- **sweep2 闭合截面**：闭合 profile 必须经过两条轨道起点（`closest_point`
+  距离 ≤ 贴合容差，否则 `sweep2.closed-attachment`）；开放双轨加 2 个平面端盖
+  成实体，两条闭合轨道则无缝闭合（环面/管）。两轨一闭一开报
+  `sweep2.closed-mismatch`；`up/twist/scale` 对 sweep2 显式报 `sweep2.option`。
+- **rail_revolve 径向缩放/扭转**：`radial_scale=true` 时 rail 径向坐标控制
+  `k_r(f)=ρ(f)/ρ(0)`（默认关闭以保持 M4.4 行为）；`twist` 是绕轴附加旋转角，
+  实际扫掠角 `W=angle+twist`，要求 `0<W≤2π`、整周不能叠加 twist。由于 profile
+  位于含轴平面内，twist 的显式语义是「角域加宽/收窄 + rail 缩放重分布」，不是
+  独立扭转自由度（见报告 §2.3）。
+- **自交检测**：步长（`sweep.degenerate-step`）、尖角（`sweep.sharp-corner`）、
+  profile 越过曲率半径（`sweep.self-intersection`）、轨道折线自交
+  （`sweep.self-intersection`，≤128 采样点）；sweep2 另有弦翻转/弦长退化。
+- **SweepOptions**：`tolerance`、`up`、`twist`、`scale`、`closed`
+  （`ClosedRailPolicy::{Auto,Reject}`）、`stations`；非法值显式报错。
+- 精度/性能（`tests/sweep_m53.rs`，30 个用例）：环面 `2π²Rr²` / 环面面积
+  `4π²Rr`、闭合管 `A·2πR`、sweep2 圆柱 `πr²L`、sweep2 环面、rail_revolve
+  径向扇区/圆锥解析积分对拍；release 环面 1.95 ms、sweep2 圆柱 1.75 ms、
+  rail_revolve 径向 0.12 ms（均 <10 ms）。完整语义/精度表/限制见
+  [`docs/m5.3-sweep.md`](docs/m5.3-sweep.md)。
+
+**限制**（不伪造）：轨道自交检测是采样级（≤128 点）；站间 u 方向仍为一次
+直纹插值；闭合轨道的 twist/终端 scale 被拒绝；sweep2 闭合截面不做隐式裁剪；
+rail_revolve 的 twist 是角域语义。
 
 ## M2-B 建议
 

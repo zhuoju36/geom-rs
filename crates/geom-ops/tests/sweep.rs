@@ -11,7 +11,7 @@ use geom_core::{Brep, Point3, Vec3};
 
 use geom_ops::{
     edge_trim_counts, naked_edges, rail_revolve, solid_area, solid_volume, sweep1, sweep2,
-    RailRevolveOptions, SweepOptions,
+    ClosedRailPolicy, RailRevolveOptions, SweepOptions,
 };
 
 /* ───────────────────────── 辅助构造 ───────────────────────── */
@@ -193,7 +193,7 @@ fn sweep1_rejects_errors() {
     let circle = circle_xy(Point3::ORIGIN, 1.0);
     let options = SweepOptions::default();
 
-    // 闭合轨道。
+    // 闭合轨道：默认 Auto 已支持（M5.3）；显式 Reject 保留 M4.4 的错误行为。
     let closed_rail = polyline(
         vec![
             point(0.0, 0.0, 0.0),
@@ -203,8 +203,12 @@ fn sweep1_rejects_errors() {
         ],
         true,
     );
+    let reject_options = SweepOptions {
+        closed: ClosedRailPolicy::Reject,
+        ..SweepOptions::default()
+    };
     assert_eq!(
-        error_code(sweep1(&circle, &closed_rail, &options)),
+        error_code(sweep1(&circle, &closed_rail, &reject_options)),
         "sweep.closed-rail"
     );
 
@@ -341,12 +345,12 @@ fn sweep2_rejects_errors() {
         "sweep2.attachment"
     );
 
-    // 闭合截面不支持。
+    // 闭合截面必须经过两条轨道起点（M5.3）：圆不过 (1,0,0) ⇒ 贴合错误。
     let circle = circle_xy(Point3::ORIGIN, 1.0);
     let rail2 = line(point(1.0, 0.0, 0.0), point(1.0, 0.0, 4.0));
     assert_eq!(
         error_code(sweep2(&circle, &rail1, &rail2, &options)),
-        "sweep2.closed-profile"
+        "sweep2.closed-attachment"
     );
 
     // 两轨在末站相交 ⇒ 弦长退化。

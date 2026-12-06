@@ -1,4 +1,5 @@
-//! M4.4 sweep1 / sweep2 / rail revolve。
+//! M5.3 高级扫掠：闭合轨道 sweep1 / 闭合截面 sweep2 / rail revolve 径向缩放
+//! 与扭转 / 自交检测。
 //!
 //! 设计约定（纯 Rust，不依赖 `geom-mesh`，失败返回可读错误、不伪造拓扑）：
 //!
@@ -13,47 +14,93 @@
 //! - 标架原点在 rail 上，`T` 为 rail 切向，profile 的三维坐标先投影到
 //!   `(N0, B0, T0)` 局部系，再在每个站位按 `(N(u), B(u), T(u))` 装配（刚体变换）。
 //!
-//! profile **闭合**时输出封盖实体（两端平面端盖 + 共享边 + 闭合 shell，
-//! `naked_edges = 0`）；**开放**时输出单张扫掠曲面（`solid = closed = false`）。
+//! **闭合轨道**（首末点重合，[`ClosedRailPolicy::Auto`]）：
+//!
+//! - 末站与首站合并为同一站（点、切向、法向逐位一致），`u=0` 与 `u=1` 的
+//!   profile 复用同一条 seam edge，**不复制接缝**；
+//! - 平行传输绕闭合轨道一周的 holonomy 残差角按站号线性摊回整圈，使末站法向
+//!   严格回到首站；`up` 模式也做同样修正（因此 `up` 只在首站附近严格保持）；
+//! - 闭合 profile → 环面/闭合管**实体**：单张侧面 + 无端盖 + 闭合 shell；
+//! - 开放 profile → `u` 方向闭合的管面：单张曲面、两条环形边界，`solid=false`；
+//! - 闭合轨道要求 `twist = 0`、终端 `scale = 1`（否则接缝两侧 profile 不同），
+//!   分别报 `sweep.closed-twist` / `sweep.closed-scale`；
+//! - [`ClosedRailPolicy::Reject`] 保留 M4.4 的 `sweep.closed-rail` 错误。
+//!
+//! **开放轨道**：闭合 profile 输出两端平面端盖的实体；开放 profile 输出单张
+//! 曲面（`solid = closed = false`）。
+//!
+//! 截面控制（[`SweepOptions`]）：
+//!
+//! - `twist`：绕轨道切向的总扭转角，第 `i` 站扭转 `twist·i/(n−1)`。`Line`/
+//!   `Polyline` 轨道在有 twist 时会细分到 `stations` 站，避免把整段扭转压进
+//!   一次旋转插值（那会让中途截面按 `cos(Δ/2)` 收缩）；
+//! - `scale`：profile 相对轨道点（标架原点）的终端缩放，第 `i` 站
+//!   `1 + (scale−1)·i/(n−1)`；截面整体绕轨道点缩放，端盖随之变换。
+//!
 //! 轨道参数 `u ∈ [0, 1]`；曲轨默认 48 站，`Line`/`Polyline` 轨道自动取端点/
-//! 顶点参数，折线轨道因此**逐段精确**。
+//! 顶点参数，折线轨道因此**逐段精确**（无 twist 时）。
 //!
-//! ## sweep2：双轨扫掠（简化）
+//! ## sweep2：双轨扫掠
 //!
-//! profile 的两个端点分别贴合 `rail1(0)`、`rail2(0)`（超过容差报
-//! `sweep2.attachment`）。第 `i` 站令 `d_i = normalize(B_i − A_i)`，标架
-//! `(d_i, U_i, V_i)` 由两轨切向平均方向构造；profile 局部坐标
-//! `(s_norm, t, w)`（`s_norm` 沿 profile 弦归一化）映射为
+//! profile 的「两轨贴合点」分别落到 `rail1(0)`、`rail2(0)`。第 `i` 站令
+//! `d_i = normalize(B_i − A_i)`，标架 `(d_i, U_i, V_i)` 由两轨切向平均方向
+//! 构造；profile 局部坐标 `(s_norm, t, w)`（沿两轨起点弦归一化）映射为
 //!
 //! `Q = A_i + s_norm·(B_i − A_i) + λ_i·(t·U_i + w·V_i)`，
 //! `λ_i = |B_i − A_i| / |B_0 − A_0|`，即**线性插值标架 + 统一尺度**。
 //!
-//! MVP 只支持**开放 profile**（两端是贴合点）；闭合 profile 报
-//! `sweep2.closed-profile`（M5）。输出是曲面（无端盖）。
+//! - 开放 profile：两个端点就是贴合点（`sweep2.attachment`）；
+//! - **闭合 profile**（M5.3）：要求曲线经过两条轨道起点（曲线上最近点距离
+//!   ≤ 贴合容差，否则 `sweep2.closed-attachment`），再按两轨起点弦建立标架；
+//!   输出实体：开放轨道加两个平面端盖，两条闭合轨道则无缝闭合（环面/管）；
+//! - 两条轨道必须同为闭合或同为开放（`sweep2.closed-mismatch`）；闭合轨道
+//!   同样共享 u seam，`ClosedRailPolicy::Reject` 报 `sweep2.closed-rail`；
+//! - `up`/`twist`/`scale` 属于 sweep1 的截面控制，sweep2 显式报
+//!   `sweep2.option`。
 //!
-//! ## rail_revolve：轨道控制轴向缩放的旋转
+//! ## rail_revolve：轨道控制轴向/径向缩放的旋转
 //!
 //! 为避免与 Rhino `RailRevolve` 的歧义，本实现的语义**显式定义**为：
 //!
-//! - profile 绕轴 `axis_origin + t·axis` 旋转，`u ∈ [0, angle]` 为弧度（默认整周）；
-//! - rail 参数按其自然域线性归一化到与 `u` 相同的比例：第 `k` 站取
-//!   `a_k = (rail(u_k) − axis_origin)·axis`（rail 的**轴向坐标**）；
-//! - 缩放因子 `k(u) = a(u) / a(0)`，要求 `|a(0)|` 不退化且所有 `k > 0`；
-//! - 每个站位把 profile 的轴向坐标乘以 `k`（径向坐标不变），再绕轴旋转 `u`：
-//!   `Q = O + R( (p − O) + axis·((k−1)·(p − O)·axis), axis, u )`。
+//! - profile 绕轴 `axis_origin + t·axis` 旋转；基础角度 `angle ∈ (0, 2π]`，
+//!   实际扫掠角 `W = angle + twist`（`twist` 是绕轴附加旋转角）；
+//! - rail 参数按其自然域线性归一化到 `f ∈ [0,1]`：第 `f` 站取
+//!   `a(f) = (rail(f) − O)·axis` 与 `ρ(f) = |(rail(f) − O) − axis·a(f)|`；
+//! - 轴向缩放 `k_a(f) = a(f)/a(0)`；[`RailRevolveOptions::radial_scale`] 开启时
+//!   径向缩放 `k_r(f) = ρ(f)/ρ(0)`（默认关闭，保持 M4.4「只看轴向」行为）；
+//! - 每站先做轴向/径向缩放，再绕轴旋转 `W·f`：
+//!   `Q = O + R( axis·(k_a·(p−O)·axis) + k_r·((p−O) − axis·a), axis, W·f )`。
 //!
-//! 因此 **rail 与轴垂直且轴向坐标恒定时 `k ≡ 1`，退化为普通 revolve**
-//! （圆柱/圆锥解析对拍用它）；rail 的轴向坐标沿旋转变化时得到「沿轴缩放」的
-//! 旋转体（整周要求 `a(1) = a(0)`，否则接缝不闭合报 `rail-revolve.seam`）。
-//! profile 闭合时输出实体：整周无端盖，部分角度加两个平面端盖。
+//! **twist 的几何含义（显式说明）**：profile 位于含轴平面内，绕轴的额外旋转
+//! 等价于把扫掠扇区从 `angle` 加宽/收窄到 `W`，并在更宽的角域内重新分布 rail
+//! 缩放（rail 进度 `f` 对应 `W·f`）。因此 `twist` 不是独立于旋转的自由形状
+//! 参数，而是「轨道缩放随扫掠角一起扭转」的角域参数；整周 `angle = 2π` 时
+//! 不能再叠加 twist（接缝会重叠）。要求 `0 < angle + twist ≤ 2π`。
 //!
-//! ## 限制（M4.4 显式报错，不伪造）
+//! 恒定 `k_a = k_r = 1` 的**整周**旋转直接输出精确 `revolution` 解析曲面
+//!（圆柱/圆锥解析对拍用它）；其余情况用 NURBS 站网。profile 闭合时输出实体：
+//! 整周无端盖，部分角度加两个平面端盖。整周要求 `k_a(1) = k_r(1) = 1`，否则
+//! 报 `rail-revolve.seam`。
 //!
-//! - 闭合轨道（首末点重合）未实现（`sweep.closed-rail`）；
-//! - `rail_revolve` 的 rail 只影响**轴向缩放**，不做径向缩放/扭转（M5）；
-//! - 扫掠曲面沿 u 方向是**一次**插值（站位之间直纹），曲轨精度由站数控制；
-//! - 局部折叠（profile 越过轨道曲率中心）用离散曲率检测；远处的整体自交
-//!   （轨道自身打结）不检测。
+//! ## 自交检测
+//!
+//! - **步长**：相邻采样站距离 ≤ 容差 → `sweep.degenerate-step`；
+//! - **尖角**：相邻切向夹角 > 45°（闭合轨道的接缝也按同一规则）→
+//!   `sweep.sharp-corner`；
+//! - **曲率半径**：profile（含 `scale` 的保守放大）越过轨道曲率中心 →
+//!   `sweep.self-intersection`；
+//! - **轨道交叉**：轨道在（至多 128 个采样点构成的）折线上非相邻线段最近距离
+//!   ≤ 容差 → `sweep.self-intersection`；sweep2 的两轨交叉另有弦方向翻转
+//!   （`sweep2.flip`）与弦长退化（`sweep2.degenerate`）。
+//!
+//! ## 限制（显式报错/文档化，不伪造）
+//!
+//! - 轨道自交检测是**采样级**的：非常短的局部打结可能落在采样点之间；
+//! - 站间沿 u 方向仍是**一次**插值（直纹），曲轨精度由站数控制；
+//! - 闭合轨道的 `twist ≠ 0` / 终端 `scale ≠ 1` 被拒绝（接缝无法逐点重合）；
+//! - `sweep2` 的闭合截面要求经过两条轨道起点；不经过时明确报贴合错误，
+//!   不做隐式裁剪/投影；
+//! - `rail_revolve` 的 `twist` 是角域语义（见上），不是独立扭转自由度。
 
 use std::f64::consts::TAU;
 
@@ -71,6 +118,20 @@ use crate::construct::{
 };
 use crate::error::{OpsError, OpsResult};
 
+/// 闭合轨道处理策略（M5.3）。
+///
+/// 闭合轨道（首末点重合）默认按「共享 seam」处理：`u=0` 与 `u=end` 的
+/// profile 是同一条边，实体没有端盖，曲面不复制接缝。需要 M4.4 的显式拒绝
+/// 行为时用 [`ClosedRailPolicy::Reject`]。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ClosedRailPolicy {
+    /// 自动闭合：共享 seam、无端盖，避免接缝重复或错位。
+    #[default]
+    Auto,
+    /// 显式拒绝闭合轨道（错误码 `sweep.closed-rail` / `sweep2.closed-rail`）。
+    Reject,
+}
+
 /// 单轨/双轨扫掠选项。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SweepOptions {
@@ -81,6 +142,15 @@ pub struct SweepOptions {
     pub up: Option<Vec3>,
     /// 构造/检查容差（模型单位）。
     pub tolerance: f64,
+    /// 绕轨道切向的**总扭转角**（弧度）：第 `i` 站相对首站扭转
+    /// `twist·i/(n−1)`，从 0 线性到 `twist`。闭合轨道要求 `twist = 0`
+    /// （否则接缝两侧的 profile 不再逐点相同）。
+    pub twist: f64,
+    /// profile 相对轨道点（标架原点）的**终端缩放因子**：第 `i` 站缩放
+    /// `1 + (scale−1)·i/(n−1)`。要求 `scale > 0`；闭合轨道要求 `scale = 1`。
+    pub scale: f64,
+    /// 闭合轨道策略（默认 [`ClosedRailPolicy::Auto`]）。
+    pub closed: ClosedRailPolicy,
 }
 
 impl Default for SweepOptions {
@@ -89,6 +159,9 @@ impl Default for SweepOptions {
             stations: 48,
             up: None,
             tolerance: CONSTRUCT_TOLERANCE,
+            twist: 0.0,
+            scale: 1.0,
+            closed: ClosedRailPolicy::Auto,
         }
     }
 }
@@ -98,10 +171,19 @@ impl Default for SweepOptions {
 pub struct RailRevolveOptions {
     /// 曲轨（Arc/NURBS）的站位；整周会自动放宽到至少 16 站。
     pub stations: usize,
-    /// 旋转角度（弧度），位于 `(0, 2π]`。
+    /// 基础旋转角度（弧度），位于 `(0, 2π]`。
     pub angle: f64,
     /// 构造/检查容差（模型单位）。
     pub tolerance: f64,
+    /// 是否让 rail 的**径向坐标**也参与缩放（默认 `false`，保持 M4.4 的
+    /// 「rail 只控制轴向缩放」行为）。开启后 `k_r(f) = ρ(f)/ρ(0)`。
+    pub radial_scale: bool,
+    /// 绕轴**附加旋转角**（弧度）：实际扫掠角为 `angle + twist`。
+    ///
+    /// 由于 profile 位于含轴的平面内，额外绕轴旋转等价于加宽扫掠扇区（并在
+    /// 更宽的角域内重新分布 rail 缩放）；这是本实现的显式语义，详见模块文档。
+    /// 要求 `0 < angle + twist ≤ 2π`；`angle = 2π` 时 `twist` 必须为 0。
+    pub twist: f64,
 }
 
 impl Default for RailRevolveOptions {
@@ -110,8 +192,70 @@ impl Default for RailRevolveOptions {
             stations: 48,
             angle: TAU,
             tolerance: CONSTRUCT_TOLERANCE,
+            radial_scale: false,
+            twist: 0.0,
         }
     }
+}
+
+/// 校验 `SweepOptions` 的通用字段（容差/站数/twist/scale/up）。
+fn validate_sweep_options(options: &SweepOptions) -> OpsResult<()> {
+    if !options.tolerance.is_finite() || options.tolerance <= 0.0 {
+        return Err(OpsError::new(
+            "sweep.tolerance",
+            format!("扫掠容差必须是有限正数，实际 {}", options.tolerance),
+        ));
+    }
+    if !(2..=4096).contains(&options.stations) {
+        return Err(OpsError::new(
+            "sweep.stations",
+            format!(
+                "扫掠站数必须位于 [2, 4096]，实际 {}（站数过少无法张成曲面）",
+                options.stations
+            ),
+        ));
+    }
+    if !options.twist.is_finite() {
+        return Err(OpsError::new(
+            "sweep.twist",
+            format!("扫掠扭转角必须是有限数，实际 {}", options.twist),
+        ));
+    }
+    if !options.scale.is_finite() || options.scale <= 0.0 {
+        return Err(OpsError::new(
+            "sweep.scale",
+            format!("扫掠缩放因子必须是有限正数，实际 {}", options.scale),
+        ));
+    }
+    if let Some(up) = options.up {
+        if !up.is_finite() || up.length() <= 0.0 {
+            return Err(OpsError::new("sweep.up", "up 向量必须是有限非零向量"));
+        }
+    }
+    Ok(())
+}
+
+/// 闭合轨道的额外选项约束：接缝两侧的 profile 必须逐点相同。
+fn validate_closed_sweep_options(options: &SweepOptions) -> OpsResult<()> {
+    if options.twist.abs() > 1e-12 {
+        return Err(OpsError::new(
+            "sweep.closed-twist",
+            format!(
+                "闭合轨道要求 twist = 0（实际 {} 弧度）：接缝两侧的 profile 必须逐点相同，附加扭转会破坏闭合",
+                options.twist
+            ),
+        ));
+    }
+    if (options.scale - 1.0).abs() > 1e-12 {
+        return Err(OpsError::new(
+            "sweep.closed-scale",
+            format!(
+                "闭合轨道要求终端 scale = 1（实际 {}）：接缝两侧的 profile 必须逐点相同，缩放会破坏闭合",
+                options.scale
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// 一条轨道上的采样站：参数 + 点 + 单位切向。
@@ -180,6 +324,44 @@ fn track_parameters(curve: &Curve, stations: usize) -> OpsResult<Vec<f64>> {
     Ok(parameters)
 }
 
+/// 需要沿 u 扭转时的站参数：
+///
+/// `Line` 默认只有 2 站；把整段 twist 放在 2 站之间等于对两端的旋转做线性
+/// 插值（中途截面按 `cos(twist/2)` 收缩，几何错误）。因此有 twist 时把轨道
+/// 细分为 `stations` 站（Polyline 逐段细分），使扭转率在每段内足够小。
+fn subdivided_track_parameters(curve: &Curve, stations: usize) -> OpsResult<Vec<f64>> {
+    let domain = any_domain(curve).ok_or_else(|| {
+        OpsError::new(
+            "sweep.rail-domain",
+            "轨道曲线参数域非法（NURBS 结点/控制点数量不足）",
+        )
+    })?;
+    if !domain[0].is_finite() || !domain[1].is_finite() || domain[1] <= domain[0] {
+        return Err(OpsError::new(
+            "sweep.rail-domain",
+            format!("轨道曲线参数域必须有限且递增，实际 {domain:?}"),
+        ));
+    }
+    let count = stations.clamp(2, 4096);
+    let span = domain[1] - domain[0];
+    let parameters = match curve {
+        Curve::Polyline(polyline) => {
+            let points = polyline_point_count(&polyline.points, polyline.closed);
+            let segments = points.saturating_sub(1).max(1);
+            let per_segment = ((count - 1) as f64 / segments as f64).ceil() as usize;
+            let per_segment = per_segment.max(1);
+            let total = segments * per_segment;
+            (0..=total)
+                .map(|index| domain[0] + span * index as f64 / total as f64)
+                .collect()
+        }
+        _ => (0..count)
+            .map(|index| domain[0] + span * index as f64 / (count - 1) as f64)
+            .collect(),
+    };
+    Ok(parameters)
+}
+
 /// 采样轨道（点 + 单位切向）。切向退化报 `sweep.degenerate-frame`。
 fn sample_track(curve: &Curve, parameters: &[f64]) -> OpsResult<Vec<TrackStation>> {
     let mut stations = Vec::with_capacity(parameters.len());
@@ -221,9 +403,17 @@ fn rotate_about_axis(vector: Vec3, axis: Vec3, angle: f64) -> Vec3 {
 
 /// 由轨道站构造移动标架；`up` 为 `Some` 时保持 up，否则平行传输。
 ///
+/// `closed_rail` 为 `true` 时轨道首末站必须已经合并为同一站（点/切向相同）；
+/// 平行传输绕闭合轨道一周通常带一个 holonomy 残差角，这里把它按站号线性
+/// 摊回整圈，使末站法向严格回到首站（接缝不错位）。
+///
 /// 检查：尖角（相邻切向夹角超过 45°）报 `sweep.sharp-corner`；up 与切向平行、
 /// 或标架翻转报 `sweep.degenerate-frame`。
-fn build_frames(stations: &[TrackStation], up: Option<Vec3>) -> OpsResult<Vec<Frame>> {
+fn build_frames(
+    stations: &[TrackStation],
+    up: Option<Vec3>,
+    closed_rail: bool,
+) -> OpsResult<Vec<Frame>> {
     if stations.len() < 2 {
         return Err(OpsError::new(
             "sweep.rail-stations",
@@ -322,7 +512,214 @@ fn build_frames(stations: &[TrackStation], up: Option<Vec3>) -> OpsResult<Vec<Fr
             binormal,
         });
     }
+    if closed_rail {
+        close_frame_holonomy(&mut frames);
+    }
     Ok(frames)
+}
+
+/// 闭合轨道接缝的标架闭合：把平行传输的 holonomy 残差角线性摊回整圈。
+///
+/// 残差角 `α` 定义为「首站法向绕首站切向转到末站法向的角度」；第 `i` 站把
+/// 法向绕自身切向转 `−α·i/(n−1)`，于是末站法向严格等于首站法向。`up` 模式下
+/// 也会做同样修正（否则非平面闭合轨道的接缝会错位），因此 `up` 只在首站附近
+/// 严格保持。
+fn close_frame_holonomy(frames: &mut [Frame]) {
+    let count = frames.len();
+    if count < 2 {
+        return;
+    }
+    let first = frames[0];
+    let last = frames[count - 1];
+    let signed = first
+        .tangent
+        .dot(first.normal.cross(last.normal))
+        .atan2(first.normal.dot(last.normal));
+    if signed.abs() > 1e-12 {
+        for (index, frame) in frames.iter_mut().enumerate() {
+            let fraction = index as f64 / (count - 1) as f64;
+            let corrected = rotate_about_axis(frame.normal, frame.tangent, -signed * fraction);
+            if let Some(normal) = corrected.normalized() {
+                frame.normal = normal;
+                frame.binormal = frame.tangent.cross(frame.normal);
+            }
+        }
+    }
+    // 首末站已经合并为同一站，强制逐位一致，避免浮点残差留下微小接缝。
+    let first_normal = frames[0].normal;
+    let first_binormal = frames[0].binormal;
+    if let Some(last) = frames.last_mut() {
+        last.normal = first_normal;
+        last.binormal = first_binormal;
+    }
+}
+
+/// 把轨道采样站的首末站合并成同一站（闭合轨道）。
+///
+/// Polyline 轨道在末参数处给的是「闭合段方向」的切向；闭合轨道的站约定与
+/// 内部顶点一致：站点的切向取**离开该顶点**的方向，因此末站切向取首站切向。
+fn close_track_seam(stations: &mut [TrackStation]) {
+    let first = stations[0];
+    if let Some(last) = stations.last_mut() {
+        last.point = first.point;
+        last.tangent = first.tangent;
+    }
+}
+
+/// 检查采样站之间的步长：两个不同参数落到同一位置（或步长小于容差）时，
+/// 扫掠面会退化成环/翻转，显式报 `sweep.degenerate-step`。
+fn check_station_steps(stations: &[TrackStation], tolerance: f64) -> OpsResult<()> {
+    for pair in stations.windows(2) {
+        let step = pair[0].point.distance_to(pair[1].point);
+        if !step.is_finite() || step <= tolerance {
+            return Err(OpsError::new(
+                "sweep.degenerate-step",
+                format!(
+                    "轨道在参数 {} → {} 之间步长 {step} 不超过容差 {tolerance}（采样过密或曲线退化）",
+                    pair[0].parameter, pair[1].parameter
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// 轨道自交检查：在（最多 128 个）采样点构成的折线上检查非相邻线段是否相交。
+///
+/// 3D 线段间最近距离小于 `tolerance` 视为轨道交叉。采样上限保证 O(n²) 检查
+/// 的开销可忽略；非常短的局部打结可能落在采样之间，这是显式限制。
+fn check_rail_self_intersection(curve: &Curve, scale: f64, tolerance: f64) -> OpsResult<()> {
+    let domain = any_domain(curve).ok_or_else(|| {
+        OpsError::new(
+            "sweep.rail-domain",
+            "轨道曲线参数域非法（NURBS 结点/控制点数量不足）",
+        )
+    })?;
+    const MAX_SAMPLES: usize = 128;
+    let mut points: Vec<Point3> = match curve {
+        Curve::Line(_) => return Ok(()),
+        Curve::Polyline(polyline) => crate::construct::polyline_points(polyline),
+        _ => {
+            let count = MAX_SAMPLES;
+            let mut samples = Vec::with_capacity(count);
+            for index in 0..count {
+                let parameter =
+                    domain[0] + (domain[1] - domain[0]) * index as f64 / (count - 1) as f64;
+                samples.push(evaluate_any(curve, parameter)?);
+            }
+            samples
+        }
+    };
+    if points.len() > MAX_SAMPLES {
+        // 折线顶点太多时按参数等距抽稀，控制 O(n²) 成本。
+        let step = (points.len() - 1) as f64 / (MAX_SAMPLES - 1) as f64;
+        points = (0..MAX_SAMPLES)
+            .map(|index| points[((index as f64 * step).round() as usize).min(points.len() - 1)])
+            .collect();
+    }
+    if points.len() < 4 {
+        return Ok(());
+    }
+    let closed = points.first().is_some_and(|first| {
+        points
+            .last()
+            .is_some_and(|last| first.distance_to(*last) <= scale * 1e-9)
+    });
+    let mut vertices = points.clone();
+    if closed {
+        vertices.pop();
+    }
+    let count = vertices.len();
+    let segment_count = if closed { count } else { count - 1 };
+    if segment_count < 3 {
+        return Ok(());
+    }
+    let threshold = tolerance.max(scale * 1e-6);
+    for first in 0..segment_count {
+        let a0 = vertices[first];
+        let a1 = vertices[(first + 1) % count];
+        for second in (first + 1)..segment_count {
+            let adjacent =
+                second == first + 1 || (closed && first == 0 && second == segment_count - 1);
+            if adjacent {
+                continue;
+            }
+            let b0 = vertices[second];
+            let b1 = vertices[(second + 1) % count];
+            if segment_segment_distance(a0, a1, b0, b1) <= threshold {
+                return Err(OpsError::new(
+                    "sweep.self-intersection",
+                    format!(
+                        "轨道自交（线段 {first} 与 {second} 的最近距离不超过容差 {threshold}），扫掠面会自交"
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 两条 3D 线段的最近距离（Real-Time Collision Detection 的 clamp 版本）。
+fn segment_segment_distance(p1: Point3, p2: Point3, q1: Point3, q2: Point3) -> f64 {
+    const EPSILON: f64 = 1e-30;
+    let d1 = p2 - p1;
+    let d2 = q2 - q1;
+    let r = p1 - q1;
+    let a = d1.dot(d1);
+    let e = d2.dot(d2);
+    let f = d2.dot(r);
+    let (s, t);
+    if a <= EPSILON && e <= EPSILON {
+        return p1.distance_to(q1);
+    }
+    if a <= EPSILON {
+        s = 0.0;
+        t = (f / e).clamp(0.0, 1.0);
+    } else {
+        let c = d1.dot(r);
+        if e <= EPSILON {
+            t = 0.0;
+            s = (-c / a).clamp(0.0, 1.0);
+        } else {
+            let b = d1.dot(d2);
+            let denominator = a * e - b * b;
+            let mut candidate_s = if denominator != 0.0 {
+                ((b * f - c * e) / denominator).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let mut candidate_t = (b * candidate_s + f) / e;
+            if candidate_t < 0.0 {
+                candidate_t = 0.0;
+                candidate_s = (-c / a).clamp(0.0, 1.0);
+            } else if candidate_t > 1.0 {
+                candidate_t = 1.0;
+                candidate_s = ((b - c) / a).clamp(0.0, 1.0);
+            }
+            s = candidate_s;
+            t = candidate_t;
+        }
+    }
+    let closest_a = p1 + d1 * s;
+    let closest_b = q1 + d2 * t;
+    closest_a.distance_to(closest_b)
+}
+
+/// 把 `twist` 按站号线性加到标架上：第 `i` 站绕自身切向扭转
+/// `twist·i/(n−1)`。
+fn apply_frame_twist(frames: &mut [Frame], twist: f64) {
+    if twist.abs() <= 0.0 || frames.len() < 2 {
+        return;
+    }
+    let count = frames.len();
+    for (index, frame) in frames.iter_mut().enumerate() {
+        let fraction = index as f64 / (count - 1) as f64;
+        let corrected = rotate_about_axis(frame.normal, frame.tangent, twist * fraction);
+        if let Some(normal) = corrected.normalized() {
+            frame.normal = normal;
+            frame.binormal = frame.tangent.cross(frame.normal);
+        }
+    }
 }
 
 /* ───────────────────────── 仿射变换 ───────────────────────── */
@@ -373,6 +770,33 @@ impl Affine {
             translation: target.origin.to_vec3() - image.to_vec3(),
             columns,
         }
+    }
+
+    /// 绕 `origin` 做均匀缩放：`Q' = origin + factor·(Q − origin)`。
+    ///
+    /// 标架变换保证 `Q(rail_point) = rail_point`，因此只缩放线性部分、保留
+    /// 平移即可；截面被整体放大/缩小，不会漂离轨道。
+    fn scaled_about(&self, origin: Point3, factor: f64) -> Self {
+        Self {
+            translation: origin.to_vec3() * (1.0 - factor) + self.translation * factor,
+            columns: [
+                self.columns[0] * factor,
+                self.columns[1] * factor,
+                self.columns[2] * factor,
+            ],
+        }
+    }
+}
+
+/// 把终端 `scale` 按站号线性施加到每个标架变换上（绕轨道点缩放）。
+fn apply_transform_scale(transforms: &mut [Affine], frames: &[Frame], scale: f64) {
+    if frames.len() < 2 || (scale - 1.0).abs() <= 0.0 {
+        return;
+    }
+    let count = frames.len();
+    for index in 1..count {
+        let factor = 1.0 + (scale - 1.0) * index as f64 / (count - 1) as f64;
+        transforms[index] = transforms[index].scaled_about(frames[index].origin, factor);
     }
 }
 
@@ -493,6 +917,27 @@ fn v_domain_of(profile_nurbs: &NurbsCurve) -> OpsResult<[f64; 2]> {
         .ok_or_else(|| OpsError::new("sweep.profile", "profile NURBS 参数域非法"))
 }
 
+/// 闭合环的点列：末站已与首站合并时去掉重复的尾点，再交给 `Polyline::closed`。
+fn closed_loop_points(points: &[Point3]) -> OpsResult<Vec<Point3>> {
+    if points.len() < 2 {
+        return Err(OpsError::new(
+            "sweep.stations",
+            "闭合轨道至少需要 2 个站位才能构成闭合边界",
+        ));
+    }
+    let mut loop_points = points.to_vec();
+    if loop_points.len() > 1 && loop_points[0] == *loop_points.last().unwrap() {
+        loop_points.pop();
+    }
+    if loop_points.len() < 2 {
+        return Err(OpsError::new(
+            "sweep.stations",
+            "闭合轨道的首末站退化，无法构成闭合边界",
+        ));
+    }
+    Ok(loop_points)
+}
+
 /// 扫掠装配输入。
 struct SweepAssembly<'a> {
     profile: &'a Curve,
@@ -581,20 +1026,37 @@ fn assemble_sweep(mut builder: Builder, assembly: &SweepAssembly<'_>) -> OpsResu
     let profile_edge = builder.add_edge(profile_curve, v_profile_start, v_profile_end);
     let end_profile_edge = end_profile_edge.unwrap_or(profile_edge);
 
-    let seam_at_start = builder.add_curve(polyline_curve(assembly.start_points.clone(), false));
-    let seam_start_edge = builder.add_edge(seam_at_start, v_profile_start, v_start_last);
-    let seam_at_end = if closed {
-        None
+    // 轨道在 u 方向闭合时，v=v0/v1 两条边界是封闭环（profile 起点/终点绕轨道
+    // 一圈的轨迹）；它们各自复用成一条闭合 edge，并且 u=0/u=span 的 profile
+    // 边界合并为同一条 seam edge，因此单张面就能组成无裸边的环面/管壳。
+    let (seam_start_edge, seam_end_edge) = if assembly.seam_identical {
+        let start_loop = closed_loop_points(&assembly.start_points)?;
+        let start_curve = builder.add_curve(polyline_curve(start_loop, true));
+        let start_edge = builder.add_edge(start_curve, v_profile_start, v_profile_start);
+        let end_edge = if closed {
+            // 闭合 profile：v0/v1 是同一条曲线，两个 trim 复用同一条闭合 edge。
+            start_edge
+        } else {
+            let end_loop = closed_loop_points(&assembly.end_points)?;
+            let end_curve = builder.add_curve(polyline_curve(end_loop, true));
+            builder.add_edge(end_curve, v_profile_end, v_profile_end)
+        };
+        (start_edge, end_edge)
     } else {
-        let curve = builder.add_curve(polyline_curve(assembly.end_points.clone(), false));
-        Some(builder.add_edge(curve, v_profile_end, v_end_last))
+        let start_curve = builder.add_curve(polyline_curve(assembly.start_points.clone(), false));
+        let start_edge = builder.add_edge(start_curve, v_profile_start, v_start_last);
+        let end_edge = if closed {
+            // 开放轨道 + 闭合 profile：v0/v1 的轨迹几何重合，复用同一条 seam。
+            start_edge
+        } else {
+            let curve = builder.add_curve(polyline_curve(assembly.end_points.clone(), false));
+            builder.add_edge(curve, v_profile_end, v_end_last)
+        };
+        (start_edge, end_edge)
     };
 
     let trim_a = builder.add_uv_trim([0.0, v0], [0.0, v1], profile_edge, false);
-    let trim_b = {
-        let edge = seam_at_end.unwrap_or(seam_start_edge);
-        builder.add_uv_trim([0.0, v1], [u_span, v1], edge, false)
-    };
+    let trim_b = builder.add_uv_trim([0.0, v1], [u_span, v1], seam_end_edge, false);
     let trim_c = builder.add_uv_trim([u_span, v1], [u_span, v0], end_profile_edge, true);
     let trim_d = builder.add_uv_trim([u_span, v0], [0.0, v0], seam_start_edge, true);
     let loop_index = builder.add_loop(LoopKind::Outer, vec![trim_a, trim_b, trim_c, trim_d]);
@@ -648,7 +1110,15 @@ fn assemble_sweep(mut builder: Builder, assembly: &SweepAssembly<'_>) -> OpsResu
 /* ───────────────────────── 局部折叠检查 ───────────────────────── */
 
 /// 局部折叠检查：profile 越过轨道曲率中心时扫掠面自交。
-fn check_sweep_fold(profile_points: &[Point3], frames: &[Frame], scale: f64) -> OpsResult<()> {
+///
+/// `profile_scale` 是 `SweepOptions::scale` 的保守上界（线性缩放取两端最大
+/// 值）；缩放会让截面更容易越过曲率中心，因此必须一起检查。
+fn check_sweep_fold(
+    profile_points: &[Point3],
+    frames: &[Frame],
+    scale: f64,
+    profile_scale: f64,
+) -> OpsResult<()> {
     if frames.len() < 3 {
         return Ok(());
     }
@@ -657,9 +1127,9 @@ fn check_sweep_fold(profile_points: &[Point3], frames: &[Frame], scale: f64) -> 
     for point in profile_points {
         let relative = *point - base.origin;
         local.push((
-            relative.dot(base.normal),
-            relative.dot(base.binormal),
-            relative.dot(base.tangent),
+            relative.dot(base.normal) * profile_scale,
+            relative.dot(base.binormal) * profile_scale,
+            relative.dot(base.tangent) * profile_scale,
         ));
     }
     let tolerance = scale * 1e-9;
@@ -703,17 +1173,14 @@ fn combined_scale(profile: &Curve, rail: &Curve) -> OpsResult<f64> {
 
 /* ───────────────────────── sweep1 ───────────────────────── */
 
-/// 单轨扫掠：闭合 profile → 封盖实体；开放 profile → 单张曲面。
+/// 单轨扫掠：闭合 profile → 实体；开放 profile → 曲面。
 ///
 /// 轨道沿 rail 切向 + 平行传输（最小扭转）或用户 up；profile 每站按标架刚体
-/// 变换。轨道闭合、尖角、切向退化、标架退化、局部折叠都会返回可读错误。
+/// 变换。闭合轨道默认共享 seam（环面/管），`ClosedRailPolicy::Reject` 时仍
+/// 返回 M4.4 的 `sweep.closed-rail`。尖角、切向退化、标架退化、步长退化、
+/// 轨道自交、局部折叠都会返回可读错误。
 pub fn sweep1(profile: &Curve, rail: &Curve, options: &SweepOptions) -> OpsResult<Brep> {
-    if !options.tolerance.is_finite() || options.tolerance <= 0.0 {
-        return Err(OpsError::new(
-            "sweep.tolerance",
-            format!("扫掠容差必须是有限正数，实际 {}", options.tolerance),
-        ));
-    }
+    validate_sweep_options(options)?;
     let scale = combined_scale(profile, rail)?;
     let tolerance = options.tolerance.max(scale * 1e-9);
     let (profile_start, profile_end) = curve_endpoints(profile)?;
@@ -736,25 +1203,44 @@ pub fn sweep1(profile: &Curve, rail: &Curve, options: &SweepOptions) -> OpsResul
     } else {
         None
     };
-    let rail_parameters = track_parameters(rail, options.stations)?;
-    let rail_start = evaluate_any(rail, rail_parameters[0])?;
-    let rail_end = evaluate_any(rail, *rail_parameters.last().unwrap())?;
-    if rail_start.distance_to(rail_end) <= scale * 1e-9 {
-        return Err(OpsError::new(
-            "sweep.closed-rail",
-            "闭合轨道扫掠（带接缝）M4.4 未实现；请拆分轨道或使用 revolve/rail_revolve",
-        ));
+    let rail_parameters = if options.twist.abs() > 0.0 {
+        subdivided_track_parameters(rail, options.stations)?
+    } else {
+        track_parameters(rail, options.stations)?
+    };
+    let mut stations = sample_track(rail, &rail_parameters)?;
+    check_station_steps(&stations, tolerance)?;
+    check_rail_self_intersection(rail, scale, tolerance)?;
+    let closed_rail = stations[0]
+        .point
+        .distance_to(stations[stations.len() - 1].point)
+        <= scale * 1e-9;
+    if closed_rail {
+        if options.closed == ClosedRailPolicy::Reject {
+            return Err(OpsError::new(
+                "sweep.closed-rail",
+                "闭合轨道被 ClosedRailPolicy::Reject 显式拒绝；请拆分轨道或改用 ClosedRailPolicy::Auto",
+            ));
+        }
+        validate_closed_sweep_options(options)?;
+        close_track_seam(&mut stations);
     }
-    let stations = sample_track(rail, &rail_parameters)?;
-    let frames = build_frames(&stations, options.up)?;
+    let mut frames = build_frames(&stations, options.up, closed_rail)?;
+    apply_frame_twist(&mut frames, options.twist);
     let profile_points = sample_curve_points(profile, (scale * 1e-4).max(1e-9))?;
-    check_sweep_fold(&profile_points, &frames, scale)?;
+    let profile_scale = options.scale.max(1.0);
+    check_sweep_fold(&profile_points, &frames, scale, profile_scale)?;
 
     let base = frames[0];
-    let transforms: Vec<Affine> = frames
+    let mut transforms: Vec<Affine> = frames
         .iter()
         .map(|frame| Affine::from_frames(&base, frame))
         .collect();
+    apply_transform_scale(&mut transforms, &frames, options.scale);
+    if closed_rail {
+        // 闭合轨道：末站与首站是同一站，变换必须逐位一致，接缝才是同一条边缘。
+        *transforms.last_mut().unwrap() = Affine::IDENTITY;
+    }
     let start_points: Vec<Point3> = transforms
         .iter()
         .map(|transform| transform.apply(profile_start))
@@ -763,17 +1249,23 @@ pub fn sweep1(profile: &Curve, rail: &Curve, options: &SweepOptions) -> OpsResul
         .iter()
         .map(|transform| transform.apply(profile_end))
         .collect();
-    let cap_planes = match &analysis {
-        Some(analysis) => {
-            let start_plane = PlaneSurface {
-                origin: analysis.origin,
-                normal: analysis.normal,
-                x_axis: analysis.x_axis,
-            };
-            let end_plane = transform_plane(&start_plane, transforms.last().unwrap())?;
-            Some((start_plane, end_plane))
+    // 闭合轨道没有「两端」：要么无缝闭合（闭合 profile），要么是闭合管面
+    // （开放 profile），都不加平面端盖。
+    let cap_planes = if closed_rail {
+        None
+    } else {
+        match &analysis {
+            Some(analysis) => {
+                let start_plane = PlaneSurface {
+                    origin: analysis.origin,
+                    normal: analysis.normal,
+                    x_axis: analysis.x_axis,
+                };
+                let end_plane = transform_plane(&start_plane, transforms.last().unwrap())?;
+                Some((start_plane, end_plane))
+            }
+            None => None,
         }
-        None => None,
     };
     let profile_nurbs = to_nurbs(profile)?;
     let assembly = SweepAssembly {
@@ -785,7 +1277,7 @@ pub fn sweep1(profile: &Curve, rail: &Curve, options: &SweepOptions) -> OpsResul
         end_points,
         closed,
         solid: closed,
-        seam_identical: false,
+        seam_identical: closed_rail,
         surface_override: None,
         v_domain: v_domain_of(&profile_nurbs)?,
         cap_planes,
@@ -808,29 +1300,45 @@ pub fn sweep1(profile: &Curve, rail: &Curve, options: &SweepOptions) -> OpsResul
 
 /* ───────────────────────── sweep2 ───────────────────────── */
 
-/// 双轨扫掠（曲面）：profile 两端分别贴合两条轨道；线性插值标架 + 统一尺度。
+/// 双轨扫掠：profile 的「两轨贴合点」分别落到两条轨道上，线性插值标架 +
+/// 统一尺度。
 ///
-/// 只支持开放 profile（M5 再支持闭合截面按两个贴合点拆分）。两条轨道参数按
-/// 归一化比例同步；轨道交叉/退化、profile 端点不贴合都会返回可读错误。
+/// 开放 profile 的两个端点就是贴合点；闭合 profile 要求曲线经过两条轨道的
+/// 起点（最近点距离 ≤ 贴合容差，否则报 `sweep2.closed-attachment`），再按
+/// 两轨起点弦建立标架。闭合 profile 输出实体：开放轨道加两个平面端盖，
+/// 两条闭合轨道则无缝闭合（环面/管，无端盖）。两条轨道必须同为闭合或同为
+/// 开放（否则 `sweep2.closed-mismatch`）。`up`/`twist`/`scale` 属于 sweep1
+/// 的截面控制，双轨扫掠显式报 `sweep2.option`。
 pub fn sweep2(
     profile: &Curve,
     rail1: &Curve,
     rail2: &Curve,
     options: &SweepOptions,
 ) -> OpsResult<Brep> {
-    if !options.tolerance.is_finite() || options.tolerance <= 0.0 {
-        return Err(OpsError::new("sweep.tolerance", "扫掠容差必须是有限正数"));
+    validate_sweep_options(options)?;
+    if options.up.is_some() {
+        return Err(OpsError::new(
+            "sweep2.option",
+            "双轨扫掠的截面朝向由两条轨道决定，不支持 up；up 仅用于 sweep1",
+        ));
+    }
+    if options.twist.abs() > 1e-12 {
+        return Err(OpsError::new(
+            "sweep2.option",
+            "双轨扫掠的截面朝向由两条轨道决定，不支持 twist；twist 仅用于 sweep1",
+        ));
+    }
+    if (options.scale - 1.0).abs() > 1e-12 {
+        return Err(OpsError::new(
+            "sweep2.option",
+            "双轨扫掠的截面尺度由两轨距离决定，不支持 scale；scale 仅用于 sweep1",
+        ));
     }
     let scale = combined_scale(profile, rail1)?.max(curve_scale(rail2)?);
     let tolerance = options.tolerance.max(scale * 1e-9);
     let (profile_start, profile_end) = curve_endpoints(profile)?;
-    let chord0 = profile_start.distance_to(profile_end);
-    if chord0 <= scale * 1e-9 {
-        return Err(OpsError::new(
-            "sweep2.closed-profile",
-            "sweep2 MVP 只支持开放 profile（两端贴合两条轨道）；闭合截面留给 M5",
-        ));
-    }
+    let profile_closed = profile_start.distance_to(profile_end) <= scale * 1e-9;
+
     let parameters1 = track_parameters(rail1, options.stations)?;
     let parameters2 = track_parameters(rail2, options.stations)?;
     let domain1 =
@@ -839,22 +1347,119 @@ pub fn sweep2(
         any_domain(rail2).ok_or_else(|| OpsError::new("sweep2.rail", "rail2 参数域非法"))?;
     let stations1 = sample_track(rail1, &parameters1)?;
     let stations2 = sample_track(rail2, &parameters2)?;
-    let count = stations1.len().max(stations2.len()).max(2);
-    let attachment_tolerance = tolerance.max(scale * 1e-6);
-    let attach1 = stations1[0].point.distance_to(profile_start);
-    let attach2 = stations2[0].point.distance_to(profile_end);
-    if attach1 > attachment_tolerance || attach2 > attachment_tolerance {
+    check_station_steps(&stations1, tolerance)?;
+    check_station_steps(&stations2, tolerance)?;
+    check_rail_self_intersection(rail1, scale, tolerance)?;
+    check_rail_self_intersection(rail2, scale, tolerance)?;
+    let closed1 = stations1[0]
+        .point
+        .distance_to(stations1[stations1.len() - 1].point)
+        <= scale * 1e-9;
+    let closed2 = stations2[0]
+        .point
+        .distance_to(stations2[stations2.len() - 1].point)
+        <= scale * 1e-9;
+    if closed1 != closed2 {
         return Err(OpsError::new(
-            "sweep2.attachment",
+            "sweep2.closed-mismatch",
             format!(
-                "profile 端点未贴合轨道起点：|A−rail1(0)| = {attach1}，|B−rail2(0)| = {attach2}，容差 {attachment_tolerance}"
+                "两条轨道必须同为闭合或同为开放：rail1 闭合 = {closed1}，rail2 闭合 = {closed2}"
             ),
         ));
     }
+    let closed_rails = closed1;
+    if closed_rails && options.closed == ClosedRailPolicy::Reject {
+        return Err(OpsError::new(
+            "sweep2.closed-rail",
+            "闭合轨道被 ClosedRailPolicy::Reject 显式拒绝；请改用 ClosedRailPolicy::Auto",
+        ));
+    }
+    let count = stations1.len().max(stations2.len()).max(2);
+    let attachment_tolerance = tolerance.max(scale * 1e-6);
+    let a0 = stations1[0].point;
+    let b0 = stations2[0].point;
+    let chord0_vector = b0 - a0;
+    let chord0 = chord0_vector.length();
+    if chord0 <= tolerance {
+        return Err(OpsError::new(
+            "sweep2.degenerate",
+            format!("两条轨道起点重合（弦长 {chord0}），双轨扫掠退化"),
+        ));
+    }
+
+    // 闭合截面的两个贴合点：profile 上离两轨起点最近的点。
+    let closed_anchors = if profile_closed {
+        let profile_nurbs = to_nurbs(profile)?;
+        let hit_a = geom_nurbs::closest_point(
+            &profile_nurbs,
+            a0,
+            geom_nurbs::ProjectionOptions::default(),
+        )?;
+        let hit_b = geom_nurbs::closest_point(
+            &profile_nurbs,
+            b0,
+            geom_nurbs::ProjectionOptions::default(),
+        )?;
+        if hit_a.distance > attachment_tolerance || hit_b.distance > attachment_tolerance {
+            return Err(OpsError::new(
+                "sweep2.closed-attachment",
+                format!(
+                    "闭合截面必须经过两条轨道起点：最近距离 |profile−rail1(0)| = {}，|profile−rail2(0)| = {}，容差 {attachment_tolerance}",
+                    hit_a.distance, hit_b.distance
+                ),
+            ));
+        }
+        if hit_a.point.distance_to(hit_b.point) <= scale * 1e-9 {
+            return Err(OpsError::new(
+                "sweep2.closed-attachment",
+                "闭合截面在两条轨道起点处的贴合点重合，无法确定截面弦",
+            ));
+        }
+        Some((hit_a.point, hit_b.point))
+    } else {
+        let attach1 = a0.distance_to(profile_start);
+        let attach2 = b0.distance_to(profile_end);
+        if attach1 > attachment_tolerance || attach2 > attachment_tolerance {
+            return Err(OpsError::new(
+                "sweep2.attachment",
+                format!(
+                    "profile 端点未贴合轨道起点：|A−rail1(0)| = {attach1}，|B−rail2(0)| = {attach2}，容差 {attachment_tolerance}"
+                ),
+            ));
+        }
+        None
+    };
+
+    let analysis = if profile_closed {
+        let analysis = analyze_planar_profile(profile, None, tolerance)?;
+        if analysis.self_intersects {
+            return Err(OpsError::new(
+                "profile.self-intersection",
+                "profile 在平面内自交，无法生成合法双轨扫掠实体",
+            ));
+        }
+        if analysis.signed_area.abs() <= scale * scale * 1e-12 {
+            return Err(OpsError::new(
+                "profile.degenerate",
+                "profile 围成的面积为零（退化轮廓），无法生成双轨扫掠实体",
+            ));
+        }
+        Some(analysis)
+    } else {
+        None
+    };
 
     let parameter1_at = |fraction: f64| domain1[0] + (domain1[1] - domain1[0]) * fraction;
     let parameter2_at = |fraction: f64| domain2[0] + (domain2[1] - domain2[0]) * fraction;
-    let d0 = (profile_end - profile_start) / chord0;
+    // 闭合轨道：末站与首站是同一站，直接按零参数重算，保证逐位一致。
+    let station_fraction = |index: usize| -> f64 {
+        if closed_rails && index == count - 1 {
+            0.0
+        } else {
+            index as f64 / (count - 1) as f64
+        }
+    };
+    let d0 = chord0_vector / chord0;
     let average_tangent = (stations1[0].tangent + stations2[0].tangent)
         .normalized()
         .ok_or_else(|| {
@@ -875,7 +1480,7 @@ pub fn sweep2(
     let mut start_points = Vec::with_capacity(count);
     let mut end_points = Vec::with_capacity(count);
     for index in 0..count {
-        let fraction = index as f64 / (count - 1) as f64;
+        let fraction = station_fraction(index);
         let a = evaluate_any(rail1, parameter1_at(fraction))?;
         let b = evaluate_any(rail2, parameter2_at(fraction))?;
         let chord = b - a;
@@ -921,29 +1526,40 @@ pub fn sweep2(
             translation: Vec3::ZERO,
             columns,
         };
-        let image = transform.apply(profile_start);
+        let image = transform.apply(a0);
         let transform = Affine {
             translation: a.to_vec3() - image.to_vec3(),
             columns,
         };
-        let mapped_start = transform.apply(profile_start);
-        let mapped_end = transform.apply(profile_end);
+        // 贴合点必须跟随轨道；闭合截面检查两个最近点，开放截面检查端点。
+        let (mapped_start, mapped_end) = match &closed_anchors {
+            Some((anchor_a, anchor_b)) => (transform.apply(*anchor_a), transform.apply(*anchor_b)),
+            None => (transform.apply(profile_start), transform.apply(profile_end)),
+        };
         if mapped_start.distance_to(a) > attachment_tolerance
             || mapped_end.distance_to(b) > attachment_tolerance
         {
             return Err(OpsError::new(
                 "sweep2.attachment",
-                format!("第 {index} 站 profile 端点没有贴合轨道"),
+                format!("第 {index} 站 profile 贴合点没有落到两条轨道上"),
             ));
         }
-        start_points.push(mapped_start);
-        end_points.push(mapped_end);
+        start_points.push(transform.apply(profile_start));
+        end_points.push(transform.apply(profile_end));
         transforms.push(transform);
+    }
+    if closed_rails {
+        // 首末站是同一站：变换与贴合点逐位一致，接缝复用同一条 edge。
+        *transforms.last_mut().unwrap() = Affine::IDENTITY;
+        for points in [&mut start_points, &mut end_points] {
+            let first = points[0];
+            *points.last_mut().unwrap() = first;
+        }
     }
     // 相邻站弦方向翻转检查（用两站轨道点重算）。
     for index in 1..count {
-        let fraction_previous = (index - 1) as f64 / (count - 1) as f64;
-        let fraction = index as f64 / (count - 1) as f64;
+        let fraction_previous = station_fraction(index - 1);
+        let fraction = station_fraction(index);
         let previous = evaluate_any(rail2, parameter2_at(fraction_previous))?
             - evaluate_any(rail1, parameter1_at(fraction_previous))?;
         let current = evaluate_any(rail2, parameter2_at(fraction))?
@@ -959,6 +1575,18 @@ pub fn sweep2(
         }
     }
 
+    let cap_planes = match (&analysis, closed_rails) {
+        (Some(analysis), false) => {
+            let start_plane = PlaneSurface {
+                origin: analysis.origin,
+                normal: analysis.normal,
+                x_axis: analysis.x_axis,
+            };
+            let end_plane = transform_plane(&start_plane, transforms.last().unwrap())?;
+            Some((start_plane, end_plane))
+        }
+        _ => None,
+    };
     let profile_nurbs = to_nurbs(profile)?;
     let assembly = SweepAssembly {
         profile,
@@ -967,12 +1595,12 @@ pub fn sweep2(
         u_span: 1.0,
         start_points,
         end_points,
-        closed: false,
-        solid: false,
-        seam_identical: false,
+        closed: profile_closed,
+        solid: profile_closed,
+        seam_identical: closed_rails,
         surface_override: None,
         v_domain: v_domain_of(&profile_nurbs)?,
-        cap_planes: None,
+        cap_planes,
     };
     assemble_sweep(Builder::new(), &assembly)
 }
@@ -1008,14 +1636,48 @@ pub fn rail_revolve(
             "轨道旋转容差必须是有限正数",
         ));
     }
+    if !options.twist.is_finite() {
+        return Err(OpsError::new(
+            "rail-revolve.twist",
+            format!("轨道旋转的附加扭转角必须是有限数，实际 {}", options.twist),
+        ));
+    }
     let angle = if (TAU - options.angle).abs() <= 1e-12 {
         TAU
     } else {
         options.angle
     };
-    let full = (TAU - angle).abs() <= 1e-12;
+    // twist 是绕轴的附加旋转角：实际扫掠角 = angle + twist。整周（2π）再加
+    // 角度会越过接缝，要求 twist = 0；部分角度则允许正/负 twist 在 (0, 2π]
+    // 内调整扫掠扇区宽度（语义见模块文档）。
+    if (TAU - angle).abs() <= 1e-12 && options.twist.abs() > 1e-12 {
+        return Err(OpsError::new(
+            "rail-revolve.twist",
+            format!(
+                "整周旋转（2π）不能再叠加 twist（实际 {}）：接缝会重叠；请使用部分角度",
+                options.twist
+            ),
+        ));
+    }
+    let effective_angle = angle + options.twist;
+    if !effective_angle.is_finite() || effective_angle <= 0.0 || effective_angle > TAU + 1e-12 {
+        return Err(OpsError::new(
+            "rail-revolve.twist",
+            format!(
+                "angle + twist 必须位于 (0, 2π]：angle = {angle}，twist = {}，实际 {}",
+                options.twist, effective_angle
+            ),
+        ));
+    }
+    let effective_angle = if (TAU - effective_angle).abs() <= 1e-12 {
+        TAU
+    } else {
+        effective_angle
+    };
+    let full = (TAU - effective_angle).abs() <= 1e-12;
     let scale = combined_scale(profile, rail)?;
     let tolerance = options.tolerance.max(scale * 1e-9);
+    check_rail_self_intersection(rail, scale, tolerance)?;
     let (profile_start, profile_end) = curve_endpoints(profile)?;
     let closed = profile_start.distance_to(profile_end) <= scale * 1e-9;
     let samples = sample_curve_points(profile, (scale * 1e-4).max(1e-9))?;
@@ -1129,9 +1791,15 @@ pub fn rail_revolve(
     }
 
     let rail_parameter_at = |fraction: f64| rail_domain[0] + domain_span * fraction.clamp(0.0, 1.0);
+    let rail_point_at = |fraction: f64| -> OpsResult<Point3> {
+        Ok(evaluate_any(rail, rail_parameter_at(fraction))?)
+    };
     let axial_at = |fraction: f64| -> OpsResult<f64> {
-        let point = evaluate_any(rail, rail_parameter_at(fraction))?;
-        Ok((point - axis_origin).dot(axis))
+        Ok((rail_point_at(fraction)? - axis_origin).dot(axis))
+    };
+    let radial_at = |fraction: f64| -> OpsResult<f64> {
+        let relative = rail_point_at(fraction)? - axis_origin;
+        Ok((relative - axis * relative.dot(axis)).length())
     };
     let axial_first = axial_at(0.0)?;
     if axial_first.abs() <= tolerance {
@@ -1142,37 +1810,75 @@ pub fn rail_revolve(
             ),
         ));
     }
+    let radial_first = if options.radial_scale {
+        let value = radial_at(0.0)?;
+        if value <= tolerance {
+            return Err(OpsError::new(
+                "rail-revolve.rail-radial",
+                format!(
+                    "rail 起点径向坐标 {value} 接近 0，无法以 ρ(u)/ρ(0) 定义径向缩放；请把 rail 放到离轴的位置"
+                ),
+            ));
+        }
+        value
+    } else {
+        1.0
+    };
     let mut transforms = Vec::with_capacity(fractions.len());
-    let mut last_scale = 1.0_f64;
+    let mut last_axial_scale = 1.0_f64;
+    let mut last_radial_scale = 1.0_f64;
     for (index, fraction) in fractions.iter().enumerate() {
         if *fraction <= 1e-12 {
             transforms.push(Affine::IDENTITY);
             continue;
         }
-        let axial = axial_at(*fraction)?;
-        let scale_factor = axial / axial_first;
-        if !scale_factor.is_finite() || scale_factor <= 0.0 {
+        let axial_scale_factor = axial_at(*fraction)? / axial_first;
+        if !axial_scale_factor.is_finite() || axial_scale_factor <= 0.0 {
             return Err(OpsError::new(
                 "rail-revolve.rail-axial",
                 format!(
-                    "第 {index} 站 rail 轴向缩放因子 {scale_factor} 非正（rail 穿过参考平面），拒绝生成翻转几何"
+                    "第 {index} 站 rail 轴向缩放因子 {axial_scale_factor} 非正（rail 穿过参考平面），拒绝生成翻转几何"
                 ),
             ));
         }
-        last_scale = scale_factor;
-        transforms.push(axial_scale_rotate_affine(
+        let radial_scale_factor = if options.radial_scale {
+            let value = radial_at(*fraction)? / radial_first;
+            if !value.is_finite() || value <= 0.0 {
+                return Err(OpsError::new(
+                    "rail-revolve.rail-radial",
+                    format!(
+                        "第 {index} 站 rail 径向缩放因子 {value} 非正（rail 穿过轴），拒绝生成翻转几何"
+                    ),
+                ));
+            }
+            value
+        } else {
+            1.0
+        };
+        last_axial_scale = axial_scale_factor;
+        last_radial_scale = radial_scale_factor;
+        transforms.push(scale_rotate_affine(
             axis_origin,
             axis,
-            scale_factor,
-            angle * *fraction,
+            axial_scale_factor,
+            radial_scale_factor,
+            effective_angle * *fraction,
         ));
     }
     if full {
-        if (last_scale - 1.0).abs() > tolerance.max(1e-9) {
+        if (last_axial_scale - 1.0).abs() > tolerance.max(1e-9) {
             return Err(OpsError::new(
                 "rail-revolve.seam",
                 format!(
-                    "整周旋转要求 rail 首末轴向缩放一致（a(1)/a(0) = {last_scale}），否则接缝不闭合"
+                    "整周旋转要求 rail 首末轴向缩放一致（a(1)/a(0) = {last_axial_scale}），否则接缝不闭合"
+                ),
+            ));
+        }
+        if (last_radial_scale - 1.0).abs() > tolerance.max(1e-9) {
+            return Err(OpsError::new(
+                "rail-revolve.seam",
+                format!(
+                    "整周旋转要求 rail 首末径向缩放一致（ρ(1)/ρ(0) = {last_radial_scale}），否则接缝不闭合"
                 ),
             ));
         }
@@ -1212,17 +1918,24 @@ pub fn rail_revolve(
         }
         _ => None,
     };
-    // 轴向缩放在所有站都为 1 时（恒定轴向坐标的 rail），直接用精确的旋转
-    // 解析曲面，避免站网离散带来的体积/面积损失；否则用 NURBS 站网近似。
-    let constant_axial = fractions.iter().all(|fraction| {
+    // 轴向/径向缩放在所有站都为 1、且没有 twist 的**整周**旋转，直接用精确的
+    // 旋转解析曲面，避免站网离散带来的体积/面积损失；否则用 NURBS 站网近似。
+    // （部分角度不能用整周解析曲面，否则 u 域与曲面域不一致。）
+    let constant_scaling = fractions.iter().all(|fraction| {
         if *fraction <= 1e-12 {
             return true;
         }
-        axial_at(*fraction)
+        let axial_ok = axial_at(*fraction)
             .map(|axial| ((axial / axial_first) - 1.0).abs() <= tolerance.max(1e-12))
-            .unwrap_or(false)
+            .unwrap_or(false);
+        let radial_ok = !options.radial_scale
+            || radial_at(*fraction)
+                .map(|radial| ((radial / radial_first) - 1.0).abs() <= tolerance.max(1e-12))
+                .unwrap_or(false);
+        axial_ok && radial_ok
     });
-    let (surface_override, v_domain) = if constant_axial {
+    let use_revolution = full && constant_scaling;
+    let (surface_override, v_domain) = if use_revolution {
         let domain = any_domain(profile)
             .ok_or_else(|| OpsError::new("rail-revolve.profile", "profile 参数域非法"))?;
         (
@@ -1243,7 +1956,7 @@ pub fn rail_revolve(
         profile,
         profile_nurbs: &profile_nurbs,
         transforms,
-        u_span: angle,
+        u_span: effective_angle,
         start_points,
         end_points,
         closed,
@@ -1269,15 +1982,20 @@ pub fn rail_revolve(
     }
 }
 
-/// 「轴向缩放 + 绕轴旋转」的仿射映射：`Q = O + R((p−O) + axis·((k−1)·(p−O)·axis))`。
-fn axial_scale_rotate_affine(
+/// 「轴向/径向缩放 + 绕轴旋转」的仿射映射。
+///
+/// `Q = O + R( axis·(k_a·(p−O)·axis) + k_r·((p−O) − axis·((p−O)·axis)), axis, θ )`。
+fn scale_rotate_affine(
     axis_origin: Point3,
     axis: Vec3,
-    scale_factor: f64,
+    axial_scale: f64,
+    radial_scale: f64,
     angle: f64,
 ) -> Affine {
     let linear = |vector: Vec3| {
-        let scaled = vector + axis * ((scale_factor - 1.0) * axis.dot(vector));
+        let axial = axis.dot(vector);
+        let radial = vector - axis * axial;
+        let scaled = axis * (axial_scale * axial) + radial * radial_scale;
         rotate_about_axis(scaled, axis, angle)
     };
     let columns = [linear(Vec3::X), linear(Vec3::Y), linear(Vec3::Z)];

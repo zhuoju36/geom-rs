@@ -175,7 +175,7 @@ fn sweep1_arbitrary_perpendicular_and_up_parallel() {
 
 #[test]
 fn sweep2_degenerate_and_attachment_errors() {
-    // 闭合 profile 不支持双轨扫掠。
+    // 闭合 profile 必须经过两条轨道起点（M5.3）；圆心在原点的圆不经过。
     let closed_profile = circle_xy(Point3::ORIGIN, 0.5);
     let rail1 = line(Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0));
     let rail2 = line(Point3::new(0.0, 1.0, 0.0), Point3::new(2.0, 1.0, 0.0));
@@ -186,7 +186,7 @@ fn sweep2_degenerate_and_attachment_errors() {
             &rail2,
             &SweepOptions::default()
         )),
-        "sweep2.closed-profile"
+        "sweep2.closed-attachment"
     );
 
     // 开放 profile 端点未贴合轨道起点。

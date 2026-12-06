@@ -66,57 +66,83 @@
 - `solid_volume` 面向 M4.2/M4.4 构造的闭合实体（平面/拉伸/旋转/圆柱/NURBS
   侧面），其它曲面类型返回 `volume.unsupported`；面定向由环方向确定，不依赖
   内部参考点，因此凹体/多壳/空腔/带孔实体都正确（M4.5 修复）；
-- sweep/rail revolve 已在 M4.4 实现（见下节）；实体布尔在 `geom-adv`（M4.3）；
-  不伪造闭合——拓扑不水密时 `validate` 直接报错。
+- sweep/rail revolve 已在 M4.4 实现、M5.3 扩展闭合轨道/闭合截面/径向缩放与
+  扭转（见下节）；实体布尔在 `geom-adv`（M4.3）；不伪造闭合——拓扑不水密时
+  `validate` 直接报错。
 
-## M4.4 状态：sweep1 / sweep2 / rail revolve（已实现）
+## M5.3 状态：高级扫掠（闭合轨道 / 闭合截面 / 径向缩放与扭转 / 自交检测）
 
-在 M4.2 构造之上新增三族扫掠（纯 Rust，不依赖 `geom-mesh`）：
+在 M4.4 的 sweep1 / sweep2 / rail revolve 之上新增（纯 Rust，不依赖
+`geom-mesh`；详细语义与推导见 `docs/m5.3-sweep.md`）：
 
 | API | 行为 |
 |---|---|
-| `sweep1(profile, rail, &SweepOptions)` | 单轨扫掠：`S(u,v)=F(u)(profile(v))`，`u∈[0,1]`。默认平行传输（最小扭转）移动标架；`SweepOptions::up` 用「保持 up」模式。profile 闭合 → 两端平面端盖的封盖实体；开放 → 单张曲面（`solid=closed=false`）|
-| `sweep2(profile, rail1, rail2, &SweepOptions)` | 双轨扫掠（简化 MVP）：profile 两端贴合两轨起点，站位按 `Q=A_i+s_norm·(B_i−A_i)+λ_i(t·U_i+w·V_i)` 线性插值标架 + 统一尺度；只支持开放 profile（闭合截面 `sweep2.closed-profile`）|
-| `rail_revolve(profile, rail, axis_origin, axis_dir, &RailRevolveOptions)` | 轨道旋转：profile 绕轴旋转 `u∈[0,angle]`（默认整周），rail 的**轴向坐标**给出沿轴缩放 `k(u)=a(u)/a(0)`；恒定轴向坐标时 `k≡1`，直接输出精确的 `revolution` 解析曲面（=普通 revolve）；变化的 rail 用 NURBS 站网近似 |
-| `SweepOptions` | `stations`（曲轨站数，默认 48）、`up`、`tolerance` |
-| `RailRevolveOptions` | `stations`、`angle`（弧度）、`tolerance` |
+| `sweep1(profile, rail, &SweepOptions)` | 单轨扫掠：`S(u,v)=F(u)(profile(v))`，`u∈[0,1]`。默认平行传输；`SweepOptions::up` 用「保持 up」模式。**闭合轨道**（`ClosedRailPolicy::Auto`）合并首末站与 seam：闭合 profile → 环面/闭合管实体（无端盖、`naked_edges=0`），开放 profile → `u` 向闭合的单张管面；开放轨道沿用两端平面端盖实体/开放曲面 |
+| `sweep2(profile, rail1, rail2, &SweepOptions)` | 双轨扫掠：profile 的贴合点落到两轨起点，标架按 `Q=A_i+s_norm·(B_i−A_i)+λ_i(t·U_i+w·V_i)` 线性插值。**闭合 profile**：曲线须经过两轨起点（最近点 ≤ 贴合容差），开放轨道封 2 个端盖成实体，两条闭合轨道则无缝闭合；开放 profile 沿用端点贴合 |
+| `rail_revolve(profile, rail, axis_origin, axis_dir, &RailRevolveOptions)` | 轨道旋转：rail 的轴向坐标控制 `k_a(f)=a(f)/a(0)`；`radial_scale=true` 时径向坐标再控制 `k_r(f)=ρ(f)/ρ(0)`；`twist` 是绕轴附加旋转角，实际扫掠角 `W=angle+twist`（显式语义，见下） |
+| `SweepOptions` | `stations`（曲轨站数，默认 48）、`up`、`tolerance`、`twist`（总扭转角，默认 0）、`scale`（终端缩放，默认 1）、`closed`（`ClosedRailPolicy::{Auto, Reject}`） |
+| `RailRevolveOptions` | `stations`、`angle`、`tolerance`、`radial_scale`（默认 false）、`twist`（默认 0） |
 
-站参数规则：`Line` 轨道取 2 站、`Polyline` 取每个顶点（逐段精确）、`Arc`/NURBS
-取自然参数域内均匀 `stations` 站。扫掠曲面沿 u 方向是**一次**插值（站位之间
-直纹），曲轨精度由站数控制；`sweep1`/`sweep2` 的侧面是张量积 NURBS（v 方向
-继承 profile，含有理权重）。
+**闭合轨道语义**：末站与首站合并为同一站；平行传输绕闭合轨道一周的 holonomy
+残差角按站号线性摊回整圈（`up` 模式同样修正），使接缝的 profile 逐点重合；
+u=0/u=1 复用同一条 seam edge。闭合轨道要求 `twist = 0`、终端 `scale = 1`
+（`sweep.closed-twist` / `sweep.closed-scale`），否则接缝两侧不再相同。
+`ClosedRailPolicy::Reject` 保留 M4.4 的 `sweep.closed-rail` / `sweep2.closed-rail`。
 
-拓扑/校验：
+**twist/scale 语义**：`twist` 是绕轨道切向的总扭转角，第 i 站扭
+`twist·i/(n−1)`；`scale` 是 profile 相对轨道点（标架原点）的终端缩放，第 i 站
+`1+(scale−1)·i/(n−1)`。`Line`/`Polyline` 轨道在有 twist 时细分到 `stations` 站
+（否则整段扭转被压进一次旋转插值，中途截面会按 `cos(Δ/2)` 收缩）。
 
-- 闭合 profile 的实体：侧面 + 2 个平面端盖，共享边复用（闭合 profile 的 v=0/v=1
-  边界共用一条 seam edge），输出 `naked_edges = 0` 且 `Brep::validate()`；
-- 整周 `rail_revolve` 强制末站回到首站几何，u=0/angle 的 profile 复用同一条 seam；
-- 显式错误码：`sweep.closed-rail`、`sweep.sharp-corner`（相邻切向 > 45°）、
-  `sweep.degenerate-frame`（零切向/up 平行/标架翻转）、
-  `sweep.self-intersection`（profile 越过曲率中心）、`sweep.open-profile`、
-  `sweep2.attachment`、`sweep2.closed-profile`、`sweep2.degenerate`、
-  `sweep2.flip`、`rail-revolve.axis`、`rail-revolve.angle`、
-  `rail-revolve.coplanar`、`rail-revolve.cross-axis`、`rail-revolve.rail-axial`、
-  `rail-revolve.seam`、`rail-revolve.not-watertight`。
+**sweep2 闭合截面**：profile 必须经过两条轨道起点（曲线上 `closest_point`
+距离 ≤ `max(tolerance, scale·1e-6)`），否则 `sweep2.closed-attachment`；两条轨道
+必须同为闭合或同为开放（`sweep2.closed-mismatch`）。`up/twist/scale` 由 sweep1
+的截面控制定义，sweep2 显式报 `sweep2.option`。
 
-精度/性能（`tests/sweep.rs`；体积/面积对解析值）：
+**rail_revolve 径向缩放/扭转**：`k_a(f)=a(f)/a(0)`；开启 `radial_scale` 时
+`k_r(f)=ρ(f)/ρ(0)`；每站
+`Q = O + R(axis·(k_a·(p−O)·axis) + k_r·((p−O)−axis·a), axis, W·f)`，
+`W = angle + twist`。因为 profile 位于含轴平面内，绕轴的额外旋转等价于把扫掠
+扇区从 `angle` 加宽/收窄到 `W` 并在更宽角域内重分布 rail 缩放——这是本实现
+**显式定义**的 twist 语义。要求 `0 < angle + twist ≤ 2π`；整周 `angle=2π` 时
+不能再叠加 twist（`rail-revolve.twist`）。恒定 `k_a=k_r=1` 的整周旋转仍直接
+输出精确 `revolution` 解析曲面；其余用 NURBS 站网。
 
-- 半径 2 的圆沿 3 长直线扫掠 = 圆柱：体积 `12π`、面积 `20π`（体积 < 1e-6，
-  面积受有理 pcurve 的三角 Gauss 面积口径影响约 1e-4 相对误差）；
-- 1×0.5 矩形沿半径 5、90° 圆弧扫掠 = 等截面管：体积 `A·L = 3.927`（误差 < 2e-3）、
-  面积 = 周长·L + 端盖（误差 < 2e-2）；
-- 恒定轴向 rail 的 rail revolve = 圆柱 `πr²h` / 圆锥 `πr²h/3`（误差 < 1e-6）；
-  整周「腰部」rail（轴向缩放 1→0.5→1）水密闭合；
-- release 实测：sweep1 圆柱 2.54 ms/call、sweep1 矩形沿圆弧 0.12 ms/call、
-  rail_revolve 恒定轴向 0.05 ms/call（均低于 10 ms 目标）。
+**自交检测**（可读错误，不伪造结果）：相邻站步长 ≤ 容差
+（`sweep.degenerate-step`）；相邻切向 > 45°（`sweep.sharp-corner`，闭合轨道
+接缝同规则）；profile（含 `scale` 保守放大）越过轨道曲率中心
+（`sweep.self-intersection`）；轨道折线非相邻线段最近距离 ≤ 容差
+（`sweep.self-intersection`，最多 128 个采样点）；sweep2 另有弦方向翻转
+（`sweep2.flip`）与弦长退化（`sweep2.degenerate`）。
+
+**校验/拓扑**：闭合 profile 实体共享 v seam；闭合轨道再共享 u seam，整条边
+恰好两条 trim、`naked_edges = 0`，返回前 `Brep::validate()`；不水密直接报
+`not-watertight`，不返回伪造实体。新增错误码：`sweep.stations`、
+`sweep.twist`、`sweep.scale`、`sweep.closed-twist`、`sweep.closed-scale`、
+`sweep.degenerate-step`、`sweep2.option`、`sweep2.closed-attachment`、
+`sweep2.closed-mismatch`、`sweep2.closed-rail`、`rail-revolve.twist`、
+`rail-revolve.rail-radial`。
+
+精度/性能（`tests/sweep_m53.rs`，30 个用例；体积/面积对解析值）：
+
+- 半径 3 的圆沿闭合圆轨道 = 环面：体积 `2π²Rr²`（48 站相对误差 < 5e-3）、
+  面积 `4π²Rr`（< 1.5e-2）；闭合 NURBS/48 边形轨道同样水密；
+- 矩形沿闭合圆轨道 = 闭合等截面管：体积 `A·2πR` 相对误差 < 5e-3，单面、无端盖；
+- 开放 profile + 闭合圆轨道 = 无缝管面：面积 `2πRH`（< 1e-2），2 条环形裸边；
+- sweep2 闭合截面 + 双平行直线轨 = 圆柱：体积 `πr²L`（< 1e-6）、面积
+  `2πrL+2πr²`（< 5e-3）；两条同心闭合轨 = 环面（体积 < 3e-3）；
+- rail_revolve 径向缩放扇区/圆锥：`∫ A·k_r²·r_c` 解析对拍（< 1e-3）；
+  整周腰部 `7π/12`（< 1e-2）；twist 扇区 `3π/8`（< 1e-3）；
+- release 实测（普通 `cargo test --release`）：闭合环面、sweep2 闭合截面圆柱、
+  rail_revolve 径向缩放均 < 10 ms/call（具体数值见报告）。
 
 限制：
 
-- 闭合轨道（首末点重合）未实现（`sweep.closed-rail`）；
-- sweep2 只支持开放 profile，且两轨必须同向/不交叉；闭合截面留 M5；
-- `rail_revolve` 的 rail 只影响**轴向缩放**，不做径向缩放/扭转；整周要求
-  `a(1)=a(0)`，否则 `rail-revolve.seam`；
-- 只检测局部折叠（profile 越过曲率中心），远处的整体自交（轨道自身打结）不检测。
+- 轨道自交检测是采样级的（≤128 点），非常短的局部打结可能落在采样点之间；
+- 站间 u 方向仍是一次插值（直纹），曲轨精度由站数控制；
+- 闭合轨道的 twist≠0 / 终端 scale≠1 被拒绝（接缝无法逐点重合）；
+- sweep2 闭合截面必须经过两条轨道起点，不做隐式裁剪/投影；
+- `rail_revolve` 的 twist 是角域语义（W=angle+twist），不是独立扭转自由度。
 
 ## M4.1 状态：面 trim/untrim + split/join/explode + 面内孔（已实现）
 

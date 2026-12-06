@@ -34,5 +34,5 @@ pub use surface_edit::{
     natural_domain_from_polygon, project_curve_to_surface, sample_pcurve, sample_surface_segment,
     CurveProjectionReport, ProjectedSample, ProjectionOptions, UvLoop,
 };
-pub use sweep::{rail_revolve, sweep1, sweep2, RailRevolveOptions, SweepOptions};
+pub use sweep::{rail_revolve, sweep1, sweep2, ClosedRailPolicy, RailRevolveOptions, SweepOptions};
 pub use uv::{SegmentCross, Uv};
