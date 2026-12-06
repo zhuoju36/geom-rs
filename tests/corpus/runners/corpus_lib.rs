@@ -46,12 +46,12 @@ use geom_mesh::{tessellate, TessellationOptions};
 
 use geom_ops::{
     add_circle_hole, add_hole, cap_boundaries, extrude_solid, extrude_surface, face_area,
-    face_natural_domain, face_outer_uv_loop, join_faces, loft_solid, naked_edges, pipe_curve,
-    rail_revolve, revolve_solid, sew_faces, solid_area, solid_volume, split_face, sweep1, sweep2,
-    offset_surface_report, project_curve_to_surface_along, trim_face, untrim_face,
-    AlongProjectionOptions, CapOptions, ClosedMode, HoleOptions,
-    OffsetOptions, OffsetSide, PipeOptions, RailRevolveOptions, SplitDirection, SplitOptions,
-    SplitSpec, SurfaceOffsetOptions, SweepOptions, TrimCurve, TrimOptions, TrimSide,
+    face_natural_domain, face_outer_uv_loop, join_faces, loft_solid, naked_edges,
+    offset_surface_report, pipe_curve, project_curve_to_surface_along, rail_revolve, revolve_solid,
+    sew_faces, solid_area, solid_volume, split_face, sweep1, sweep2, trim_face, untrim_face,
+    AlongProjectionOptions, CapOptions, ClosedMode, HoleOptions, OffsetOptions, OffsetSide,
+    PipeOptions, RailRevolveOptions, SplitDirection, SplitOptions, SplitSpec, SurfaceOffsetOptions,
+    SweepOptions, TrimCurve, TrimOptions, TrimSide,
 };
 
 use geom_adv::{
@@ -1462,10 +1462,7 @@ fn sphere_brep(center: Point3, radius: f64, phase: f64) -> Result<Brep, String> 
                 true,
             ),
         ],
-        Some(NaturalDomain::new(
-            [phase, phase + TAU],
-            [-FRAC_PI_2, 0.0],
-        )),
+        Some(NaturalDomain::new([phase, phase + TAU], [-FRAC_PI_2, 0.0])),
     );
     assembler.finish()
 }
@@ -1693,10 +1690,7 @@ fn eval_nurbs_curve(case: &Case) -> Result<Metrics, CaseFailure> {
         "curve_eval_seeded" => {
             // 固定 seed 的确定性参数组：SplitMix64 与 gen_cases.py 逐位一致。
             let seed = params.get("seed").and_then(Value::as_u64).unwrap_or(0);
-            let count = params
-                .get("count")
-                .and_then(Value::as_u64)
-                .unwrap_or(16) as usize;
+            let count = params.get("count").and_then(Value::as_u64).unwrap_or(16) as usize;
             if count == 0 || count > 4096 {
                 return Err(CaseFailure::new(
                     "case.count",
@@ -1948,9 +1942,8 @@ fn eval_curve_surface(case: &Case) -> Result<Metrics, CaseFailure> {
                 tolerance: optional_number(params, "tolerance").unwrap_or(1e-7),
                 ..AlongProjectionOptions::default()
             };
-            let report =
-                project_curve_to_surface_along(&curve, &surface, direction, &options)
-                    .map_err(ops_error)?;
+            let report = project_curve_to_surface_along(&curve, &surface, direction, &options)
+                .map_err(ops_error)?;
             let selected: Vec<_> = report
                 .samples
                 .iter()
@@ -2760,8 +2753,16 @@ fn eval_boolean(case: &Case) -> Result<Metrics, CaseFailure> {
                 result.report.naked_edges as i64,
             );
             metric_int(&mut metrics, "face_count", result.report.face_count as i64);
-            metric_int(&mut metrics, "nurbs_edges", result.report.nurbs_edges as i64);
-            metric_int(&mut metrics, "nurbs_trims", result.report.nurbs_trims as i64);
+            metric_int(
+                &mut metrics,
+                "nurbs_edges",
+                result.report.nurbs_edges as i64,
+            );
+            metric_int(
+                &mut metrics,
+                "nurbs_trims",
+                result.report.nurbs_trims as i64,
+            );
             metric_int(
                 &mut metrics,
                 "fit_failures",

@@ -3,7 +3,7 @@
 - 模式：`full`
 - 用例：183（pass 179 / fail 0 / error 0 / na 4）
 - 通过率（不含 N/A）：100.00%
-- 总耗时：15330.8 ms
+- 总耗时：12380.5 ms
 - 最大相对误差（数值/点）：6.031e-3
 
 > 参考值由解析公式/OCCT/OpenNURBS 预先算出并入库；不是 geom-rs 自身输出。
@@ -32,14 +32,14 @@
 
 | id | 耗时 (ms) | 状态 |
 |---|---|---|
-| `sew_cap.cap_extruded_ellipse_01` | 4617.5 | pass |
-| `tessellation.torus_01` | 1444.7 | pass |
-| `offset_curve.nurbs_line_01` | 1155.5 | pass |
-| `pipe.stadium_rail_01` | 1084.0 | pass |
-| `tessellation.single_face_parallel_determinism_01` | 810.1 | pass |
-| `sweep.sweep1_nurbs_rail_01` | 648.3 | pass |
-| `curve_surface.arc_sphere_two_hits_01` | 586.0 | pass |
-| `sweep.sweep1_circle_closed_rail_01` | 564.5 | pass |
+| `sew_cap.cap_extruded_ellipse_01` | 3820.9 | pass |
+| `tessellation.torus_01` | 1071.7 | pass |
+| `pipe.stadium_rail_01` | 959.7 | pass |
+| `offset_curve.nurbs_line_01` | 927.6 | pass |
+| `tessellation.single_face_parallel_determinism_01` | 636.0 | pass |
+| `curve_surface.arc_sphere_two_hits_01` | 480.4 | pass |
+| `sweep.sweep1_nurbs_rail_01` | 474.3 | pass |
+| `sweep.sweep1_circle_closed_rail_01` | 398.2 | pass |
 
 ## 失败/错误明细
 

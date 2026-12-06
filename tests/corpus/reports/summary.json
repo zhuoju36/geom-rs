@@ -12,7 +12,7 @@
         "sphere_faces": 0,
         "volume": 0.9800000000000001
       },
-      "elapsedMs": 1.880829,
+      "elapsedMs": 1.400045,
       "error": null,
       "feature": "blend",
       "id": "blend.chamfer_single_01",
@@ -33,7 +33,7 @@
         "sphere_faces": 0,
         "volume": 0.96
       },
-      "elapsedMs": 1.368102,
+      "elapsedMs": 0.919606,
       "error": null,
       "feature": "blend",
       "id": "blend.chamfer_two_01",
@@ -54,7 +54,7 @@
         "sphere_faces": 0,
         "volume": 3.0085840734641023
       },
-      "elapsedMs": 1.613867,
+      "elapsedMs": 1.504641,
       "error": null,
       "feature": "blend",
       "id": "blend.fillet_concave_01",
@@ -75,7 +75,7 @@
         "sphere_faces": 1,
         "volume": 0.9755870138909416
       },
-      "elapsedMs": 2.161388,
+      "elapsedMs": 2.364033,
       "error": null,
       "feature": "blend",
       "id": "blend.fillet_corner_01",
@@ -88,7 +88,7 @@
       "actual": {
         "error_code": "fillet.radius"
       },
-      "elapsedMs": 0.428838,
+      "elapsedMs": 0.43936000000000003,
       "error": "fillet.radius: 圆角半径 0.6 过大：边 11 长度 1，圆角需要 2·r < L",
       "feature": "blend",
       "id": "blend.fillet_radius_too_large_rejected_01",
@@ -109,7 +109,7 @@
         "sphere_faces": 0,
         "volume": 0.991415926535898
       },
-      "elapsedMs": 1.100141,
+      "elapsedMs": 1.005749,
       "error": null,
       "feature": "blend",
       "id": "blend.fillet_single_01",
@@ -130,7 +130,7 @@
         "sphere_faces": 0,
         "volume": 0.9828318530717959
       },
-      "elapsedMs": 1.463589,
+      "elapsedMs": 1.200955,
       "error": null,
       "feature": "blend",
       "id": "blend.fillet_two_01",
@@ -151,7 +151,7 @@
         "sphere_faces": 0,
         "volume": 0.990700587080556
       },
-      "elapsedMs": 5.930745,
+      "elapsedMs": 3.1072729999999997,
       "error": null,
       "feature": "blend",
       "id": "blend.fillet_variable_01",
@@ -172,7 +172,7 @@
         "sphere_faces": 0,
         "volume": 0.4879999999999999
       },
-      "elapsedMs": 1.9755150000000001,
+      "elapsedMs": 1.169586,
       "error": null,
       "feature": "blend",
       "id": "blend.shell_closed_01",
@@ -193,7 +193,7 @@
         "sphere_faces": 0,
         "volume": 0.7280000000000004
       },
-      "elapsedMs": 1.449591,
+      "elapsedMs": 1.550577,
       "error": null,
       "feature": "blend",
       "id": "blend.shell_negative_01",
@@ -214,7 +214,7 @@
         "sphere_faces": 0,
         "volume": 0.42399999999999993
       },
-      "elapsedMs": 1.628365,
+      "elapsedMs": 1.517654,
       "error": null,
       "feature": "blend",
       "id": "blend.shell_open_top_01",
@@ -234,7 +234,7 @@
         "nurbs_trims": 0,
         "volume": 8.196356367380451
       },
-      "elapsedMs": 73.811755,
+      "elapsedMs": 58.66352,
       "error": null,
       "feature": "boolean",
       "id": "boolean.box_cylinder_difference_01",
@@ -254,7 +254,7 @@
         "nurbs_trims": 0,
         "volume": 3.803643632619547
       },
-      "elapsedMs": 81.762308,
+      "elapsedMs": 57.782762,
       "error": null,
       "feature": "boolean",
       "id": "boolean.box_cylinder_intersection_01",
@@ -274,7 +274,7 @@
         "nurbs_trims": 48,
         "volume": 3.8036454773135544
       },
-      "elapsedMs": 131.53413,
+      "elapsedMs": 93.10739799999999,
       "error": null,
       "feature": "boolean",
       "id": "boolean.box_cylinder_intersection_nurbs_fit_01",
@@ -294,7 +294,7 @@
         "nurbs_trims": 0,
         "volume": 12.720247423923775
       },
-      "elapsedMs": 95.108184,
+      "elapsedMs": 70.58605,
       "error": null,
       "feature": "boolean",
       "id": "boolean.box_cylinder_union_01",
@@ -305,60 +305,60 @@
     },
     {
       "actual": {
-        "area": 28.584056651960438,
+        "area": 28.58405665196043,
         "face_count": 7,
         "fit_failures": 0,
         "fit_max_error": 0.0,
         "naked_edges": 0,
         "nurbs_edges": 0,
         "nurbs_trims": 0,
-        "volume": 5.37712651860715
+        "volume": 5.377126518607149
       },
-      "elapsedMs": 77.67009800000001,
+      "elapsedMs": 60.639568999999995,
       "error": null,
       "feature": "boolean",
       "id": "boolean.box_oblique_cylinder_difference_01",
-      "maxRelativeError": 4.7678781470124755e-7,
+      "maxRelativeError": 4.7678781445266736e-7,
       "mismatches": [],
       "reason": "",
       "status": "pass"
     },
     {
       "actual": {
-        "area": 10.98178971821329,
+        "area": 10.981789718213292,
         "face_count": 5,
         "fit_failures": 0,
         "fit_max_error": 0.0,
         "naked_edges": 0,
         "nurbs_edges": 0,
         "nurbs_trims": 0,
-        "volume": 2.6228734813928476
+        "volume": 2.6228734813928485
       },
-      "elapsedMs": 88.54393,
+      "elapsedMs": 59.78105,
       "error": null,
       "feature": "boolean",
       "id": "boolean.box_oblique_cylinder_intersection_01",
-      "maxRelativeError": 8.257453029798959e-7,
+      "maxRelativeError": 8.257453026412681e-7,
       "mismatches": [],
       "reason": "",
       "status": "pass"
     },
     {
       "actual": {
-        "area": 45.43943227331299,
+        "area": 45.43943227331303,
         "face_count": 10,
         "fit_failures": 0,
         "fit_max_error": 0.0,
         "naked_edges": 0,
         "nurbs_edges": 0,
         "nurbs_trims": 0,
-        "volume": 14.424894436251956
+        "volume": 14.424894436251968
       },
-      "elapsedMs": 82.01687100000001,
+      "elapsedMs": 69.44152000000001,
       "error": null,
       "feature": "boolean",
       "id": "boolean.box_oblique_cylinder_union_01",
-      "maxRelativeError": 1.161701191629095e-6,
+      "maxRelativeError": 1.1617011907670795e-6,
       "mismatches": [],
       "reason": "",
       "status": "pass"
@@ -374,7 +374,7 @@
         "nurbs_trims": 0,
         "volume": 0.6666630431867865
       },
-      "elapsedMs": 57.101765,
+      "elapsedMs": 38.153669,
       "error": null,
       "feature": "boolean",
       "id": "boolean.cyl_cyl_steinmetz_01",
@@ -390,7 +390,7 @@
         "naked_edges": 0,
         "volume": 2.0
       },
-      "elapsedMs": 2.966872,
+      "elapsedMs": 2.521558,
       "error": null,
       "feature": "boolean",
       "id": "boolean.planar_difference_01",
@@ -406,7 +406,7 @@
         "naked_edges": 0,
         "volume": 2.0
       },
-      "elapsedMs": 2.63552,
+      "elapsedMs": 2.316738,
       "error": null,
       "feature": "boolean",
       "id": "boolean.planar_intersection_01",
@@ -422,7 +422,7 @@
         "naked_edges": 0,
         "volume": 5.999999999999999
       },
-      "elapsedMs": 3.181841,
+      "elapsedMs": 2.623823,
       "error": null,
       "feature": "boolean",
       "id": "boolean.planar_union_01",
@@ -442,7 +442,7 @@
         "nurbs_trims": 0,
         "volume": 3.354299763309319
       },
-      "elapsedMs": 239.86220699999998,
+      "elapsedMs": 248.847119,
       "error": null,
       "feature": "boolean",
       "id": "boolean.sphere_box_intersection_01",
@@ -462,7 +462,7 @@
         "nurbs_trims": 0,
         "volume": 12.084477042474871
       },
-      "elapsedMs": 277.37989600000003,
+      "elapsedMs": 231.84796799999998,
       "error": null,
       "feature": "boolean",
       "id": "boolean.sphere_box_union_01",
@@ -480,7 +480,7 @@
         "solid": true,
         "volume": 24.00000000000001
       },
-      "elapsedMs": 2.1340920000000003,
+      "elapsedMs": 1.178909,
       "error": null,
       "feature": "construct",
       "id": "construct.extrude_box_01",
@@ -498,7 +498,7 @@
         "solid": true,
         "volume": 62.831853071795855
       },
-      "elapsedMs": 16.360540999999998,
+      "elapsedMs": 9.155265,
       "error": null,
       "feature": "construct",
       "id": "construct.extrude_cylinder_01",
@@ -511,7 +511,7 @@
       "actual": {
         "error_code": "extrude.open-profile"
       },
-      "elapsedMs": 0.055791999999999994,
+      "elapsedMs": 0.021657,
       "error": "extrude.open-profile: 拉伸实体要求 profile 闭合（首末点距离超过容差）",
       "feature": "construct",
       "id": "construct.extrude_open_profile_rejected_01",
@@ -528,7 +528,7 @@
         "naked_edges": 2,
         "solid": false
       },
-      "elapsedMs": 0.882673,
+      "elapsedMs": 0.559882,
       "error": null,
       "feature": "construct",
       "id": "construct.extrude_open_sheet_01",
@@ -541,7 +541,7 @@
       "actual": {
         "error_code": "extrude.vector"
       },
-      "elapsedMs": 0.016097,
+      "elapsedMs": 0.010683,
       "error": "extrude.vector: 拉伸向量不能是零向量",
       "feature": "construct",
       "id": "construct.extrude_zero_vector_rejected_01",
@@ -559,7 +559,7 @@
         "solid": true,
         "volume": 14.572345815751586
       },
-      "elapsedMs": 19.232426,
+      "elapsedMs": 18.223706,
       "error": null,
       "feature": "construct",
       "id": "construct.loft_circles_01",
@@ -577,7 +577,7 @@
         "solid": true,
         "volume": 2.3333333333333335
       },
-      "elapsedMs": 3.695967,
+      "elapsedMs": 2.407737,
       "error": null,
       "feature": "construct",
       "id": "construct.loft_squares_01",
@@ -595,7 +595,7 @@
         "solid": true,
         "volume": 12.566370614359174
       },
-      "elapsedMs": 1.191028,
+      "elapsedMs": 1.029639,
       "error": null,
       "feature": "construct",
       "id": "construct.revolve_cone_01",
@@ -613,7 +613,7 @@
         "solid": true,
         "volume": 62.83185307179588
       },
-      "elapsedMs": 1.434793,
+      "elapsedMs": 1.3159420000000002,
       "error": null,
       "feature": "construct",
       "id": "construct.revolve_cylinder_01",
@@ -631,7 +631,7 @@
         "solid": true,
         "volume": 31.415926535897913
       },
-      "elapsedMs": 1.8722299999999998,
+      "elapsedMs": 1.827071,
       "error": null,
       "feature": "construct",
       "id": "construct.revolve_half_cylinder_01",
@@ -660,7 +660,7 @@
         "transverse_first": true,
         "warnings_nonempty": true
       },
-      "elapsedMs": 585.997986,
+      "elapsedMs": 480.403638,
       "error": null,
       "feature": "curve_surface",
       "id": "curve_surface.arc_sphere_two_hits_01",
@@ -684,7 +684,7 @@
         "transverse_first": true,
         "warnings_nonempty": false
       },
-      "elapsedMs": 0.185773,
+      "elapsedMs": 0.183455,
       "error": null,
       "feature": "curve_surface",
       "id": "curve_surface.bezier_plane_one_hit_01",
@@ -702,7 +702,7 @@
         "transverse_first": false,
         "warnings_nonempty": false
       },
-      "elapsedMs": 2.373558,
+      "elapsedMs": 1.327207,
       "error": null,
       "feature": "curve_surface",
       "id": "curve_surface.line_cylinder_no_hit_01",
@@ -726,7 +726,7 @@
         "transverse_first": false,
         "warnings_nonempty": false
       },
-      "elapsedMs": 15.044231,
+      "elapsedMs": 8.784567000000001,
       "error": null,
       "feature": "curve_surface",
       "id": "curve_surface.line_cylinder_tangent_01",
@@ -755,7 +755,7 @@
         "transverse_first": true,
         "warnings_nonempty": false
       },
-      "elapsedMs": 5.592594,
+      "elapsedMs": 5.157035,
       "error": null,
       "feature": "curve_surface",
       "id": "curve_surface.line_cylinder_two_hits_01",
@@ -781,7 +781,7 @@
         "selected_count": 9,
         "warnings_nonempty": false
       },
-      "elapsedMs": 0.092487,
+      "elapsedMs": 0.087017,
       "error": null,
       "feature": "curve_surface",
       "id": "curve_surface.line_plane_along_diagonal_01",
@@ -807,7 +807,7 @@
         "selected_count": 9,
         "warnings_nonempty": false
       },
-      "elapsedMs": 0.06588999999999999,
+      "elapsedMs": 0.046519,
       "error": null,
       "feature": "curve_surface",
       "id": "curve_surface.line_plane_along_direction_01",
@@ -825,7 +825,7 @@
         "transverse_first": false,
         "warnings_nonempty": true
       },
-      "elapsedMs": 0.06839,
+      "elapsedMs": 0.047102,
       "error": null,
       "feature": "curve_surface",
       "id": "curve_surface.line_plane_coincident_01",
@@ -843,7 +843,7 @@
         "transverse_first": false,
         "warnings_nonempty": false
       },
-      "elapsedMs": 0.037195,
+      "elapsedMs": 0.028164,
       "error": null,
       "feature": "curve_surface",
       "id": "curve_surface.line_plane_parallel_01",
@@ -867,7 +867,7 @@
         "transverse_first": true,
         "warnings_nonempty": false
       },
-      "elapsedMs": 0.113884,
+      "elapsedMs": 0.09255300000000001,
       "error": null,
       "feature": "curve_surface",
       "id": "curve_surface.line_plane_transversal_01",
@@ -891,7 +891,7 @@
         "transverse_first": false,
         "warnings_nonempty": false
       },
-      "elapsedMs": 5.880252,
+      "elapsedMs": 3.181374,
       "error": null,
       "feature": "curve_surface",
       "id": "curve_surface.line_sphere_tangent_01",
@@ -920,7 +920,7 @@
         "transverse_first": true,
         "warnings_nonempty": false
       },
-      "elapsedMs": 2.919279,
+      "elapsedMs": 1.487257,
       "error": null,
       "feature": "curve_surface",
       "id": "curve_surface.line_sphere_two_hits_01",
@@ -949,7 +949,7 @@
         "transverse_first": true,
         "warnings_nonempty": false
       },
-      "elapsedMs": 16.855069,
+      "elapsedMs": 14.322788,
       "error": null,
       "feature": "curve_surface",
       "id": "curve_surface.rational_circle_cylinder_01",
@@ -970,7 +970,7 @@
         "solid": false,
         "valid": true
       },
-      "elapsedMs": 12.381714,
+      "elapsedMs": 14.180705,
       "error": null,
       "feature": "face_edit",
       "id": "face_edit.circle_hole_01",
@@ -987,7 +987,7 @@
         "part_count": 6,
         "total_area": 6.0
       },
-      "elapsedMs": 1.159233,
+      "elapsedMs": 0.8658990000000001,
       "error": null,
       "feature": "face_edit",
       "id": "face_edit.explode_01",
@@ -1008,7 +1008,7 @@
         "solid": false,
         "valid": true
       },
-      "elapsedMs": 0.507726,
+      "elapsedMs": 0.449459,
       "error": null,
       "feature": "face_edit",
       "id": "face_edit.join_roundtrip_01",
@@ -1029,7 +1029,7 @@
         "solid": false,
         "valid": true
       },
-      "elapsedMs": 14.132861,
+      "elapsedMs": 9.886365,
       "error": null,
       "feature": "face_edit",
       "id": "face_edit.solid_hole_01",
@@ -1051,7 +1051,7 @@
         "solid": false,
         "valid": true
       },
-      "elapsedMs": 1.313911,
+      "elapsedMs": 0.819478,
       "error": null,
       "feature": "face_edit",
       "id": "face_edit.solid_split_01",
@@ -1072,7 +1072,7 @@
         "solid": false,
         "valid": true
       },
-      "elapsedMs": 1.5301799999999999,
+      "elapsedMs": 1.062562,
       "error": null,
       "feature": "face_edit",
       "id": "face_edit.solid_split_join_01",
@@ -1092,7 +1092,7 @@
         "solid": false,
         "valid": true
       },
-      "elapsedMs": 1.280316,
+      "elapsedMs": 0.6872029999999999,
       "error": null,
       "feature": "face_edit",
       "id": "face_edit.solid_trim_01",
@@ -1114,7 +1114,7 @@
         "solid": true,
         "valid": true
       },
-      "elapsedMs": 1.586371,
+      "elapsedMs": 1.051685,
       "error": null,
       "feature": "face_edit",
       "id": "face_edit.solid_untrim_01",
@@ -1136,7 +1136,7 @@
         "solid": false,
         "valid": true
       },
-      "elapsedMs": 0.744692,
+      "elapsedMs": 0.304075,
       "error": null,
       "feature": "face_edit",
       "id": "face_edit.split_u_01",
@@ -1157,7 +1157,7 @@
         "solid": false,
         "valid": true
       },
-      "elapsedMs": 0.509027,
+      "elapsedMs": 0.26542200000000005,
       "error": null,
       "feature": "face_edit",
       "id": "face_edit.square_hole_01",
@@ -1177,7 +1177,7 @@
         "solid": false,
         "valid": true
       },
-      "elapsedMs": 0.5089269999999999,
+      "elapsedMs": 0.285526,
       "error": null,
       "feature": "face_edit",
       "id": "face_edit.trim_half_01",
@@ -1197,7 +1197,7 @@
         "solid": false,
         "valid": true
       },
-      "elapsedMs": 0.593214,
+      "elapsedMs": 0.340105,
       "error": null,
       "feature": "face_edit",
       "id": "face_edit.trim_quarter_01",
@@ -1219,7 +1219,7 @@
         "solid": false,
         "valid": true
       },
-      "elapsedMs": 0.5949139999999999,
+      "elapsedMs": 0.413526,
       "error": null,
       "feature": "face_edit",
       "id": "face_edit.untrim_roundtrip_01",
@@ -1230,7 +1230,7 @@
     },
     {
       "actual": {},
-      "elapsedMs": 0.0026,
+      "elapsedMs": 0.001748,
       "error": null,
       "feature": "io_3dm",
       "id": "io_3dm.block_group_userdata_na_01",
@@ -1246,7 +1246,7 @@
         "same_counts": true,
         "trims": 48
       },
-      "elapsedMs": 31.755021000000003,
+      "elapsedMs": 21.801223,
       "error": null,
       "feature": "io_3dm",
       "id": "io_3dm.document_roundtrip_01",
@@ -1263,7 +1263,7 @@
         "gaps": 3,
         "topology_complete": false
       },
-      "elapsedMs": 10.419896999999999,
+      "elapsedMs": 9.211301,
       "error": null,
       "feature": "io_3dm",
       "id": "io_3dm.legacy_faces_only_01",
@@ -1280,7 +1280,7 @@
         "gaps": 0,
         "topology_complete": true
       },
-      "elapsedMs": 1.2707169999999999,
+      "elapsedMs": 1.108499,
       "error": null,
       "feature": "io_3dm",
       "id": "io_3dm.rational_circle_brep_01",
@@ -1296,7 +1296,7 @@
         "same_counts": true,
         "trims": 1
       },
-      "elapsedMs": 1.748348,
+      "elapsedMs": 1.608557,
       "error": null,
       "feature": "io_3dm",
       "id": "io_3dm.rational_circle_document_roundtrip_01",
@@ -1312,7 +1312,7 @@
         "same_counts": true,
         "trims": 1
       },
-      "elapsedMs": 3.3269200000000003,
+      "elapsedMs": 3.406396,
       "error": null,
       "feature": "io_3dm",
       "id": "io_3dm.rational_circle_writeback_roundtrip_01",
@@ -1328,7 +1328,7 @@
         "same_counts": true,
         "trims": 48
       },
-      "elapsedMs": 61.433103,
+      "elapsedMs": 53.659154,
       "error": null,
       "feature": "io_3dm",
       "id": "io_3dm.typed_brep_writeback_roundtrip_01",
@@ -1346,7 +1346,7 @@
         "polyline_curves": 0,
         "warnings_nonempty": true
       },
-      "elapsedMs": 17.412647,
+      "elapsedMs": 16.109167,
       "error": null,
       "feature": "io_3dm",
       "id": "io_3dm.typed_curves_01",
@@ -1369,7 +1369,7 @@
         "valid": true,
         "vertices": 16
       },
-      "elapsedMs": 22.55631,
+      "elapsedMs": 18.84011,
       "error": null,
       "feature": "io_3dm",
       "id": "io_3dm.typed_line_brep_counts_01",
@@ -1385,7 +1385,7 @@
         "same_counts": true,
         "trims": 48
       },
-      "elapsedMs": 57.216845,
+      "elapsedMs": 48.16211,
       "error": null,
       "feature": "io_3dm",
       "id": "io_3dm.writeback_roundtrip_01",
@@ -1407,7 +1407,7 @@
           0.0
         ]
       },
-      "elapsedMs": 0.068449,
+      "elapsedMs": 0.052152,
       "error": null,
       "feature": "nurbs_curve",
       "id": "nurbs_curve.bezier_derivatives_01",
@@ -1424,7 +1424,7 @@
           0.0
         ]
       },
-      "elapsedMs": 0.016718,
+      "elapsedMs": 0.014178999999999999,
       "error": null,
       "feature": "nurbs_curve",
       "id": "nurbs_curve.bezier_eval_01",
@@ -1437,7 +1437,7 @@
       "actual": {
         "length": 2.4221120551369193
       },
-      "elapsedMs": 0.060275,
+      "elapsedMs": 0.09974000000000001,
       "error": null,
       "feature": "nurbs_curve",
       "id": "nurbs_curve.ellipse_arc_length_01",
@@ -1456,7 +1456,7 @@
           0.0
         ]
       },
-      "elapsedMs": 0.028419999999999997,
+      "elapsedMs": 0.028649,
       "error": null,
       "feature": "nurbs_curve",
       "id": "nurbs_curve.ellipse_closest_01",
@@ -1469,7 +1469,7 @@
       "actual": {
         "length": 5.0
       },
-      "elapsedMs": 0.003994,
+      "elapsedMs": 0.003788,
       "error": null,
       "feature": "nurbs_curve",
       "id": "nurbs_curve.line_arc_length_01",
@@ -1491,7 +1491,7 @@
           0.0
         ]
       },
-      "elapsedMs": 0.004643,
+      "elapsedMs": 0.004371,
       "error": null,
       "feature": "nurbs_curve",
       "id": "nurbs_curve.line_derivatives_01",
@@ -1508,7 +1508,7 @@
           3.0
         ]
       },
-      "elapsedMs": 0.003344,
+      "elapsedMs": 0.0035930000000000003,
       "error": null,
       "feature": "nurbs_curve",
       "id": "nurbs_curve.line_eval_01",
@@ -1521,7 +1521,7 @@
       "actual": {
         "length": 2.5707963267948966
       },
-      "elapsedMs": 0.01969,
+      "elapsedMs": 0.018743,
       "error": null,
       "feature": "nurbs_curve",
       "id": "nurbs_curve.polycurve_arc_length_01",
@@ -1540,7 +1540,7 @@
           0.0
         ]
       },
-      "elapsedMs": 0.08302999999999999,
+      "elapsedMs": 0.050792,
       "error": null,
       "feature": "nurbs_curve",
       "id": "nurbs_curve.polycurve_closest_01",
@@ -1557,7 +1557,7 @@
           0.0
         ]
       },
-      "elapsedMs": 0.015602999999999999,
+      "elapsedMs": 0.011071,
       "error": null,
       "feature": "nurbs_curve",
       "id": "nurbs_curve.polycurve_eval_01",
@@ -1570,7 +1570,7 @@
       "actual": {
         "length": 12.566370614359176
       },
-      "elapsedMs": 1.537721,
+      "elapsedMs": 1.817456,
       "error": null,
       "feature": "nurbs_curve",
       "id": "nurbs_curve.rational_circle_arc_length_01",
@@ -1587,7 +1587,7 @@
           0.0
         ]
       },
-      "elapsedMs": 0.026562000000000002,
+      "elapsedMs": 0.027678,
       "error": null,
       "feature": "nurbs_curve",
       "id": "nurbs_curve.rational_circle_eval_01",
@@ -1604,7 +1604,7 @@
         "parameter_sum": 5.322191242385163,
         "point_count": 8
       },
-      "elapsedMs": 0.011238,
+      "elapsedMs": 0.011557,
       "error": null,
       "feature": "nurbs_curve",
       "id": "nurbs_curve.seeded_arc_eval_01",
@@ -1621,7 +1621,7 @@
         "parameter_sum": 9.655441394888172,
         "point_count": 16
       },
-      "elapsedMs": 0.006965,
+      "elapsedMs": 0.023114,
       "error": null,
       "feature": "nurbs_curve",
       "id": "nurbs_curve.seeded_line_eval_01",
@@ -1634,7 +1634,7 @@
       "actual": {
         "typed_kind": "none"
       },
-      "elapsedMs": 0.013930999999999999,
+      "elapsedMs": 0.030397999999999998,
       "error": null,
       "feature": "nurbs_curve",
       "id": "nurbs_curve.typed_free_nurbs_01",
@@ -1647,7 +1647,7 @@
       "actual": {
         "typed_kind": "line"
       },
-      "elapsedMs": 0.005479,
+      "elapsedMs": 0.005633,
       "error": null,
       "feature": "nurbs_curve",
       "id": "nurbs_curve.typed_line_01",
@@ -1660,7 +1660,7 @@
       "actual": {
         "area": 1.0
       },
-      "elapsedMs": 0.290047,
+      "elapsedMs": 0.305143,
       "error": null,
       "feature": "nurbs_surface",
       "id": "nurbs_surface.bilinear_nurbs_area_01",
@@ -1677,7 +1677,7 @@
           0.0
         ]
       },
-      "elapsedMs": 0.022012,
+      "elapsedMs": 0.016218999999999997,
       "error": null,
       "feature": "nurbs_surface",
       "id": "nurbs_surface.bilinear_nurbs_eval_01",
@@ -1709,7 +1709,7 @@
           0.0
         ]
       },
-      "elapsedMs": 0.019782,
+      "elapsedMs": 0.016996,
       "error": null,
       "feature": "nurbs_surface",
       "id": "nurbs_surface.bilinear_nurbs_partials_01",
@@ -1722,7 +1722,7 @@
       "actual": {
         "area": 50.265482457436704
       },
-      "elapsedMs": 0.604055,
+      "elapsedMs": 0.5728960000000001,
       "error": null,
       "feature": "nurbs_surface",
       "id": "nurbs_surface.cylinder_area_01",
@@ -1739,7 +1739,7 @@
         "u0": 0.0,
         "u1": 6.283185307179586
       },
-      "elapsedMs": 0.008916,
+      "elapsedMs": 0.007866999999999999,
       "error": null,
       "feature": "nurbs_surface",
       "id": "nurbs_surface.cylinder_domain_01",
@@ -1756,7 +1756,7 @@
           5.0
         ]
       },
-      "elapsedMs": 0.005665,
+      "elapsedMs": 0.004953,
       "error": null,
       "feature": "nurbs_surface",
       "id": "nurbs_surface.cylinder_eval_01",
@@ -1788,7 +1788,7 @@
           5.0
         ]
       },
-      "elapsedMs": 0.006501,
+      "elapsedMs": 0.005925,
       "error": null,
       "feature": "nurbs_surface",
       "id": "nurbs_surface.cylinder_partials_01",
@@ -1807,7 +1807,7 @@
         "v0": 0.0,
         "v1": 1.0
       },
-      "elapsedMs": 0.04235,
+      "elapsedMs": 0.017676,
       "error": null,
       "feature": "nurbs_surface",
       "id": "nurbs_surface.nurbs_domain_01",
@@ -1820,7 +1820,7 @@
       "actual": {
         "area": 5.999999999999999
       },
-      "elapsedMs": 0.245189,
+      "elapsedMs": 0.21268700000000001,
       "error": null,
       "feature": "nurbs_surface",
       "id": "nurbs_surface.plane_area_01",
@@ -1835,7 +1835,7 @@
         "periodic_u": false,
         "periodic_v": false
       },
-      "elapsedMs": 0.004272,
+      "elapsedMs": 0.0038840000000000003,
       "error": null,
       "feature": "nurbs_surface",
       "id": "nurbs_surface.plane_domain_01",
@@ -1852,7 +1852,7 @@
           3.0
         ]
       },
-      "elapsedMs": 0.004458,
+      "elapsedMs": 0.003691,
       "error": null,
       "feature": "nurbs_surface",
       "id": "nurbs_surface.plane_eval_01",
@@ -1865,7 +1865,7 @@
       "actual": {
         "area": 50.2654824574367
       },
-      "elapsedMs": 12.622836999999999,
+      "elapsedMs": 11.460056,
       "error": null,
       "feature": "nurbs_surface",
       "id": "nurbs_surface.sphere_area_01",
@@ -1884,7 +1884,7 @@
         "v0": -1.5707963267948966,
         "v1": 1.5707963267948966
       },
-      "elapsedMs": 0.022104000000000002,
+      "elapsedMs": 0.009517999999999999,
       "error": null,
       "feature": "nurbs_surface",
       "id": "nurbs_surface.sphere_domain_01",
@@ -1901,7 +1901,7 @@
           0.9999999999999999
         ]
       },
-      "elapsedMs": 0.012537999999999999,
+      "elapsedMs": 0.004273,
       "error": null,
       "feature": "nurbs_surface",
       "id": "nurbs_surface.sphere_eval_01",
@@ -1918,7 +1918,7 @@
           -0.0
         ]
       },
-      "elapsedMs": 0.008358,
+      "elapsedMs": 0.004467,
       "error": null,
       "feature": "nurbs_surface",
       "id": "nurbs_surface.sphere_normal_01",
@@ -1936,7 +1936,7 @@
         "surface_kind": "cylinder",
         "warnings_nonempty": false
       },
-      "elapsedMs": 0.569506,
+      "elapsedMs": 0.365647,
       "error": null,
       "feature": "nurbs_surface",
       "id": "nurbs_surface.surface_offset_cylinder_01",
@@ -1953,7 +1953,7 @@
         "surface_kind": "nurbs",
         "warnings_nonempty": true
       },
-      "elapsedMs": 139.962538,
+      "elapsedMs": 129.292301,
       "error": null,
       "feature": "nurbs_surface",
       "id": "nurbs_surface.surface_offset_nurbs_plane_01",
@@ -1975,7 +1975,7 @@
         "surface_kind": "plane",
         "warnings_nonempty": false
       },
-      "elapsedMs": 0.26747899999999997,
+      "elapsedMs": 0.5054960000000001,
       "error": null,
       "feature": "nurbs_surface",
       "id": "nurbs_surface.surface_offset_plane_01",
@@ -1988,7 +1988,7 @@
       "actual": {
         "area": 118.43525281307227
       },
-      "elapsedMs": 78.695998,
+      "elapsedMs": 67.20888699999999,
       "error": null,
       "feature": "nurbs_surface",
       "id": "nurbs_surface.torus_area_01",
@@ -2005,7 +2005,7 @@
           0.0
         ]
       },
-      "elapsedMs": 0.018853,
+      "elapsedMs": 0.015636,
       "error": null,
       "feature": "nurbs_surface",
       "id": "nurbs_surface.torus_eval_01",
@@ -2025,7 +2025,7 @@
         "length_before": 12.566370614359172,
         "max_error": 0.0
       },
-      "elapsedMs": 10.853022000000001,
+      "elapsedMs": 7.908373999999999,
       "error": null,
       "feature": "offset_curve",
       "id": "offset_curve.circle_inward_01",
@@ -2038,7 +2038,7 @@
       "actual": {
         "error_code": "offset.radius"
       },
-      "elapsedMs": 7.323888,
+      "elapsedMs": 7.266621,
       "error": "offset.radius: 圆弧偏移后半径非正（原半径 2，偏移 3，方向 Left），会退化为自交/反转",
       "feature": "offset_curve",
       "id": "offset_curve.circle_inward_too_far_rejected_01",
@@ -2058,7 +2058,7 @@
         "length_before": 12.566370614359172,
         "max_error": 0.0
       },
-      "elapsedMs": 9.939603,
+      "elapsedMs": 13.952188000000001,
       "error": null,
       "feature": "offset_curve",
       "id": "offset_curve.circle_outward_01",
@@ -2076,7 +2076,7 @@
         "length_before": 4.0,
         "max_error": 0.0
       },
-      "elapsedMs": 0.359703,
+      "elapsedMs": 0.6075670000000001,
       "error": null,
       "feature": "offset_curve",
       "id": "offset_curve.line_left_01",
@@ -2094,7 +2094,7 @@
         "length_before": 3.0000000000000004,
         "max_error": 4.577566798522237e-16
       },
-      "elapsedMs": 1155.4979030000002,
+      "elapsedMs": 927.594264,
       "error": null,
       "feature": "offset_curve",
       "id": "offset_curve.nurbs_line_01",
@@ -2112,7 +2112,7 @@
         "length_before": 7.0,
         "max_error": 0.0
       },
-      "elapsedMs": 0.586781,
+      "elapsedMs": 0.584453,
       "error": null,
       "feature": "offset_curve",
       "id": "offset_curve.open_polyline_01",
@@ -2130,7 +2130,7 @@
         "length_before": 3.141592653589793,
         "max_error": 0.0
       },
-      "elapsedMs": 2.7024589999999997,
+      "elapsedMs": 3.089404,
       "error": null,
       "feature": "offset_curve",
       "id": "offset_curve.quarter_arc_01",
@@ -2150,7 +2150,7 @@
         "length_before": 10.0,
         "max_error": 0.0
       },
-      "elapsedMs": 1.266806,
+      "elapsedMs": 0.881438,
       "error": null,
       "feature": "offset_curve",
       "id": "offset_curve.rectangle_inward_01",
@@ -2170,7 +2170,7 @@
         "length_before": 10.0,
         "max_error": 0.0
       },
-      "elapsedMs": 4.743746,
+      "elapsedMs": 5.2835790000000005,
       "error": null,
       "feature": "offset_curve",
       "id": "offset_curve.rectangle_outward_01",
@@ -2183,7 +2183,7 @@
       "actual": {
         "error_code": "offset.distance"
       },
-      "elapsedMs": 0.011609,
+      "elapsedMs": 0.011264999999999999,
       "error": "offset.distance: 偏移距离必须是有限正数，实际为 0",
       "feature": "offset_curve",
       "id": "offset_curve.zero_distance_rejected_01",
@@ -2199,7 +2199,7 @@
         "u0": 0.0,
         "u1": 6.283185307179586
       },
-      "elapsedMs": 0.010494,
+      "elapsedMs": 0.010586,
       "error": null,
       "feature": "parameterization",
       "id": "parameterization.curve_domain_arc_01",
@@ -2215,7 +2215,7 @@
         "u0": 0.0,
         "u1": 6.283185307179586
       },
-      "elapsedMs": 0.007337000000000001,
+      "elapsedMs": 0.007964,
       "error": null,
       "feature": "parameterization",
       "id": "parameterization.curve_domain_ellipse_01",
@@ -2231,7 +2231,7 @@
         "u0": 0.0,
         "u1": 1.0
       },
-      "elapsedMs": 0.004644,
+      "elapsedMs": 0.004758,
       "error": null,
       "feature": "parameterization",
       "id": "parameterization.curve_domain_line_01",
@@ -2247,7 +2247,7 @@
         "u0": 2.0,
         "u1": 5.0
       },
-      "elapsedMs": 0.019225,
+      "elapsedMs": 0.019812,
       "error": null,
       "feature": "parameterization",
       "id": "parameterization.curve_domain_nurbs_01",
@@ -2267,7 +2267,7 @@
         "u0": 0.0,
         "u1": 1.0
       },
-      "elapsedMs": 0.021454,
+      "elapsedMs": 0.021657,
       "error": null,
       "feature": "parameterization",
       "id": "parameterization.normalize_curve_01",
@@ -2280,7 +2280,7 @@
       "actual": {
         "error_code": "reparameterize.unsupported"
       },
-      "elapsedMs": 0.011331,
+      "elapsedMs": 0.011072,
       "error": "reparameterize.unsupported: 圆弧/椭圆的参数是角度，无法在不改变“角度线性”语义的前提下仿射换域；             需要自由参数化时请先转成 NURBS 再 reparameterize",
       "feature": "parameterization",
       "id": "parameterization.reparameterize_arc_unsupported_01",
@@ -2299,7 +2299,7 @@
         "u0": -1.0,
         "u1": 3.0
       },
-      "elapsedMs": 0.016253,
+      "elapsedMs": 0.028745999999999997,
       "error": null,
       "feature": "parameterization",
       "id": "parameterization.reparameterize_curve_01",
@@ -2320,7 +2320,7 @@
         "v0": 0.0,
         "v1": 2.0
       },
-      "elapsedMs": 0.041236999999999996,
+      "elapsedMs": 0.040595,
       "error": null,
       "feature": "parameterization",
       "id": "parameterization.reparameterize_surface_01",
@@ -2339,7 +2339,7 @@
         "v0": 0.0,
         "v1": 1.0
       },
-      "elapsedMs": 0.017832,
+      "elapsedMs": 0.017481,
       "error": null,
       "feature": "parameterization",
       "id": "parameterization.surface_domain_nurbs_01",
@@ -2357,7 +2357,7 @@
         "natural_u0": 0.0,
         "natural_u1": 1.0
       },
-      "elapsedMs": 0.402053,
+      "elapsedMs": 0.35816899999999996,
       "error": null,
       "feature": "parameterization",
       "id": "parameterization.trimmed_face_domain_01",
@@ -2375,7 +2375,7 @@
         "solid": true,
         "volume": 2.4674011002723404
       },
-      "elapsedMs": 28.212824,
+      "elapsedMs": 24.588688,
       "error": null,
       "feature": "pipe",
       "id": "pipe.arc_capped_01",
@@ -2392,7 +2392,7 @@
         "naked_edges": 2,
         "solid": false
       },
-      "elapsedMs": 12.791775,
+      "elapsedMs": 11.340602,
       "error": null,
       "feature": "pipe",
       "id": "pipe.arc_open_01",
@@ -2410,7 +2410,7 @@
         "solid": true,
         "volume": 59.217626406536134
       },
-      "elapsedMs": 106.155332,
+      "elapsedMs": 101.278766,
       "error": null,
       "feature": "pipe",
       "id": "pipe.circle_torus_01",
@@ -2428,7 +2428,7 @@
         "solid": true,
         "volume": 9.424777960769381
       },
-      "elapsedMs": 1.266528,
+      "elapsedMs": 1.251261,
       "error": null,
       "feature": "pipe",
       "id": "pipe.line_capped_01",
@@ -2445,7 +2445,7 @@
         "naked_edges": 2,
         "solid": false
       },
-      "elapsedMs": 0.197543,
+      "elapsedMs": 0.185786,
       "error": null,
       "feature": "pipe",
       "id": "pipe.line_open_01",
@@ -2456,7 +2456,7 @@
     },
     {
       "actual": {},
-      "elapsedMs": 0.001579,
+      "elapsedMs": 0.0012619999999999999,
       "error": null,
       "feature": "pipe",
       "id": "pipe.miter_pipe_pending_01",
@@ -2474,7 +2474,7 @@
         "solid": true,
         "volume": 7.89568352087149
       },
-      "elapsedMs": 101.01427100000001,
+      "elapsedMs": 119.80577000000001,
       "error": null,
       "feature": "pipe",
       "id": "pipe.nurbs_circle_torus_01",
@@ -2487,7 +2487,7 @@
       "actual": {
         "error_code": "pipe.sharp-corner"
       },
-      "elapsedMs": 0.07522899999999999,
+      "elapsedMs": 0.045742,
       "error": "pipe.sharp-corner: 折线 rail 存在非共线拐点（G0），圆管需要 miter/圆角；请改用 Arc/NURBS 曲线",
       "feature": "pipe",
       "id": "pipe.sharp_corner_rejected_01",
@@ -2505,7 +2505,7 @@
         "solid": true,
         "volume": 19.50507055675526
       },
-      "elapsedMs": 1084.020475,
+      "elapsedMs": 959.6646880000001,
       "error": null,
       "feature": "pipe",
       "id": "pipe.stadium_rail_01",
@@ -2523,7 +2523,7 @@
         "solid": true,
         "volume": 7.330382858376187
       },
-      "elapsedMs": 2.243566,
+      "elapsedMs": 1.140354,
       "error": null,
       "feature": "pipe",
       "id": "pipe.variable_radius_01",
@@ -2536,7 +2536,7 @@
       "actual": {
         "error_code": "pipe.radius"
       },
-      "elapsedMs": 0.015788,
+      "elapsedMs": 0.009226,
       "error": "pipe.radius: 管道半径必须是有限正数，实际 0",
       "feature": "pipe",
       "id": "pipe.zero_radius_rejected_01",
@@ -2554,7 +2554,7 @@
         "solid": true,
         "volume": 24.000000000000014
       },
-      "elapsedMs": 2.040636,
+      "elapsedMs": 1.2869030000000001,
       "error": null,
       "feature": "sew_cap",
       "id": "sew_cap.cap_extruded_box_01",
@@ -2572,7 +2572,7 @@
         "solid": true,
         "volume": 62.831853071795855
       },
-      "elapsedMs": 15.682491,
+      "elapsedMs": 13.522443,
       "error": null,
       "feature": "sew_cap",
       "id": "sew_cap.cap_extruded_cylinder_01",
@@ -2590,7 +2590,7 @@
         "solid": true,
         "volume": 9.42477734067335
       },
-      "elapsedMs": 4617.54514,
+      "elapsedMs": 3820.919044,
       "error": null,
       "feature": "sew_cap",
       "id": "sew_cap.cap_extruded_ellipse_01",
@@ -2608,7 +2608,7 @@
         "solid": true,
         "volume": 5.196152422706632
       },
-      "elapsedMs": 2.2243,
+      "elapsedMs": 3.9655799999999997,
       "error": null,
       "feature": "sew_cap",
       "id": "sew_cap.cap_extruded_hexagon_01",
@@ -2626,7 +2626,7 @@
         "solid": true,
         "volume": 4.755282581475768
       },
-      "elapsedMs": 1.469344,
+      "elapsedMs": 2.75382,
       "error": null,
       "feature": "sew_cap",
       "id": "sew_cap.cap_extruded_pentagon_01",
@@ -2644,7 +2644,7 @@
         "solid": true,
         "volume": 6.0000000000000036
       },
-      "elapsedMs": 1.155899,
+      "elapsedMs": 2.3608800000000003,
       "error": null,
       "feature": "sew_cap",
       "id": "sew_cap.cap_extruded_tilted_rect_01",
@@ -2662,7 +2662,7 @@
         "solid": true,
         "volume": 10.000000000000002
       },
-      "elapsedMs": 1.2481980000000001,
+      "elapsedMs": 1.9944899999999999,
       "error": null,
       "feature": "sew_cap",
       "id": "sew_cap.cap_extruded_trapezoid_01",
@@ -2680,7 +2680,7 @@
         "solid": true,
         "volume": 12.000000000000005
       },
-      "elapsedMs": 1.370774,
+      "elapsedMs": 1.6270200000000001,
       "error": null,
       "feature": "sew_cap",
       "id": "sew_cap.cap_extruded_triangle_01",
@@ -2698,7 +2698,7 @@
         "solid": true,
         "volume": 0.9999999999999999
       },
-      "elapsedMs": 0.689307,
+      "elapsedMs": 1.08081,
       "error": null,
       "feature": "sew_cap",
       "id": "sew_cap.cap_solid_identity_01",
@@ -2709,7 +2709,7 @@
     },
     {
       "actual": {},
-      "elapsedMs": 0.00147,
+      "elapsedMs": 0.00189,
       "error": null,
       "feature": "sew_cap",
       "id": "sew_cap.cap_spherical_surface_pending_01",
@@ -2727,7 +2727,7 @@
         "solid": true,
         "volume": 0.9999999999999999
       },
-      "elapsedMs": 0.967772,
+      "elapsedMs": 1.8117,
       "error": null,
       "feature": "sew_cap",
       "id": "sew_cap.sew_exploded_box_01",
@@ -2738,7 +2738,7 @@
     },
     {
       "actual": {},
-      "elapsedMs": 0.001274,
+      "elapsedMs": 0.00189,
       "error": null,
       "feature": "sew_cap",
       "id": "sew_cap.sew_exploded_cylinder_na_01",
@@ -2765,7 +2765,7 @@
         "supported": true,
         "warnings_nonempty": false
       },
-      "elapsedMs": 0.48266200000000004,
+      "elapsedMs": 0.77733,
       "error": null,
       "feature": "surface_surface",
       "id": "surface_surface.cylinder_plane_circle_01",
@@ -2792,7 +2792,7 @@
         "supported": true,
         "warnings_nonempty": true
       },
-      "elapsedMs": 14.714711,
+      "elapsedMs": 18.30213,
       "error": null,
       "feature": "surface_surface",
       "id": "surface_surface.nurbs_cylinder_plane_01",
@@ -2813,7 +2813,7 @@
         "supported": true,
         "warnings_nonempty": true
       },
-      "elapsedMs": 0.023319000000000003,
+      "elapsedMs": 0.01782,
       "error": null,
       "feature": "surface_surface",
       "id": "surface_surface.plane_plane_coincident_01",
@@ -2840,7 +2840,7 @@
         "supported": true,
         "warnings_nonempty": false
       },
-      "elapsedMs": 0.021164,
+      "elapsedMs": 0.01836,
       "error": null,
       "feature": "surface_surface",
       "id": "surface_surface.plane_plane_line_01",
@@ -2861,7 +2861,7 @@
         "supported": true,
         "warnings_nonempty": true
       },
-      "elapsedMs": 0.017637,
+      "elapsedMs": 0.0153,
       "error": null,
       "feature": "surface_surface",
       "id": "surface_surface.plane_plane_parallel_01",
@@ -2888,7 +2888,7 @@
         "supported": true,
         "warnings_nonempty": false
       },
-      "elapsedMs": 0.407999,
+      "elapsedMs": 0.3861,
       "error": null,
       "feature": "surface_surface",
       "id": "surface_surface.sphere_plane_circle_01",
@@ -2909,7 +2909,7 @@
         "supported": true,
         "warnings_nonempty": true
       },
-      "elapsedMs": 0.019596,
+      "elapsedMs": 0.016290000000000002,
       "error": null,
       "feature": "surface_surface",
       "id": "surface_surface.sphere_plane_no_hit_01",
@@ -2930,7 +2930,7 @@
         "supported": true,
         "warnings_nonempty": true
       },
-      "elapsedMs": 0.01117,
+      "elapsedMs": 0.00945,
       "error": null,
       "feature": "surface_surface",
       "id": "surface_surface.sphere_plane_tangent_01",
@@ -2957,7 +2957,7 @@
         "supported": true,
         "warnings_nonempty": false
       },
-      "elapsedMs": 0.47462699999999997,
+      "elapsedMs": 0.43605,
       "error": null,
       "feature": "surface_surface",
       "id": "surface_surface.sphere_sphere_circle_01",
@@ -2978,7 +2978,7 @@
         "supported": true,
         "warnings_nonempty": true
       },
-      "elapsedMs": 0.010484,
+      "elapsedMs": 0.01233,
       "error": null,
       "feature": "surface_surface",
       "id": "surface_surface.sphere_sphere_tangent_01",
@@ -2996,7 +2996,7 @@
         "solid": true,
         "volume": 0.7852519596803532
       },
-      "elapsedMs": 127.85896999999999,
+      "elapsedMs": 90.52425,
       "error": null,
       "feature": "sweep",
       "id": "sweep.rail_revolve_quarter_01",
@@ -3014,7 +3014,7 @@
         "solid": true,
         "volume": 1.8321360797612205
       },
-      "elapsedMs": 105.46214099999999,
+      "elapsedMs": 81.37989,
       "error": null,
       "feature": "sweep",
       "id": "sweep.rail_revolve_radial_scale_01",
@@ -3032,7 +3032,7 @@
         "solid": true,
         "volume": 14.760349523711895
       },
-      "elapsedMs": 564.4790320000001,
+      "elapsedMs": 398.19303,
       "error": null,
       "feature": "sweep",
       "id": "sweep.sweep1_circle_closed_rail_01",
@@ -3050,7 +3050,7 @@
         "solid": true,
         "volume": 9.424777960769381
       },
-      "elapsedMs": 109.51764,
+      "elapsedMs": 79.2072,
       "error": null,
       "feature": "sweep",
       "id": "sweep.sweep1_circle_line_01",
@@ -3068,7 +3068,7 @@
         "solid": true,
         "volume": 29.32153143350473
       },
-      "elapsedMs": 173.343205,
+      "elapsedMs": 139.03740000000002,
       "error": null,
       "feature": "sweep",
       "id": "sweep.sweep1_circle_scale_line_01",
@@ -3086,7 +3086,7 @@
         "solid": true,
         "volume": 14.760068526817571
       },
-      "elapsedMs": 648.284156,
+      "elapsedMs": 474.26049,
       "error": null,
       "feature": "sweep",
       "id": "sweep.sweep1_nurbs_rail_01",
@@ -3104,7 +3104,7 @@
         "solid": true,
         "volume": 3.141267158997185
       },
-      "elapsedMs": 157.74418400000002,
+      "elapsedMs": 109.89324,
       "error": null,
       "feature": "sweep",
       "id": "sweep.sweep1_square_arc_rail_01",
@@ -3122,7 +3122,7 @@
         "solid": true,
         "volume": 4.000000000000001
       },
-      "elapsedMs": 4.137799,
+      "elapsedMs": 2.6894699999999996,
       "error": null,
       "feature": "sweep",
       "id": "sweep.sweep1_square_line_01",
@@ -3139,7 +3139,7 @@
         "naked_edges": 2,
         "solid": false
       },
-      "elapsedMs": 25.578123,
+      "elapsedMs": 14.16357,
       "error": null,
       "feature": "sweep",
       "id": "sweep.sweep2_annulus_01",
@@ -3157,7 +3157,7 @@
         "solid": true,
         "volume": 12.566370614359162
       },
-      "elapsedMs": 99.365964,
+      "elapsedMs": 83.36970000000001,
       "error": null,
       "feature": "sweep",
       "id": "sweep.sweep2_cylinder_01",
@@ -3182,7 +3182,7 @@
         "triangles": 12,
         "vertices": 8
       },
-      "elapsedMs": 1.543555,
+      "elapsedMs": 1.38456,
       "error": null,
       "feature": "tessellation",
       "id": "tessellation.box_01",
@@ -3207,7 +3207,7 @@
         "triangles": 32768,
         "vertices": 16512
       },
-      "elapsedMs": 381.235698,
+      "elapsedMs": 262.32948,
       "error": null,
       "feature": "tessellation",
       "id": "tessellation.cylinder_01",
@@ -3232,7 +3232,7 @@
         "triangles": 8192,
         "vertices": 4160
       },
-      "elapsedMs": 89.158527,
+      "elapsedMs": 66.49434,
       "error": null,
       "feature": "tessellation",
       "id": "tessellation.cylinder_coarse_01",
@@ -3257,7 +3257,7 @@
         "triangles": 2052,
         "vertices": 1028
       },
-      "elapsedMs": 60.137489,
+      "elapsedMs": 55.910880000000006,
       "error": null,
       "feature": "tessellation",
       "id": "tessellation.extrude_cylinder_01",
@@ -3282,7 +3282,7 @@
         "triangles": 1024,
         "vertices": 1026
       },
-      "elapsedMs": 51.639231,
+      "elapsedMs": 22.06089,
       "error": null,
       "feature": "tessellation",
       "id": "tessellation.extrude_open_arc_01",
@@ -3307,7 +3307,7 @@
         "triangles": 12,
         "vertices": 8
       },
-      "elapsedMs": 1.599415,
+      "elapsedMs": 1.08009,
       "error": null,
       "feature": "tessellation",
       "id": "tessellation.extrude_prism_01",
@@ -3332,7 +3332,7 @@
         "triangles": 2,
         "vertices": 4
       },
-      "elapsedMs": 1.4990430000000001,
+      "elapsedMs": 0.31788,
       "error": null,
       "feature": "tessellation",
       "id": "tessellation.plane_face_01",
@@ -3357,7 +3357,7 @@
         "triangles": 4992,
         "vertices": 2496
       },
-      "elapsedMs": 98.931602,
+      "elapsedMs": 100.28726999999999,
       "error": null,
       "feature": "tessellation",
       "id": "tessellation.revolve_annulus_01",
@@ -3382,7 +3382,7 @@
         "triangles": 2994,
         "vertices": 1500
       },
-      "elapsedMs": 108.614086,
+      "elapsedMs": 89.28945,
       "error": null,
       "feature": "tessellation",
       "id": "tessellation.revolve_cone_01",
@@ -3407,7 +3407,7 @@
         "triangles": 6240,
         "vertices": 3123
       },
-      "elapsedMs": 233.63682899999998,
+      "elapsedMs": 217.534075,
       "error": null,
       "feature": "tessellation",
       "id": "tessellation.revolve_cylinder_01",
@@ -3432,7 +3432,7 @@
         "triangles": 1260,
         "vertices": 632
       },
-      "elapsedMs": 46.28003,
+      "elapsedMs": 42.912407,
       "error": null,
       "feature": "tessellation",
       "id": "tessellation.revolve_half_cylinder_01",
@@ -3455,7 +3455,7 @@
         "triangles": 32512,
         "vertices": 16258
       },
-      "elapsedMs": 810.148824,
+      "elapsedMs": 636.010406,
       "error": null,
       "feature": "tessellation",
       "id": "tessellation.single_face_parallel_determinism_01",
@@ -3480,7 +3480,7 @@
         "triangles": 32512,
         "vertices": 16258
       },
-      "elapsedMs": 373.109291,
+      "elapsedMs": 280.93976100000003,
       "error": null,
       "feature": "tessellation",
       "id": "tessellation.sphere_01",
@@ -3505,7 +3505,7 @@
         "triangles": 131072,
         "vertices": 65536
       },
-      "elapsedMs": 1444.690861,
+      "elapsedMs": 1071.67687,
       "error": null,
       "feature": "tessellation",
       "id": "tessellation.torus_01",
@@ -3516,7 +3516,7 @@
     }
   ],
   "casesDir": "/home/zhuoju36/software-automation/geom-rs/crates/geom-adv/../../tests/corpus/cases",
-  "elapsedMs": 15330.768663,
+  "elapsedMs": 12380.531447,
   "error": 0,
   "fail": 0,
   "features": {

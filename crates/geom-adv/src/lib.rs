@@ -30,7 +30,6 @@ pub mod boolean_curved;
 mod boolean_curved_tests;
 pub mod chamfer;
 mod curved;
-mod nurbs_fit;
 pub mod error;
 pub mod fillet;
 pub mod fillet_corner;
@@ -39,6 +38,7 @@ pub mod fillet_variable;
 mod m5_occt_compare_tests;
 #[cfg(test)]
 mod m5_stress_tests;
+mod nurbs_fit;
 #[cfg(test)]
 mod p3_boolean_perf_tests;
 pub mod planar;
