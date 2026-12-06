@@ -36,7 +36,24 @@
 //!   导入后 `Trim.reversed` 统一成“相对曲线参数方向”（= 该值 XOR edge 递减方向）。
 //!
 //! - 曲面 `kind`：`plane` / `bspline` / `revolution` / `extrusion`；
-//! - 曲线 `kind`：`bspline`（C++ 对所有 2D/3D 曲线先 `GetNurbForm`）；
+//! - 曲线 `kind`：`bspline`（NURBS，权威表示）；R3 起 sidecar 还会在对象末尾
+//!   追加**加法字段** `curveType`（`line`/`arc`/`circle`/`ellipse`/`polyline`/
+//!   `bspline`）与 `typedCurve`（类型参数），`topology.edges[]` 追加
+//!   `typedDomain`（同一区间在类型参数域里的值）：
+//!
+//!   ```json
+//!   {"kind":"bspline", ...,
+//!    "curveType":"arc",
+//!    "typedCurve":{"center":[x,y,z],"normal":[n…],"xAxis":[x…],
+//!                  "radius":r,"startAngle":a0,"endAngle":a1}}
+//!   ```
+//!
+//!   导入时**优先**用 typed 字段建 `Curve::Line/Arc/Ellipse/Polyline`；typed 缺
+//!   失/非法/只覆盖子区间（`domain` 是结点域的真子集）时回退 NURBS。被 edge
+//!   引用的曲线，只有每条 edge 都带 `typedDomain` 才切换（`edge.domain` 必须与
+//!   曲线参数化一致）。回写时类型化曲线写成 `kind:"line"|…` + `typedCurve`
+//!   （不转 NURBS），`edge.domain` 也已是类型参数域，形成类型保真的往返。
+//!
 //! - NURBS 结点为 `distinct knots + multiplicities`（OCCT 口径，端点重数已 +1），
 //!   这里展开成完整结点向量；回写时再压缩。
 //!
@@ -59,7 +76,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::brep::{Brep, Edge, Face, Loop, LoopKind, Shell, Trim, Vertex};
-use crate::curve::{Curve, NurbsCurve};
+use crate::curve::{ArcCurve, Curve, EllipseCurve, LineCurve, NurbsCurve, PolylineCurve};
 use crate::error::ValidationErrors;
 use crate::math::{Point3, Vec3};
 use crate::surface::{ExtrusionSurface, NurbsSurface, PlaneSurface, RevolutionSurface, Surface};
@@ -290,9 +307,12 @@ fn import_topology(topology: &Value, warnings: &[String]) -> Result<ImportedBrep
         let path = format!("topology.surfaces[{index}]");
         brep.surfaces.push(parse_surface(value, &path)?);
     }
+    // 曲线先按“NURBS + 可选 typed”成对建好；等所有 edge 读完再决定用哪一种
+    // （被 edge 引用的曲线只有在每条 edge 都给了 typedDomain 时才能切换参数域）。
+    let mut parsed_curves: Vec<ParsedCurve> = Vec::with_capacity(dto.curves.len());
     for (index, value) in dto.curves.iter().enumerate() {
         let path = format!("topology.curves[{index}]");
-        brep.curves.push(parse_curve(value, &path, 3)?);
+        parsed_curves.push(parse_curve_pair(value, &path, 3)?);
     }
     for (index, value) in dto.vertices.iter().enumerate() {
         let path = format!("topology.vertices[{index}]");
@@ -365,6 +385,21 @@ fn import_topology(topology: &Value, warnings: &[String]) -> Result<ImportedBrep
                 ));
             }
         }
+        if let Some(typed_domain) = value.typed_domain {
+            if !typed_domain[0].is_finite()
+                || !typed_domain[1].is_finite()
+                || typed_domain[0] == typed_domain[1]
+            {
+                return Err(ThreeDmError::invalid(
+                    "edge.typed-domain",
+                    format!("{path}.typedDomain"),
+                    format!(
+                        "edge 的 typedDomain 必须是长度非 0 的有限区间，实际为 [{}, {}]",
+                        typed_domain[0], typed_domain[1]
+                    ),
+                ));
+            }
+        }
         brep.edges.push(Edge {
             curve: value.curve,
             vertex_start: value.vertex_start,
@@ -372,6 +407,55 @@ fn import_topology(topology: &Value, warnings: &[String]) -> Result<ImportedBrep
             tolerance,
             domain: value.domain,
         });
+    }
+
+    /*
+     * 决定每条曲线用 typed 还是 NURBS。
+     *
+     * 规则：被 edge 引用的曲线，**所有**引用它的 edge 都必须带 typedDomain ——
+     * edge.domain 是曲线的参数区间，换参数化就必须换域，否则 trim 方向/子区间
+     * 会错位。任何一条 edge 缺 typedDomain（例如 polyline 边）就整条曲线退回
+     * NURBS：宁可少一个类型，也不能给出参数域自相矛盾的 Brep。
+     */
+    // 曲线最终用哪一种形态：0 = NURBS 兜底，1 = NURBS+typed 切到 typed，
+    // 2 = typed-only（参数域本来就是类型自然域）。
+    let mut curve_mode: Vec<u8> = parsed_curves
+        .iter()
+        .map(|parsed| match parsed {
+            ParsedCurve::Nurbs { typed, .. } => u8::from(typed.is_some()),
+            ParsedCurve::Typed(_) => 2,
+        })
+        .collect();
+    for value in &dto.edges {
+        if value.curve >= curve_mode.len() {
+            continue;
+        }
+        // typed-only 曲线没有 NURBS 兜底，也不需要 typedDomain（domain 本身就是
+        // 类型参数域）。只有“NURBS + typed 替身”才要求每条 edge 都带 typedDomain。
+        if curve_mode[value.curve] == 1 && value.typed_domain.is_none() {
+            curve_mode[value.curve] = 0;
+        }
+    }
+    for (index, parsed) in parsed_curves.into_iter().enumerate() {
+        brep.curves.push(match parsed {
+            ParsedCurve::Typed(curve) => curve,
+            ParsedCurve::Nurbs { nurbs, typed } => {
+                if curve_mode[index] == 1 {
+                    typed.unwrap_or(nurbs)
+                } else {
+                    nurbs
+                }
+            }
+        });
+    }
+    // edge.domain 切到与曲线一致的参数域（NURBS → typed 时换成 typedDomain）。
+    // dto.edges 与 brep.edges 同序（上面按数组顺序 push）。
+    for (index, edge) in brep.edges.iter_mut().enumerate() {
+        if curve_mode.get(edge.curve).copied() == Some(1) {
+            if let Some(domain) = dto.edges.get(index).and_then(|value| value.typed_domain) {
+                edge.domain = Some(domain);
+            }
+        }
     }
 
     for (index, value) in dto.trims.iter().enumerate() {
@@ -987,12 +1071,9 @@ fn curve_default_domain(brep: &Brep, edge: &Edge, path: &str) -> Result<[f64; 2]
     })
 }
 
-/// 曲线参数域；只有 NURBS 有不求值即可确定的结点域。
+/// 曲线自然参数域：类型化曲线用自身定义（角度 / [0,1]），NURBS 用结点域。
 fn curve_parameter_domain(curve: &Curve) -> Option<[f64; 2]> {
-    match curve {
-        Curve::Nurbs(nurbs) => nurbs.knot_domain(),
-        _ => None,
-    }
+    curve.natural_domain()
 }
 
 /// 把中性 Brep 写成紧凑的 3dm sidecar JSON 文本（单行）。
@@ -1260,8 +1341,285 @@ fn decode_homogeneous_pole(
     Ok((point, weight))
 }
 
-fn parse_curve(value: &Value, path: &str, dimension: usize) -> Result<Curve, ThreeDmError> {
+/// 解析 `typedCurve` 里的点/向量：2 元组按 2D 处理（z=0），3 元组按 3D。
+fn typed_point(value: &Value, dimension: usize) -> Option<Point3> {
+    let array = value.as_array()?;
+    if array.len() != 2 && array.len() != 3 {
+        return None;
+    }
+    let x = array[0].as_f64()?;
+    let y = array[1].as_f64()?;
+    let z = if array.len() == 3 {
+        array[2].as_f64()?
+    } else {
+        0.0
+    };
+    if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+        return None;
+    }
+    if dimension == 2 {
+        if z.abs() > 1e-9 {
+            return None;
+        }
+        return Some(Point3::new(x, y, 0.0));
+    }
+    Some(Point3::new(x, y, z))
+}
+
+fn typed_vector(value: &Value, dimension: usize) -> Option<Vec3> {
+    let point = typed_point(value, dimension)?;
+    Some(Vec3::new(point.x, point.y, point.z))
+}
+
+fn typed_unit_vector(value: &Value, dimension: usize) -> Option<Vec3> {
+    typed_vector(value, dimension)?.normalized()
+}
+
+/// 读一个有限标量。
+fn typed_number(object: &Value, key: &str) -> Option<f64> {
+    object.get(key)?.as_f64().filter(|value| value.is_finite())
+}
+
+fn typed_points(value: &Value, dimension: usize) -> Option<Vec<Point3>> {
+    let array = value.as_array()?;
+    if array.len() < 2 {
+        return None;
+    }
+    array
+        .iter()
+        .map(|item| typed_point(item, dimension))
+        .collect()
+}
+
+/// 曲线 JSON 是否就是一个整段（`domain` 缺省或等于结点域）。
+///
+/// typed 参数描述的是**整条**曲线；当 `domain` 是子区间时（trim 只用了曲线的
+/// 一段），直接建 typed 曲线会丢掉“只取一段”的语义，这时必须退回 NURBS。
+fn uses_full_curve_domain(dto: &ThreeDmCurve, knots: &[f64], control_count: usize) -> bool {
+    let Some(domain) = dto.domain else {
+        return true;
+    };
+    let (Some(start), Some(end)) = (knots.get(dto.degree), knots.get(control_count)) else {
+        return false;
+    };
+    let scale = start.abs().max(end.abs()).max(1.0);
+    let tolerance = 1e-9 * scale;
+    (domain[0] - *start).abs() <= tolerance && (domain[1] - *end).abs() <= tolerance
+}
+
+/// 从 `curveType` + `typedCurve` 构造类型化曲线。
+///
+/// 返回 `Ok(None)` 表示“没有可用 typed 信息”（缺字段/字段非法/不是整条曲线），
+/// 调用方退回 NURBS：typed 是**加法信息**，解析失败不应让整份 Brep 变非法。
+fn typed_curve_from_value(
+    value: &Value,
+    path: &str,
+    dimension: usize,
+    dto: &ThreeDmCurve,
+    knots: &[f64],
+    control_count: usize,
+) -> Result<Option<Curve>, ThreeDmError> {
+    let Some(kind) = value.get("curveType").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    if kind == "bspline" || kind == "nurbs" {
+        return Ok(None);
+    }
+    if !uses_full_curve_domain(dto, knots, control_count) {
+        return Ok(None);
+    }
+    let Some(object) = value.get("typedCurve") else {
+        return Ok(None);
+    };
+    typed_curve_from_object(object, kind, path, dimension, dto)
+}
+
+/// 由 `typedCurve` 参数对象 + 类型名构造曲线；字段不合法返回 `Ok(None)`。
+fn typed_curve_from_object(
+    object: &Value,
+    kind: &str,
+    path: &str,
+    dimension: usize,
+    dto: &ThreeDmCurve,
+) -> Result<Option<Curve>, ThreeDmError> {
+    let reversed = dto.reversed;
+    let curve = match kind {
+        "line" => {
+            let (Some(start), Some(end)) = (
+                object
+                    .get("start")
+                    .and_then(|item| typed_point(item, dimension)),
+                object
+                    .get("end")
+                    .and_then(|item| typed_point(item, dimension)),
+            ) else {
+                return Ok(None);
+            };
+            if start == end {
+                return Ok(None);
+            }
+            Curve::Line(LineCurve {
+                reversed,
+                start,
+                end,
+            })
+        }
+        "polyline" => {
+            let Some(points) = object
+                .get("points")
+                .and_then(|item| typed_points(item, dimension))
+            else {
+                return Ok(None);
+            };
+            let closed = object
+                .get("closed")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            Curve::Polyline(PolylineCurve {
+                reversed,
+                points,
+                closed,
+            })
+        }
+        "arc" | "circle" => {
+            let (Some(center), Some(x_axis), Some(radius), Some(start_angle), Some(end_angle)) = (
+                object
+                    .get("center")
+                    .and_then(|item| typed_point(item, dimension)),
+                object
+                    .get("xAxis")
+                    .and_then(|item| typed_unit_vector(item, dimension)),
+                typed_number(object, "radius"),
+                typed_number(object, "startAngle"),
+                typed_number(object, "endAngle"),
+            ) else {
+                return Ok(None);
+            };
+            if radius <= 0.0 || end_angle <= start_angle {
+                return Ok(None);
+            }
+            let normal = object
+                .get("normal")
+                .and_then(|item| typed_unit_vector(item, 3))
+                .unwrap_or(Vec3::Z);
+            if dimension == 2 && (normal.z.abs() - 1.0).abs() > 1e-9 {
+                return Ok(None);
+            }
+            Curve::Arc(ArcCurve {
+                reversed,
+                center,
+                radius,
+                normal: if dimension == 2 { Vec3::Z } else { normal },
+                x_axis,
+                start_angle,
+                end_angle,
+            })
+        }
+        "ellipse" => {
+            let (
+                Some(center),
+                Some(x_axis),
+                Some(major),
+                Some(minor),
+                Some(start_angle),
+                Some(end_angle),
+            ) = (
+                object
+                    .get("center")
+                    .and_then(|item| typed_point(item, dimension)),
+                object
+                    .get("xAxis")
+                    .and_then(|item| typed_unit_vector(item, dimension)),
+                typed_number(object, "majorRadius"),
+                typed_number(object, "minorRadius"),
+                typed_number(object, "startAngle"),
+                typed_number(object, "endAngle"),
+            )
+            else {
+                return Ok(None);
+            };
+            if major <= 0.0 || minor <= 0.0 || minor > major || end_angle <= start_angle {
+                return Ok(None);
+            }
+            let normal = object
+                .get("normal")
+                .and_then(|item| typed_unit_vector(item, 3))
+                .unwrap_or(Vec3::Z);
+            if dimension == 2 && (normal.z.abs() - 1.0).abs() > 1e-9 {
+                return Ok(None);
+            }
+            Curve::Ellipse(EllipseCurve {
+                reversed,
+                center,
+                normal: if dimension == 2 { Vec3::Z } else { normal },
+                x_axis,
+                major_radius: major,
+                minor_radius: minor,
+                start_angle,
+                end_angle,
+            })
+        }
+        _ => return Ok(None),
+    };
+    let _ = path;
+    Ok(Some(curve))
+}
+
+/// 一条曲线的解析结果。
+///
+/// 三种输入形态：
+/// - sidecar `kind:"bspline"` + `curveType`/`typedCurve` 加法字段（NURBS 仍是权威）；
+/// - sidecar `kind:"bspline"` 纯 NURBS（R2 旧行）；
+/// - geom-core 自己回写的 `kind:"line"|"polyline"|"arc"|"ellipse"`（typed-only，
+///   没有 NURBS 字段；`edge.domain` 已经是类型自然参数域）。
+enum ParsedCurve {
+    /// NURBS 表示 + 可能存在的 typed 替身（带 `typedDomain` 时才能切换）。
+    Nurbs { nurbs: Curve, typed: Option<Curve> },
+    /// 直接就是类型化曲线；参数域已经是类型自然域，不再有 NURBS 兜底。
+    Typed(Curve),
+}
+
+/// 解析一条曲线：NURBS 表示（权威） + 可选的类型化表示。
+fn parse_curve_pair(
+    value: &Value,
+    path: &str,
+    dimension: usize,
+) -> Result<ParsedCurve, ThreeDmError> {
     let kind = value_kind(value, path)?;
+    if matches!(kind, "line" | "polyline" | "arc" | "circle" | "ellipse") {
+        // typed-only 回写形态：没有 NURBS 字段，直接按类型参数建曲线。
+        let Some(object) = value.get("typedCurve") else {
+            return Err(ThreeDmError::invalid(
+                "curve.typed-missing",
+                path,
+                format!("kind=\"{kind}\" 的曲线缺少 typedCurve 参数"),
+            ));
+        };
+        let reversed = value
+            .get("reversed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let dto = ThreeDmCurve {
+            degree: 1,
+            poles: Vec::new(),
+            weights: None,
+            knots: Vec::new(),
+            multiplicities: Vec::new(),
+            domain: None,
+            reversed,
+        };
+        let typed = typed_curve_from_object(object, kind, path, dimension, &dto)?;
+        return Ok(match typed {
+            Some(curve) => ParsedCurve::Typed(curve),
+            None => {
+                return Err(ThreeDmError::invalid(
+                    "curve.typed-invalid",
+                    path,
+                    format!("kind=\"{kind}\" 的 typedCurve 参数不合法，无法重建曲线"),
+                ))
+            }
+        });
+    }
     if kind != "bspline" {
         return Err(ThreeDmError::UnsupportedCurve {
             kind: kind.to_string(),
@@ -1345,16 +1703,27 @@ fn parse_curve(value: &Value, path: &str, dimension: usize) -> Result<Curve, Thr
         }
     }
 
-    Ok(Curve::Nurbs(NurbsCurve {
+    let nurbs = Curve::Nurbs(NurbsCurve {
         reversed: dto.reversed,
         degree: dto.degree,
-        knots,
+        knots: knots.clone(),
         control_points,
-        weights: dto.weights.unwrap_or_default(),
+        weights: dto.weights.clone().unwrap_or_default(),
         rational,
         closed: false,
         periodic: false,
-    }))
+    });
+    let typed = typed_curve_from_value(value, path, dimension, &dto, &knots, control_count)?;
+    Ok(ParsedCurve::Nurbs { nurbs, typed })
+}
+
+/// 解析一条曲线：优先用 typed 字段构建 `Line`/`Arc`/`Ellipse`/`Polyline`，
+/// 无 typed（或缺字段/非法/只用了子区间）时回退 NURBS。
+fn parse_curve(value: &Value, path: &str, dimension: usize) -> Result<Curve, ThreeDmError> {
+    Ok(match parse_curve_pair(value, path, dimension)? {
+        ParsedCurve::Nurbs { nurbs, typed } => typed.unwrap_or(nurbs),
+        ParsedCurve::Typed(curve) => curve,
+    })
 }
 
 fn expand_knots(
@@ -1528,12 +1897,173 @@ fn nurbs_surface_to_value(nurbs: &NurbsSurface, path: &str) -> Result<Value, Thr
     Ok(Value::Object(object))
 }
 
+/// 类型化点/向量：`two_dimensional=true` 输出 (u,v)，否则 (x,y,z)。
+fn typed_point_value(point: Point3, two_dimensional: bool) -> Value {
+    if two_dimensional {
+        json!([point.x, point.y])
+    } else {
+        json!([point.x, point.y, point.z])
+    }
+}
+
+fn typed_vector_value(vector: Vec3, two_dimensional: bool) -> Value {
+    if two_dimensional {
+        json!([vector.x, vector.y])
+    } else {
+        json!([vector.x, vector.y, vector.z])
+    }
+}
+
+/// `kind:"line"` 的写回形态。
+fn typed_line_to_value(line: &LineCurve, two_dimensional: bool) -> Result<Value, ThreeDmError> {
+    ensure_finite_point(line.start, "curve.start")?;
+    ensure_finite_point(line.end, "curve.end")?;
+    let mut object = serde_json::Map::new();
+    object.insert("kind".to_string(), json!("line"));
+    object.insert("reversed".to_string(), json!(line.reversed));
+    object.insert(
+        "typedCurve".to_string(),
+        json!({
+            "start": typed_point_value(line.start, two_dimensional),
+            "end": typed_point_value(line.end, two_dimensional),
+        }),
+    );
+    Ok(Value::Object(object))
+}
+
+/// `kind:"polyline"` 的写回形态。
+fn typed_polyline_to_value(
+    polyline: &PolylineCurve,
+    two_dimensional: bool,
+) -> Result<Value, ThreeDmError> {
+    if polyline.points.len() < 2 {
+        return Err(ThreeDmError::invalid(
+            "polyline.points",
+            "curve.points",
+            "折线至少需要 2 个点",
+        ));
+    }
+    let mut points = Vec::with_capacity(polyline.points.len());
+    for point in &polyline.points {
+        ensure_finite_point(*point, "curve.points")?;
+        points.push(typed_point_value(*point, two_dimensional));
+    }
+    let mut object = serde_json::Map::new();
+    object.insert("kind".to_string(), json!("polyline"));
+    object.insert("reversed".to_string(), json!(polyline.reversed));
+    object.insert(
+        "typedCurve".to_string(),
+        json!({ "points": points, "closed": polyline.closed }),
+    );
+    Ok(Value::Object(object))
+}
+
+/// `kind:"arc"` 的写回形态（2D 时省略 normal，隐含 +Z）。
+fn typed_arc_to_value(arc: &ArcCurve, two_dimensional: bool) -> Result<Value, ThreeDmError> {
+    ensure_finite_point(arc.center, "curve.center")?;
+    if arc.radius <= 0.0 || !arc.radius.is_finite() {
+        return Err(ThreeDmError::invalid(
+            "arc.radius",
+            "curve.radius",
+            "圆弧半径必须是有限正数",
+        ));
+    }
+    if !arc.start_angle.is_finite() || arc.end_angle <= arc.start_angle {
+        return Err(ThreeDmError::invalid(
+            "arc.angle",
+            "curve.startAngle",
+            "圆弧角度必须是有限数且 endAngle > startAngle",
+        ));
+    }
+    let mut typed = serde_json::Map::new();
+    typed.insert(
+        "center".to_string(),
+        typed_point_value(arc.center, two_dimensional),
+    );
+    if !two_dimensional {
+        typed.insert("normal".to_string(), typed_vector_value(arc.normal, false));
+    }
+    typed.insert(
+        "xAxis".to_string(),
+        typed_vector_value(arc.x_axis, two_dimensional),
+    );
+    typed.insert("radius".to_string(), json!(arc.radius));
+    typed.insert("startAngle".to_string(), json!(arc.start_angle));
+    typed.insert("endAngle".to_string(), json!(arc.end_angle));
+    let mut object = serde_json::Map::new();
+    object.insert("kind".to_string(), json!("arc"));
+    object.insert("reversed".to_string(), json!(arc.reversed));
+    object.insert("typedCurve".to_string(), Value::Object(typed));
+    Ok(Value::Object(object))
+}
+
+/// `kind:"ellipse"` 的写回形态。
+fn typed_ellipse_to_value(
+    ellipse: &EllipseCurve,
+    two_dimensional: bool,
+) -> Result<Value, ThreeDmError> {
+    ensure_finite_point(ellipse.center, "curve.center")?;
+    if ellipse.major_radius <= 0.0
+        || ellipse.minor_radius <= 0.0
+        || ellipse.minor_radius > ellipse.major_radius
+    {
+        return Err(ThreeDmError::invalid(
+            "ellipse.radius",
+            "curve.majorRadius",
+            "椭圆必须满足 majorRadius >= minorRadius > 0",
+        ));
+    }
+    if !ellipse.start_angle.is_finite() || ellipse.end_angle <= ellipse.start_angle {
+        return Err(ThreeDmError::invalid(
+            "ellipse.angle",
+            "curve.startAngle",
+            "椭圆角度必须是有限数且 endAngle > startAngle",
+        ));
+    }
+    let mut typed = serde_json::Map::new();
+    typed.insert(
+        "center".to_string(),
+        typed_point_value(ellipse.center, two_dimensional),
+    );
+    if !two_dimensional {
+        typed.insert(
+            "normal".to_string(),
+            typed_vector_value(ellipse.normal, false),
+        );
+    }
+    typed.insert(
+        "xAxis".to_string(),
+        typed_vector_value(ellipse.x_axis, two_dimensional),
+    );
+    typed.insert("majorRadius".to_string(), json!(ellipse.major_radius));
+    typed.insert("minorRadius".to_string(), json!(ellipse.minor_radius));
+    typed.insert("startAngle".to_string(), json!(ellipse.start_angle));
+    typed.insert("endAngle".to_string(), json!(ellipse.end_angle));
+    let mut object = serde_json::Map::new();
+    object.insert("kind".to_string(), json!("ellipse"));
+    object.insert("reversed".to_string(), json!(ellipse.reversed));
+    object.insert("typedCurve".to_string(), Value::Object(typed));
+    Ok(Value::Object(object))
+}
+
 fn curve_to_value(curve: &Curve, dimension: usize, path: &str) -> Result<Value, ThreeDmError> {
+    let two_dimensional = dimension == 2;
+    match curve {
+        Curve::Line(line) => return typed_line_to_value(line, two_dimensional),
+        Curve::Polyline(polyline) => return typed_polyline_to_value(polyline, two_dimensional),
+        Curve::Arc(arc) => return typed_arc_to_value(arc, two_dimensional),
+        Curve::Ellipse(ellipse) => return typed_ellipse_to_value(ellipse, two_dimensional),
+        Curve::Nurbs(_) => {}
+        Curve::PolyCurve(_) => {
+            // 复合曲线没有单条 NURBS 表示；3dm 写回通道不接受 polycurve。
+            return Err(ThreeDmError::UnsupportedCurve {
+                kind: curve.kind().to_string(),
+                path: path.to_string(),
+            });
+        }
+    }
     let Curve::Nurbs(nurbs) = curve else {
-        return Err(ThreeDmError::UnsupportedCurve {
-            kind: curve.kind().to_string(),
-            path: path.to_string(),
-        });
+        unreachable!("上面已处理所有非 NURBS 变体");
     };
     let expected = nurbs
         .control_points
@@ -1699,9 +2229,14 @@ struct ThreeDmTopoEdge {
     vertex_end: Option<usize>,
     #[serde(default)]
     tolerance: Option<f64>,
-    /// 按 edge 方向排列（递减表示与曲线参数反向）。
+    /// 按 edge 方向排列（递减表示与曲线参数反向）；**NURBS 参数空间**。
     #[serde(default)]
     domain: Option<[f64; 2]>,
+    /// R3：同一区间在曲线**类型自然参数域**里的值（线段 [0,1]、圆弧/椭圆角度）。
+    /// 只有 curveType 为 line/arc/circle/ellipse 时才由 sidecar 输出；消费方用
+    /// typed 曲线时改用它，退回 NURBS 时继续用 `domain`。
+    #[serde(rename = "typedDomain", default)]
+    typed_domain: Option<[f64; 2]>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1860,6 +2395,489 @@ struct ThreeDmExtrusion {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /* ───────────────── R3 类型化曲线 IO ───────────────── */
+
+    /// sidecar 风格直线曲线：NURBS + 可选 typed 字段。
+    fn line_curve(start: [f64; 3], end: [f64; 3], typed: bool) -> Value {
+        let mut object = json!({
+            "kind": "bspline",
+            "degree": 1,
+            "poles": [start, end],
+            "knots": [0.0, 1.0],
+            "multiplicities": [2, 2],
+            "domain": [0.0, 1.0],
+            "reversed": false,
+        });
+        if typed {
+            object["curveType"] = json!("line");
+            object["typedCurve"] = json!({ "start": start, "end": end });
+        }
+        object
+    }
+
+    fn line_2d(start: [f64; 2], end: [f64; 2]) -> Value {
+        json!({
+            "kind": "bspline",
+            "degree": 1,
+            "poles": [start, end],
+            "knots": [0.0, 1.0],
+            "multiplicities": [2, 2],
+            "domain": [0.0, 1.0],
+            "reversed": false,
+        })
+    }
+
+    /// 方形单面 Brep：4 条 3D 边 + 4 条 2D trim，可选择带 typed 字段。
+    fn square_brep(typed: bool) -> Value {
+        let corners = [
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 10.0, 0.0],
+            [0.0, 10.0, 0.0],
+        ];
+        let curves3d: Vec<Value> = (0..4)
+            .map(|index| line_curve(corners[index], corners[(index + 1) % 4], typed))
+            .collect();
+        let uv = [[0.0, 0.0], [5.0, 0.0], [5.0, 5.0], [0.0, 5.0]];
+        let curves2d: Vec<Value> = (0..4)
+            .map(|index| line_2d(uv[index], uv[(index + 1) % 4]))
+            .collect();
+        let vertices: Vec<Value> = corners
+            .iter()
+            .map(|point| json!({ "point": point, "tolerance": 1e-6 }))
+            .collect();
+        let edges: Vec<Value> = (0..4)
+            .map(|index| {
+                let mut edge = json!({
+                    "curve": index,
+                    "vertexStart": index,
+                    "vertexEnd": (index + 1) % 4,
+                    "tolerance": 1e-6,
+                    "domain": [0.0, 1.0],
+                });
+                if typed {
+                    edge["typedDomain"] = json!([0.0, 1.0]);
+                }
+                edge
+            })
+            .collect();
+        let trims: Vec<Value> = (0..4)
+            .map(|index| {
+                json!({
+                    "curve2d": curves2d[index],
+                    "curve3d": index,
+                    "edge": index,
+                    "reversed": false,
+                    "tolerance": 1e-6,
+                })
+            })
+            .collect();
+        json!({
+            "kind": "brep",
+            "id": "11111111-1111-1111-1111-111111111111",
+            "topology": {
+                "surfaces": [{
+                    "kind": "plane",
+                    "origin": [0.0, 0.0, 0.0],
+                    "normal": [0.0, 0.0, 1.0],
+                    "xAxis": [1.0, 0.0, 0.0],
+                }],
+                "curves": curves3d,
+                "vertices": vertices,
+                "edges": edges,
+                "trims": trims,
+                "loops": [{ "kind": "outer", "trims": [0, 1, 2, 3] }],
+                "faces": [{ "surface": 0, "loops": [0], "orientation": "forward" }],
+                "shells": [{ "faces": [0], "closed": false }],
+                "flags": { "closed": false, "solid": false, "periodicU": false, "periodicV": false },
+            },
+            "warnings": [],
+        })
+    }
+
+    fn assert_point_close(actual: Point3, expected: Point3, message: &str) {
+        assert!(
+            actual.distance_to(expected) <= 1e-12,
+            "{message}: {actual:?} vs {expected:?}"
+        );
+    }
+
+    #[test]
+    fn typed_lines_build_typed_curves_and_roundtrip() {
+        let value = square_brep(true);
+        let imported = import_value(&value).expect("typed 方形单面应能导入");
+        for (index, curve) in imported.brep.curves.iter().take(4).enumerate() {
+            assert!(
+                matches!(curve, Curve::Line(_)),
+                "curves[{index}] 应是 Line，实际 {}",
+                curve.kind()
+            );
+        }
+        for (index, edge) in imported.brep.edges.iter().enumerate() {
+            assert_eq!(
+                edge.domain,
+                Some([0.0, 1.0]),
+                "edges[{index}] 域应来自 typedDomain"
+            );
+        }
+
+        // 回写：类型化曲线直接写 typed 形态（不转 NURBS），再读回来类型不变。
+        let exported = to_three_dm_value(&imported.brep).expect("typed Brep 应能回写");
+        let curves = exported["topology"]["curves"]
+            .as_array()
+            .expect("curves 数组");
+        assert_eq!(curves.len(), 4);
+        for curve in curves {
+            assert_eq!(curve["kind"], json!("line"), "回写应是 typed-only line");
+        }
+        let reimported = import_value(&exported).expect("typed-only 回写应能再读");
+        assert_eq!(reimported.brep.curves.len(), imported.brep.curves.len());
+        for (before, after) in imported
+            .brep
+            .curves
+            .iter()
+            .take(4)
+            .zip(reimported.brep.curves.iter())
+        {
+            let (Curve::Line(before), Curve::Line(after)) = (before, after) else {
+                panic!("类型在回写往返里丢失：{} → {}", before.kind(), after.kind());
+            };
+            assert_point_close(after.start, before.start, "line.start");
+            assert_point_close(after.end, before.end, "line.end");
+        }
+        for (index, edge) in reimported.brep.edges.iter().enumerate() {
+            assert_eq!(
+                edge.domain, imported.brep.edges[index].domain,
+                "edges[{index}].domain"
+            );
+        }
+    }
+
+    #[test]
+    fn nurbs_only_rows_fall_back_to_nurbs() {
+        let value = square_brep(false);
+        let imported = import_value(&value).expect("纯 NURBS 方形单面应能导入");
+        for curve in &imported.brep.curves {
+            assert!(matches!(curve, Curve::Nurbs(_)), "无 typed 时必须是 NURBS");
+        }
+        let exported = to_three_dm_value(&imported.brep).expect("NURBS 回写");
+        assert_eq!(exported["topology"]["curves"][0]["kind"], json!("bspline"));
+    }
+
+    /// 四分之一圆弧的精确有理二次 NURBS（角度 [a0, a1]，扫角 π/2）。
+    fn quarter_arc(center: [f64; 3], radius: f64, a0: f64) -> Value {
+        let a1 = a0 + std::f64::consts::FRAC_PI_2;
+        let mid = 0.5 * (a0 + a1);
+        let weight = std::f64::consts::FRAC_PI_4.cos();
+        let point = |angle: f64| {
+            [
+                center[0] + radius * angle.cos(),
+                center[1] + radius * angle.sin(),
+                center[2],
+            ]
+        };
+        let tangent = |angle: f64| {
+            [
+                center[0] + radius * angle.cos() / weight,
+                center[1] + radius * angle.sin() / weight,
+                center[2],
+            ]
+        };
+        json!({
+            "kind": "bspline",
+            "degree": 2,
+            "poles": [point(a0), tangent(mid), point(a1)],
+            "weights": [1.0, weight, 1.0],
+            "knots": [0.0, 1.0],
+            "multiplicities": [3, 3],
+            "domain": [0.0, 1.0],
+            "reversed": false,
+            "curveType": "arc",
+            "typedCurve": {
+                "center": center,
+                "normal": [0.0, 0.0, 1.0],
+                "xAxis": [1.0, 0.0, 0.0],
+                "radius": radius,
+                "startAngle": a0,
+                "endAngle": a1,
+            },
+        })
+    }
+
+    /// 圆盘单面：外环 = 4 段四分之一弧（typed），用于验证角度参数域换算。
+    fn disk_brep() -> Value {
+        let radius = 2.0;
+        let angles = [
+            0.0,
+            std::f64::consts::FRAC_PI_2,
+            std::f64::consts::PI,
+            1.5 * std::f64::consts::PI,
+        ];
+        let curve = |index: usize| quarter_arc([0.0, 0.0, 0.0], radius, angles[index]);
+        let point = |angle: f64| [radius * angle.cos(), radius * angle.sin(), 0.0];
+        let vertices: Vec<Value> = angles
+            .iter()
+            .map(|angle| json!({ "point": point(*angle), "tolerance": 1e-6 }))
+            .collect();
+        // 2D trim 用 uv 平面上的同一段弧（这里用折线近似即可，导入只校验结构）。
+        let trim_curve = |index: usize| {
+            let start = point(angles[index]);
+            let end = point(angles[(index + 1) % 4]);
+            json!({
+                "kind": "bspline",
+                "degree": 1,
+                "poles": [[start[0], start[1]], [end[0], end[1]]],
+                "knots": [0.0, 1.0],
+                "multiplicities": [2, 2],
+                "domain": [0.0, 1.0],
+                "reversed": false,
+            })
+        };
+        let edges: Vec<Value> = (0..4)
+            .map(|index| {
+                json!({
+                    "curve": index,
+                    "vertexStart": index,
+                    "vertexEnd": (index + 1) % 4,
+                    "tolerance": 1e-6,
+                    "domain": [0.0, 1.0],
+                    "typedDomain": [angles[index], angles[index] + std::f64::consts::FRAC_PI_2],
+                })
+            })
+            .collect();
+        let trims: Vec<Value> = (0..4)
+            .map(|index| {
+                json!({
+                    "curve2d": trim_curve(index),
+                    "curve3d": index,
+                    "edge": index,
+                    "reversed": false,
+                    "tolerance": 1e-6,
+                })
+            })
+            .collect();
+        json!({
+            "kind": "brep",
+            "id": "22222222-2222-2222-2222-222222222222",
+            "topology": {
+                "surfaces": [{
+                    "kind": "plane",
+                    "origin": [0.0, 0.0, 0.0],
+                    "normal": [0.0, 0.0, 1.0],
+                    "xAxis": [1.0, 0.0, 0.0],
+                }],
+                "curves": (0..4).map(curve).collect::<Vec<Value>>(),
+                "vertices": vertices,
+                "edges": edges,
+                "trims": trims,
+                "loops": [{ "kind": "outer", "trims": [0, 1, 2, 3] }],
+                "faces": [{ "surface": 0, "loops": [0], "orientation": "forward" }],
+                "shells": [{ "faces": [0], "closed": false }],
+                "flags": { "closed": false, "solid": false, "periodicU": false, "periodicV": false },
+            },
+            "warnings": [],
+        })
+    }
+
+    #[test]
+    fn typed_arcs_use_angle_domains_and_roundtrip() {
+        let value = disk_brep();
+        let imported = import_value(&value).expect("typed 圆弧面应能导入");
+        let pi = std::f64::consts::PI;
+        let angles = [0.0, 0.5 * pi, pi, 1.5 * pi];
+        for (index, curve) in imported.brep.curves.iter().take(4).enumerate() {
+            let Curve::Arc(arc) = curve else {
+                panic!("curves[{index}] 应是 Arc，实际 {}", curve.kind());
+            };
+            assert!((arc.radius - 2.0).abs() <= 1e-12);
+            assert!((arc.start_angle - angles[index]).abs() <= 1e-12);
+            assert!((arc.end_angle - (angles[index] + 0.5 * pi)).abs() <= 1e-12);
+        }
+        // edge 域从 NURBS 参数（[0,1]）换成了角度参数域。
+        for (index, edge) in imported.brep.edges.iter().enumerate() {
+            let domain = edge.domain.expect("edge 应有 domain");
+            assert!(
+                (domain[0] - angles[index]).abs() <= 1e-12,
+                "edges[{index}] {domain:?}"
+            );
+            assert!(
+                (domain[1] - (angles[index] + 0.5 * pi)).abs() <= 1e-12,
+                "edges[{index}] {domain:?}"
+            );
+        }
+
+        let exported = to_three_dm_value(&imported.brep).expect("typed 圆弧回写");
+        assert_eq!(exported["topology"]["curves"][0]["kind"], json!("arc"));
+        let reimported = import_value(&exported).expect("typed-only arc 再读");
+        for (before, after) in imported
+            .brep
+            .curves
+            .iter()
+            .take(4)
+            .zip(reimported.brep.curves.iter())
+        {
+            let (Curve::Arc(before), Curve::Arc(after)) = (before, after) else {
+                panic!("圆弧类型在回写里丢失");
+            };
+            assert_point_close(after.center, before.center, "arc.center");
+            assert!((after.radius - before.radius).abs() <= 1e-12);
+            assert!((after.start_angle - before.start_angle).abs() <= 1e-12);
+            assert!((after.end_angle - before.end_angle).abs() <= 1e-12);
+            assert!((after.x_axis.x - before.x_axis.x).abs() <= 1e-12);
+        }
+        for (index, edge) in reimported.brep.edges.iter().enumerate() {
+            assert_eq!(
+                edge.domain, imported.brep.edges[index].domain,
+                "edges[{index}]"
+            );
+        }
+    }
+
+    /// 整椭圆的精确有理二次 NURBS（4 段 × 90°，9 个控制点）。
+    fn full_ellipse_nurbs() -> Value {
+        let major = 3.0;
+        let minor = 2.0;
+        let weight = std::f64::consts::FRAC_PI_4.cos();
+        let quadrant = std::f64::consts::FRAC_PI_2;
+        let mut poles = Vec::new();
+        let mut weights = Vec::new();
+        for span in 0..4 {
+            let a0 = span as f64 * quadrant;
+            let a1 = a0 + quadrant;
+            let mid = 0.5 * (a0 + a1);
+            let point = |angle: f64| [major * angle.cos(), minor * angle.sin(), 0.0];
+            let tangent = |angle: f64| {
+                [
+                    major * angle.cos() / weight,
+                    minor * angle.sin() / weight,
+                    0.0,
+                ]
+            };
+            if span == 0 {
+                poles.push(point(a0));
+                weights.push(1.0);
+            }
+            poles.push(tangent(mid));
+            weights.push(weight);
+            poles.push(point(a1));
+            weights.push(1.0);
+        }
+        json!({
+            "kind": "bspline",
+            "degree": 2,
+            "poles": poles,
+            "weights": weights,
+            "knots": [0.0, 1.0, 2.0, 3.0, 4.0],
+            "multiplicities": [3, 2, 2, 2, 3],
+            "domain": [0.0, 4.0],
+            "reversed": false,
+            "curveType": "ellipse",
+            "typedCurve": {
+                "center": [0.0, 0.0, 0.0],
+                "normal": [0.0, 0.0, 1.0],
+                "xAxis": [1.0, 0.0, 0.0],
+                "majorRadius": major,
+                "minorRadius": minor,
+                "startAngle": 0.0,
+                "endAngle": 2.0 * std::f64::consts::PI,
+            },
+        })
+    }
+
+    fn ellipse_face_brep() -> Value {
+        // 2D trim 曲线只用于结构完整性（本测试关心 3D 类型化椭圆）。
+        let curves2d = json!({
+            "kind": "bspline",
+            "degree": 1,
+            "poles": [[3.0, 0.0], [-3.0, 0.0]],
+            "knots": [0.0, 1.0],
+            "multiplicities": [2, 2],
+            "domain": [0.0, 1.0],
+            "reversed": false,
+        });
+        json!({
+            "kind": "brep",
+            "id": "33333333-3333-3333-3333-333333333333",
+            "topology": {
+                "surfaces": [{
+                    "kind": "plane",
+                    "origin": [0.0, 0.0, 0.0],
+                    "normal": [0.0, 0.0, 1.0],
+                    "xAxis": [1.0, 0.0, 0.0],
+                }],
+                "curves": [full_ellipse_nurbs()],
+                "vertices": [{ "point": [3.0, 0.0, 0.0], "tolerance": 1e-6 }],
+                "edges": [{
+                    "curve": 0,
+                    "vertexStart": 0,
+                    "vertexEnd": 0,
+                    "tolerance": 1e-6,
+                    "domain": [0.0, 4.0],
+                    "typedDomain": [0.0, 2.0 * std::f64::consts::PI],
+                }],
+                "trims": [{
+                    "curve2d": curves2d,
+                    "curve3d": 0,
+                    "edge": 0,
+                    "reversed": false,
+                    "tolerance": 1e-6,
+                }],
+                "loops": [{ "kind": "outer", "trims": [0] }],
+                "faces": [{ "surface": 0, "loops": [0], "orientation": "forward" }],
+                "shells": [{ "faces": [0], "closed": false }],
+                "flags": { "closed": false, "solid": false, "periodicU": false, "periodicV": false },
+            },
+            "warnings": [],
+        })
+    }
+
+    #[test]
+    fn typed_ellipse_roundtrips() {
+        let value = ellipse_face_brep();
+        let imported = import_value(&value).expect("typed 椭圆面应能导入");
+        let Curve::Ellipse(ellipse) = &imported.brep.curves[0] else {
+            panic!(
+                "首条曲线应是 Ellipse，实际 {}",
+                imported.brep.curves[0].kind()
+            );
+        };
+        assert!((ellipse.major_radius - 3.0).abs() <= 1e-12);
+        assert!((ellipse.minor_radius - 2.0).abs() <= 1e-12);
+        assert!((ellipse.end_angle - 2.0 * std::f64::consts::PI).abs() <= 1e-12);
+        assert_eq!(
+            imported.brep.edges[0].domain,
+            Some([0.0, 2.0 * std::f64::consts::PI])
+        );
+
+        let exported = to_three_dm_value(&imported.brep).expect("typed 椭圆回写");
+        assert_eq!(exported["topology"]["curves"][0]["kind"], json!("ellipse"));
+        let reimported = import_value(&exported).expect("typed-only 椭圆再读");
+        let Curve::Ellipse(after) = &reimported.brep.curves[0] else {
+            panic!("回写往返丢失椭圆类型");
+        };
+        assert!((after.major_radius - ellipse.major_radius).abs() <= 1e-12);
+        assert!((after.minor_radius - ellipse.minor_radius).abs() <= 1e-12);
+        assert_point_close(after.center, ellipse.center, "ellipse.center");
+        assert_eq!(
+            reimported.brep.edges[0].domain,
+            imported.brep.edges[0].domain
+        );
+    }
+
+    #[test]
+    fn sub_interval_domain_keeps_nurbs_representation() {
+        // domain 是结点域的子区间 ⇒ trim 只用了曲线的一段，typed 会丢语义，
+        // 必须回退 NURBS。
+        let mut value = square_brep(true);
+        value["topology"]["curves"][0]["domain"] = json!([0.0, 0.5]);
+        let imported = import_value(&value).expect("子区间曲线应能导入");
+        assert!(
+            matches!(imported.brep.curves[0], Curve::Nurbs(_)),
+            "子区间曲线上不能用 typed（实际 {}）",
+            imported.brep.curves[0].kind()
+        );
+    }
 
     #[test]
     fn rejects_non_brep_line() {

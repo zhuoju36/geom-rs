@@ -330,17 +330,30 @@ loop.not-closed at faces[2].loops[0].trims[3]: trim 3 终点与下一条 trim 4 
 |---|---|---|
 | `bspline` | `degree`, `poles`, `weights?`, `knots`, `multiplicities`, `domain`, `reversed` | `NurbsCurve`；有理 `poles` 为齐次坐标（导入除以 `w`，回写乘回） |
 
-3dm sidecar 在写 brep 前把所有 2D/3D 曲线转成 NURBS。`poles` 为 2 个分量表示
-2D trim 曲线（`z=0`），3 个分量表示 3D 边曲线。`domain` 必须是结点域
-`[U[p], U[n+1]]` 内的递增子区间（edge 可能只用曲线的一段）；中性层参数域仍由
-结点推导。结点压缩形式按 OCCT 口径（端点重数已 +1）展开后
-`len = 控制点数 + degree + 1`。
+3dm sidecar 在写 brep 前把所有 2D/3D 曲线转成 NURBS（几何真值），R3 起再
+追加**加法字段** `curveType` / `typedCurve`：
 
-**R1 说明**：当前 3dm 导入路径仍把曲线统一写成 `Nurbs`；`ellipse`/`polycurve`
-是中性文档与编辑算子的类型化表示。要在 3dm 往返里保留类型，调用方在导入后用
-`geom_nurbs::typed_from_nurbs(nurbs, tol)` 识别（识别失败保留 `Nurbs`，显式
-不硬转）；3dm 中性写回目前只接受 `Nurbs`，非 NURBS 类型会显式报
-`UnsupportedCurve`（由 R2 的 sidecar 类型化曲线通道补齐）。
+| `curveType` | `typedCurve` 字段 | 中性 `Curve` |
+|---|---|---|
+| `line` | `start`, `end` | `LineCurve` |
+| `arc` / `circle` | `center`, `normal`（2D 省略 = +Z）, `xAxis`, `radius`, `startAngle`, `endAngle` | `ArcCurve` |
+| `ellipse` | `center`, `normal`（2D 省略）, `xAxis`（长轴）, `majorRadius`, `minorRadius`, `startAngle`, `endAngle` | `EllipseCurve` |
+| `polyline` | `points`, `closed` | `PolylineCurve` |
+| `bspline` | —（自由 NURBS / 椭圆弧 / PolyCurve） | `NurbsCurve`（兜底） |
+
+导入规则：typed 优先；缺字段/字段非法/不是整条曲线（`domain` 是结点域真子集）
+时回退 NURBS。被 edge 引用的曲线只有在**每条** edge 都带 `typedDomain` 时才
+切换，`edge.domain` 随之于类型参数域取值（`typedDomain`）；否则整条曲线保持
+NURBS，`edge.domain` 仍是 NURBS 参数域。
+
+回写规则：类型化曲线写成 `kind` 即类型名的 typed-only 形态（`typedCurve`
+参数对象，`reversed` 在外层）；`Nurbs` 仍写 `kind:"bspline"`；`PolyCurve`
+没有单条 NURBS 表示，回写报 `UnsupportedCurve`（3dm 写回通道不接受它）。
+
+`poles` 为 2 个分量表示 2D trim 曲线（`z=0`），3 个分量表示 3D 边曲线。
+`domain` 必须是结点域 `[U[p], U[n+1]]` 内的递增子区间（edge 可能只用曲线的
+一段）；中性层参数域仍由结点推导。结点压缩形式按 OCCT 口径（端点重数已 +1）
+展开后 `len = 控制点数 + degree + 1`。
 
 ### 6.3 旧行：嵌套 faces（无 `topology`）
 
