@@ -33,6 +33,17 @@
 //! - 没有开放边界时是恒等操作（清理孤立 trim/环后返回）；
 //! - 覆盖一个或多个平面开口；输出 `naked_edges = 0`、重建 shell 并 `validate`。
 //!
+//! ### 采样口径（P1 性能修复）
+//!
+//! 平面拟合、包围盒和共面判断只需要**轮廓尺度**的信息，因此边界采样按曲线类型
+//! 取解析特征点（直线端点、折线顶点、圆弧/椭圆自然域 17 等分点、复合曲线逐段），
+//! 不再按 `tolerance * 1e-3` 的弦高把整圆打成十万级折线；只有没有解析特征点的
+//! NURBS 边界退化为**尺度相关**弦高 `max(tolerance*1e-3, scale*1e-6)`。最终 cap
+//! 面的 trim/pcurve 仍由**原解析曲线**映射得到，cap 几何不因采样变粗而改变。
+//!
+//! 定向前用环在 `(x_axis, y_axis)` 基里的有符号面积把法向校正为“外环逆时针”，
+//! 因此法向符号（进而体积符号/壳定向）与采样密度无关。
+//!
 //! 输入若带有 `trimHistory`，由于索引/拓扑会被本模块改写，输出**清空**
 //! trimHistory（保留 `naturalDomain`），避免留下失效的环引用。
 //!
@@ -49,7 +60,7 @@ use geom_core::{Edge, Face, Loop, Surface, Vertex};
 use geom_nurbs::{any_domain, evaluate_any};
 
 use crate::construct::{
-    fit_plane, naked_edges, sample_curve_points, validate_solid, CONSTRUCT_TOLERANCE,
+    curve_scale, fit_plane, naked_edges, sample_curve_points, validate_solid, CONSTRUCT_TOLERANCE,
 };
 use crate::curve::reverse_curve;
 use crate::error::{OpsError, OpsResult};
@@ -973,6 +984,23 @@ fn chain_boundary_loops(
     Ok(loops)
 }
 
+/// 解析边界曲线的特征采样点数：沿自然参数域取 `0/1/16/…/16/16` 共 17 点。
+///
+/// P1 性能修复：旧实现用 `chord = (tolerance*1e-3).max(1e-9)` 做自适应折线化，
+/// `tol=1e-6` 时每环约 13.1 万点（单次 16.3M 分配 / 586 MB），但这些点只用于
+/// `fit_plane`、包围盒和共面判断，随后就被丢弃——最终 cap 的 trim 仍是解析
+/// 曲线。拟合平面由任意 3 个不共线点即可确定，采样点本身又**落在曲线上**，
+/// 再小的弦高也换不到平面精度；只有“相邻采样点之间的起伏”检测分辨率与间距
+/// 有关，17 点对解析曲线（圆弧/椭圆）已足够：整圆必含四个四分点，包围盒与
+/// 解析值一致，共面判断的偏差采样覆盖率为 `cos(π/16) ≈ 0.98`。
+const FEATURE_SAMPLES: usize = 17;
+
+/// 没有解析特征点的曲线（NURBS）的弦高下限系数：`scale * 1e-6`。
+///
+/// 关键在**尺度相关**而不是容差相关：采样点数随模型尺寸收敛，不会随
+/// `tolerance` 趋近 1e-9 而无界增长。
+const NURBS_CHORD_SCALE: f64 = 1e-6;
+
 /// 一个边界环的平面盖计划。
 struct LoopPlan {
     edges: Vec<LoopEdge>,
@@ -984,9 +1012,67 @@ struct LoopPlan {
     natural_domain: geom_core::NaturalDomain,
 }
 
+/// 采集一条边界曲线用于平面拟合/共面判断的采样点（**自然参数方向**）。
+///
+/// 解析曲线（直线/圆弧/椭圆/折线/复合曲线）直接给出几何特征点，不随
+/// `tolerance` 加密；只有 NURBS 退化为尺度相关弦高的自适应折线化。
+fn boundary_samples(curve: &Curve, tolerance: f64) -> OpsResult<Vec<Point3>> {
+    let mut points = Vec::new();
+    collect_boundary_samples(curve, tolerance, &mut points)?;
+    Ok(points)
+}
+
+fn collect_boundary_samples(
+    curve: &Curve,
+    tolerance: f64,
+    points: &mut Vec<Point3>,
+) -> OpsResult<()> {
+    match curve {
+        Curve::Line(line) => {
+            points.push(line.start);
+            points.push(line.end);
+            Ok(())
+        }
+        Curve::Polyline(_) => {
+            // 折线的几何就是它的顶点（`sample_curve_points` 对折线即返回顶点，
+            // 闭合时补上首点），不存在“加密提高精度”。
+            points.extend(sample_curve_points(curve, tolerance)?);
+            Ok(())
+        }
+        Curve::Arc(_) | Curve::Ellipse(_) => {
+            let domain = any_domain(curve)
+                .ok_or_else(|| OpsError::new("cap.topology", "边界曲线参数域非法，无法采样"))?;
+            for index in 0..FEATURE_SAMPLES {
+                let fraction = index as f64 / (FEATURE_SAMPLES - 1) as f64;
+                let parameter = domain[0] + (domain[1] - domain[0]) * fraction;
+                let point = evaluate_any(curve, parameter)?;
+                if !point.is_finite() {
+                    return Err(OpsError::new(
+                        "cap.topology",
+                        "边界曲线在特征参数处给出非有限点（曲线退化/参数域非法）",
+                    ));
+                }
+                points.push(point);
+            }
+            Ok(())
+        }
+        Curve::PolyCurve(polycurve) => {
+            for segment in &polycurve.segments {
+                collect_boundary_samples(segment, tolerance, points)?;
+            }
+            Ok(())
+        }
+        Curve::Nurbs(_) => {
+            let scale = curve_scale(curve)?;
+            let chord = (tolerance * 1e-3).max(scale * NURBS_CHORD_SCALE).max(1e-12);
+            points.extend(sample_curve_points(curve, chord)?);
+            Ok(())
+        }
+    }
+}
+
 impl LoopPlan {
     fn analyze(brep: &Brep, loop_edges: &[LoopEdge], tolerance: f64) -> OpsResult<Self> {
-        let chord = (tolerance * 1e-3).max(1e-9);
         let mut points: Vec<Point3> = Vec::new();
         for item in loop_edges {
             let curve = brep.curves.get(item.curve).ok_or_else(|| {
@@ -995,7 +1081,7 @@ impl LoopPlan {
                     format!("边界 edge {} 的曲线越界", item.edge),
                 )
             })?;
-            let samples = sample_curve_points(curve, chord)?;
+            let samples = boundary_samples(curve, tolerance)?;
             if samples.is_empty() {
                 continue;
             }
@@ -1011,25 +1097,13 @@ impl LoopPlan {
                 "边界环采样点少于 3 个，无法生成平面盖",
             ));
         }
-        let (origin, normal, _) = fit_plane(&points)
+        let (origin, fitted_normal, _) = fit_plane(&points)
             .map_err(|_| OpsError::new("cap.unsupported", "边界环退化/共线，无法确定封盖平面"))?;
-        let normal = normal
+        let mut normal = fitted_normal
             .normalized()
             .ok_or_else(|| OpsError::new("cap.unsupported", "边界环平面法向退化，无法封盖"))?;
-        let mut max_deviation = 0.0_f64;
-        for point in &points {
-            max_deviation = max_deviation.max((*point - origin).dot(normal).abs());
-        }
-        let planar_tolerance = tolerance.max(1e-9);
-        if max_deviation > planar_tolerance {
-            return Err(OpsError::new(
-                "cap.unsupported",
-                format!(
-                    "边界非共面（最大离面距离 {max_deviation} > 容差 {planar_tolerance}），曲面盖留后续"
-                ),
-            ));
-        }
         // 平面基：优先用第一段方向投影，退化时用任意垂直向量。
+        // 该投影对法向取正负不敏感，因此可以先定基再定向。
         let x_axis = loop_edges
             .first()
             .and_then(|item| {
@@ -1043,14 +1117,39 @@ impl LoopPlan {
                 (direction - normal * normal.dot(direction)).normalized()
             })
             .unwrap_or_else(|| arbitrary_perpendicular(normal));
-        let y_axis = normal.cross(x_axis);
-        let polygon_uv: Vec<Uv> = points
-            .iter()
-            .map(|point| {
-                let relative = *point - origin;
-                [relative.dot(x_axis), relative.dot(y_axis)]
-            })
-            .collect();
+
+        // 壳定向：cap 的 pcurve 环必须是“外环”（在 (x_axis, y_axis) 基里逆时针），
+        // 否则体积符号/壳定向会跟着翻。`fit_plane` 的法向符号由“最远点/最宽垂直
+        // 方向”决定，采样集变化可能让它翻转；这里用有符号面积显式校正，保证结果
+        // 与采样密度无关（解析/尺度相关采样都成立）。
+        let project = |axis: Vec3| -> Vec<Uv> {
+            points
+                .iter()
+                .map(|point| {
+                    let relative = *point - origin;
+                    [relative.dot(x_axis), relative.dot(axis)]
+                })
+                .collect()
+        };
+        let mut polygon_uv = project(normal.cross(x_axis));
+        if crate::uv::signed_area(&polygon_uv) < 0.0 {
+            normal = -normal;
+            polygon_uv = project(normal.cross(x_axis));
+        }
+
+        let mut max_deviation = 0.0_f64;
+        for point in &points {
+            max_deviation = max_deviation.max((*point - origin).dot(normal).abs());
+        }
+        let planar_tolerance = tolerance.max(1e-9);
+        if max_deviation > planar_tolerance {
+            return Err(OpsError::new(
+                "cap.unsupported",
+                format!(
+                    "边界非共面（最大离面距离 {max_deviation} > 容差 {planar_tolerance}），曲面盖留后续"
+                ),
+            ));
+        }
         let natural_domain = natural_domain_from_polygon(&polygon_uv)
             .ok_or_else(|| OpsError::new("cap.degenerate", "边界环投影到平面后包围盒退化"))?;
         Ok(Self {
@@ -1124,6 +1223,18 @@ fn add_planar_cap_face(brep: &mut Brep, plan: &LoopPlan, tolerance: f64) -> OpsR
     };
     let mut trims = Vec::with_capacity(plan.edges.len());
     let mut pcurve_points: Vec<Uv> = Vec::new();
+    // pcurve 采样只用于求自然域包围盒，且 pcurve 本身保持解析曲线；这里同样
+    // 不能按封盖容差加密：tol=1e-9 时 chord=1e-9 会让整圆 pcurve 采出几十万点
+    // （P1 修复前 tol=1e-9 单次 200 ms）。改用与封盖尺度相关的弦高，点数与容差
+    // 无关；自然域包围盒的相对精度仍为 1e-6 量级。
+    let plane_scale = crate::uv::bounding_box(&plan.polygon_uv)
+        .map(|(minimum, maximum)| {
+            let delta = [maximum[0] - minimum[0], maximum[1] - minimum[1]];
+            (delta[0] * delta[0] + delta[1] * delta[1]).sqrt()
+        })
+        .unwrap_or(1.0)
+        .max(1e-12);
+    let pcurve_chord = (plane_scale * NURBS_CHORD_SCALE).max(1e-12);
     for item in &plan.edges {
         let curve = brep.curves.get(item.curve).cloned().ok_or_else(|| {
             OpsError::new("cap.topology", format!("边界曲线 {} 越界", item.curve))
@@ -1134,7 +1245,7 @@ fn add_planar_cap_face(brep: &mut Brep, plan: &LoopPlan, tolerance: f64) -> OpsR
         } else {
             mapped
         };
-        pcurve_points.extend(sample_pcurve(&mapped, tolerance.max(1e-9))?);
+        pcurve_points.extend(sample_pcurve(&mapped, pcurve_chord)?);
         let curve_2d = append_curve(brep, mapped);
         let trim = append_trim(
             brep,
@@ -1219,11 +1330,40 @@ fn arbitrary_perpendicular(normal: Vec3) -> Vec3 {
 
 #[cfg(test)]
 mod tests {
-    use super::{compact_edges_and_vertices, edge_usage, prune_unreferenced};
+    use super::{
+        chain_boundary_loops, compact_edges_and_vertices, edge_usage, prune_unreferenced, LoopPlan,
+        FEATURE_SAMPLES,
+    };
     use geom_core::brep::{Brep, Face, Loop, LoopKind, Trim};
-    use geom_core::curve::{Curve, PolylineCurve};
-    use geom_core::math::Point3;
+    use geom_core::curve::{ArcCurve, Curve, PolylineCurve};
+    use geom_core::math::{Point3, Vec3};
     use geom_core::surface::{PlaneSurface, Surface};
+
+    /// 一条完整圆弧构成的开口圆柱侧面（半径 2、高 5）。
+    fn open_cylinder() -> Brep {
+        let profile = Curve::Arc(ArcCurve {
+            reversed: false,
+            center: Point3::ORIGIN,
+            radius: 2.0,
+            normal: Vec3::Z,
+            x_axis: Vec3::X,
+            start_angle: 0.0,
+            end_angle: std::f64::consts::TAU,
+        });
+        crate::extrude_surface(&profile, Vec3::new(0.0, 0.0, 5.0)).expect("开口圆柱侧面")
+    }
+
+    /// 边界环（两个整圆）。
+    fn cap_loops(brep: &Brep) -> Vec<Vec<super::LoopEdge>> {
+        let (usage, using_trims) = edge_usage(brep);
+        let boundary: Vec<usize> = usage
+            .iter()
+            .enumerate()
+            .filter(|(_, count)| **count == 1)
+            .map(|(edge, _)| edge)
+            .collect();
+        chain_boundary_loops(brep, &boundary, &using_trims).expect("边界环串接")
+    }
 
     /// 一个单面矩形（4 条边各被一条 trim 使用）。
     fn single_quad() -> Brep {
@@ -1323,5 +1463,40 @@ mod tests {
         assert_eq!(brep.edges.len(), 4);
         compact_edges_and_vertices(&mut brep);
         assert_eq!(brep.vertices.len(), 4);
+    }
+
+    /// 结构性性能断言：cap 平面拟合的采样点数**与容差无关**且保持在特征点量级。
+    ///
+    /// P0 的根因是 `tolerance*1e-3` 弦高在 tol=1e-6 时让每环采 131 073 点、
+    /// 单次 16.3M 次分配/586 MB。这里不依赖墙钟，直接约束点数上界：解析边界
+    /// （直线/圆弧/椭圆/折线/复合曲线）最多 `FEATURE_SAMPLES × 边数` 点。
+    #[test]
+    fn cap_plan_sampling_is_bounded_and_tolerance_independent() {
+        let sheet = open_cylinder();
+        let loops = cap_loops(&sheet);
+        assert_eq!(loops.len(), 2, "开口圆柱应有 2 个边界环");
+        let mut counts = Vec::new();
+        for tolerance in [1e-3_f64, 1e-6, 1e-9] {
+            for loop_ in &loops {
+                let plan = LoopPlan::analyze(&sheet, loop_, tolerance).expect("平面盖计划");
+                assert!(
+                    plan.points.len() <= FEATURE_SAMPLES * loop_.len(),
+                    "每环采样点数必须 ≤ 特征点数×边数：{} > {}×{}",
+                    plan.points.len(),
+                    FEATURE_SAMPLES,
+                    loop_.len()
+                );
+                assert!(
+                    plan.points.len() < 1_000,
+                    "解析边界不应退化为密集采样：{} 点",
+                    plan.points.len()
+                );
+                counts.push(plan.points.len());
+            }
+        }
+        assert!(
+            counts.iter().all(|count| *count == counts[0]),
+            "采样点数必须与容差无关：{counts:?}"
+        );
     }
 }

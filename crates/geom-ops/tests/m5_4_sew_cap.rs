@@ -3,8 +3,8 @@
 
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
-use geom_core::brep::{Brep, Face, Loop, NaturalDomain, Trim};
-use geom_core::curve::{Curve, LineCurve, PolylineCurve};
+use geom_core::brep::{Brep, Face, Loop, LoopKind, NaturalDomain, Trim};
+use geom_core::curve::{ArcCurve, Curve, LineCurve, PolyCurve, PolylineCurve};
 use geom_core::surface::{PlaneSurface, Surface};
 use geom_core::{Edge, Point3, Vec3, Vertex};
 use geom_ops::{
@@ -196,6 +196,48 @@ fn planar_quad_face(origin: Point3, normal: Vec3, x_axis: Vec3, mut corners: [Po
         trim_history: None,
     });
     brep
+}
+
+/// 在单面 Brep 的平面内追加一个 4 条直线构成的闭合环（用于构造“带孔面”）。
+///
+/// 每个顶点由相邻两条边共享，与 geom-ops 构造出来的边界环同口径；这样
+/// `cap_boundaries` 的边界串接才能把它识别成一个独立环。
+fn append_square_loop(brep: &mut Brep, corners: [Point3; 4], kind: LoopKind) {
+    let first_vertex = brep.vertices.len();
+    for corner in corners {
+        brep.vertices.push(Vertex {
+            point: corner,
+            tolerance: 1e-6,
+        });
+    }
+    let mut trims = Vec::with_capacity(4);
+    for index in 0..4 {
+        let curve = brep.curves.len();
+        brep.curves
+            .push(line(corners[index], corners[(index + 1) % 4]));
+        let edge = brep.edges.len();
+        brep.edges.push(Edge {
+            curve,
+            vertex_start: Some(first_vertex + index),
+            vertex_end: Some(first_vertex + (index + 1) % 4),
+            tolerance: 1e-6,
+            domain: None,
+        });
+        let trim = brep.trims.len();
+        brep.trims.push(Trim {
+            curve_2d: None,
+            curve_3d: Some(curve),
+            edge: Some(edge),
+            reversed: false,
+            tolerance: 1e-6,
+            start: None,
+            end: None,
+        });
+        trims.push(trim);
+    }
+    let loop_index = brep.loops.len();
+    brep.loops.push(Loop { kind, trims });
+    brep.faces[0].loops.push(loop_index);
 }
 
 /// 6 个独立面拼成的 2×2×2 立方体（每面自带一份边界，交给 sew_faces 配对）。
@@ -548,6 +590,172 @@ fn cap_open_cylinder_gets_two_planar_caps() {
     assert_close(volume, PI * 4.0 * 5.0, 1e-9, "圆柱体积");
     let area = solid_area(&capped, 1e-9).unwrap();
     assert_close(area, TAU * 2.0 * 5.0 + TAU * 4.0, 1e-9, "圆柱面积");
+}
+
+#[test]
+fn cap_cylinder_output_is_stable_across_tolerance_sweep() {
+    // 与 corpus `sew_cap.cap_extruded_cylinder_01` 同口径：整圆拉伸出的开口圆柱面。
+    let profile = Curve::Arc(ArcCurve {
+        reversed: false,
+        center: Point3::ORIGIN,
+        radius: 2.0,
+        normal: Vec3::Z,
+        x_axis: Vec3::X,
+        start_angle: 0.0,
+        end_angle: TAU,
+    });
+    let sheet = extrude_surface(&profile, Vec3::new(0.0, 0.0, 5.0)).expect("开口圆柱");
+    assert_eq!(naked_edges(&sheet).len(), 2);
+
+    let mut reference: Option<(f64, f64, usize)> = None;
+    for exponent in 3..=9 {
+        let tolerance = 10f64.powi(-exponent);
+        let capped = cap_boundaries(&sheet, CapOptions::new(tolerance)).expect("圆柱加盖");
+        assert_watertight(&capped);
+        // cap 几何必须仍由解析曲线表达（不因采样变粗退化成折线/NURBS）：
+        // 只检查 cap 面（平面面）的 trim，原始侧面自带的辅助折线不算。
+        let mut cap_trim_curves = Vec::new();
+        for face in &capped.faces {
+            if !matches!(capped.surfaces[face.surface], Surface::Plane(_)) {
+                continue;
+            }
+            for loop_index in &face.loops {
+                for trim_index in &capped.loops[*loop_index].trims {
+                    let trim = &capped.trims[*trim_index];
+                    cap_trim_curves.extend(trim.curve_2d);
+                    cap_trim_curves.extend(trim.curve_3d);
+                }
+            }
+        }
+        assert!(
+            !cap_trim_curves.is_empty(),
+            "tolerance {tolerance}：没有找到 cap 面的 trim"
+        );
+        assert!(
+            cap_trim_curves.iter().all(|index| matches!(
+                capped.curves[*index],
+                Curve::Line(_) | Curve::Arc(_) | Curve::Ellipse(_)
+            )),
+            "tolerance {tolerance}：cap 输出引入了非解析曲线"
+        );
+        let volume = solid_volume(&capped, 1e-9).unwrap();
+        let area = solid_area(&capped, 1e-9).unwrap();
+        // 解析目标：V = 20π = 62.831853071796，A = 28π = 87.964594300514。
+        assert_close(volume, 62.831_853_071_796, 1e-12, "圆柱体积");
+        assert_close(area, 87.964_594_300_514, 1e-12, "圆柱面积");
+        match reference {
+            None => reference = Some((volume, area, capped.faces.len())),
+            Some((expected_volume, expected_area, faces)) => {
+                assert_eq!(capped.faces.len(), faces, "面数必须一致");
+                assert_close(volume, expected_volume, 1e-12, "容差扫描体积一致");
+                assert_close(area, expected_area, 1e-12, "容差扫描面积一致");
+            }
+        }
+    }
+}
+
+#[test]
+fn cap_box_output_is_stable_across_tolerance_sweep() {
+    let profile = Curve::Polyline(PolylineCurve {
+        reversed: false,
+        points: vec![
+            point(0.0, 0.0, 0.0),
+            point(2.0, 0.0, 0.0),
+            point(2.0, 3.0, 0.0),
+            point(0.0, 3.0, 0.0),
+        ],
+        closed: true,
+    });
+    let sheet = extrude_surface(&profile, Vec3::new(0.0, 0.0, 4.0)).expect("挤出侧面");
+    for exponent in 3..=9 {
+        let tolerance = 10f64.powi(-exponent);
+        let capped = cap_boundaries(&sheet, CapOptions::new(tolerance)).expect("两端加盖");
+        assert_watertight(&capped);
+        assert_close(solid_volume(&capped, 1e-9).unwrap(), 24.0, 1e-12, "盒体积");
+        assert_close(solid_area(&capped, 1e-9).unwrap(), 52.0, 1e-12, "盒面积");
+    }
+}
+
+#[test]
+fn cap_partial_arc_profile_is_stable_across_tolerance() {
+    // D 形截面（半圆 + 直径线）拉伸成柱体，去掉一个端盖后补回：边界环里是
+    // 任意扫角的圆弧，验证解析特征采样与法向定向对部分圆弧同样成立。
+    let profile = Curve::PolyCurve(
+        PolyCurve::new(
+            vec![
+                line(point(-2.0, 0.0, 0.0), point(2.0, 0.0, 0.0)),
+                Curve::Arc(ArcCurve {
+                    reversed: false,
+                    center: Point3::ORIGIN,
+                    radius: 2.0,
+                    normal: Vec3::Z,
+                    x_axis: Vec3::X,
+                    start_angle: 0.0,
+                    end_angle: PI,
+                }),
+            ],
+            Vec::new(),
+        )
+        .expect("D 形闭合截面"),
+    );
+    let solid = extrude_solid(&profile, Vec3::new(0.0, 0.0, 2.0)).expect("D 形柱体");
+    let mut open = solid.clone();
+    remove_face_complete(&mut open, 2);
+    for exponent in [3, 6, 9] {
+        let tolerance = 10f64.powi(-exponent);
+        let capped = cap_boundaries(&open, CapOptions::new(tolerance)).expect("补回端盖");
+        assert_watertight(&capped);
+        // 半圆面积 2π × 高 2 = 4π；A = 2×2π + (2π+4)×2 = 8π+8。
+        assert_close(
+            solid_volume(&capped, 1e-9).unwrap(),
+            4.0 * PI,
+            1e-9,
+            "D 形柱体积",
+        );
+        assert_close(
+            solid_area(&capped, 1e-9).unwrap(),
+            8.0 * PI + 8.0,
+            1e-9,
+            "D 形柱面积",
+        );
+    }
+}
+
+#[test]
+fn cap_nested_coplanar_hole_is_unsupported() {
+    // 带孔平面（外环矩形 + 内环方形）封盖 = 嵌套共面边界 → 必须显式 unsupported。
+    let mut holed = planar_quad_face(
+        point(0.0, 0.0, 0.0),
+        Vec3::Z,
+        Vec3::X,
+        [
+            point(0.0, 0.0, 0.0),
+            point(4.0, 0.0, 0.0),
+            point(4.0, 4.0, 0.0),
+            point(0.0, 4.0, 0.0),
+        ],
+    );
+    append_square_loop(
+        &mut holed,
+        [
+            point(1.0, 1.0, 0.0),
+            point(2.0, 1.0, 0.0),
+            point(2.0, 2.0, 0.0),
+            point(1.0, 2.0, 0.0),
+        ],
+        LoopKind::Inner,
+    );
+    assert_eq!(naked_edges(&holed).len(), 8, "外环 4 条边 + 孔环 4 条边");
+    for exponent in [3, 6, 9] {
+        assert_eq!(
+            error_code(cap_boundaries(
+                &holed,
+                CapOptions::new(10f64.powi(-exponent))
+            )),
+            "cap.unsupported",
+            "嵌套共面边界（孔盖）必须显式 unsupported"
+        );
+    }
 }
 
 #[test]
