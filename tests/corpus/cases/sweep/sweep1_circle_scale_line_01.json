@@ -1,0 +1,63 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "sweep.sweep1_circle_scale_line_01",
+ "feature": "sweep",
+ "op": "sweep1",
+ "params": {
+  "profile": {
+   "kind": "arc",
+   "center": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "radius": 1.0,
+   "normal": [
+    0,
+    0,
+    1
+   ],
+   "x_axis": [
+    1,
+    0,
+    0
+   ],
+   "start_angle": 0.0,
+   "end_angle": 6.283185307179586
+  },
+  "rail": {
+   "kind": "line",
+   "start": [
+    0,
+    0,
+    0
+   ],
+   "end": [
+    0,
+    0,
+    4
+   ]
+  },
+  "scale": 2.0,
+  "stations": 48
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "volume": 29.321531433504735,
+   "area": 54.567318298194536,
+   "naked_edges": 0,
+   "closed": true,
+   "solid": true
+  }
+ },
+ "tolerance": {
+  "relative": 0.005,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "圆 r=1 沿直线 4 扫掠、终端 scale=2：解析圆台 V=πh/3(r0²+r0r1+r1²)=28π/3，A=π(r0+r1)L+πr0²+πr1²，L=√(4²+1²)=√17（48 站直纹近似，5e-3 容差）。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case sweep.sweep1_circle_scale_line_01"
+}

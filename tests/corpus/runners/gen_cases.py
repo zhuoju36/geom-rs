@@ -53,6 +53,25 @@ SLOW_IDS = {
     "boolean.sphere_box_union_01",
     "boolean.sphere_box_intersection_01",
     "pipe.stadium_rail_01",
+    "sew_cap.cap_extruded_ellipse_01",
+}
+
+# 手工维护、但保留在 `cases/<feature>/` 的算例（K3/K4/K5/M6 专项）。
+# `gen` 会重建解析算例，但不能删掉这些没有生成器的 JSON；新增手写算例时
+# 把 (feature, cid) 加到这里，保持 `cases/<feature>/*.json` 的可发现性。
+MANUAL_IDS = {
+    ("face_edit", "solid_hole_01"),
+    ("face_edit", "solid_split_01"),
+    ("face_edit", "solid_split_join_01"),
+    ("face_edit", "solid_trim_01"),
+    ("face_edit", "solid_untrim_01"),
+    ("tessellation", "extrude_cylinder_01"),
+    ("tessellation", "extrude_open_arc_01"),
+    ("tessellation", "extrude_prism_01"),
+    ("tessellation", "revolve_annulus_01"),
+    ("tessellation", "revolve_cone_01"),
+    ("tessellation", "revolve_cylinder_01"),
+    ("tessellation", "revolve_half_cylinder_01"),
 }
 
 
@@ -63,8 +82,12 @@ def write_all():
             # `_manual/` 是手写算例目录，生成器不清理。
             dirs[:] = [name for name in dirs if not name.startswith("_")]
             for name in files:
-                if name.endswith(".json"):
-                    os.remove(os.path.join(root, name))
+                if not name.endswith(".json"):
+                    continue
+                cid = name[:-5]
+                if (os.path.basename(root), cid) in MANUAL_IDS:
+                    continue
+                os.remove(os.path.join(root, name))
     for value in FEATURES.values():
         if value["id"] in SLOW_IDS and "fast" in value["tags"]:
             value["tags"].remove("fast")
@@ -170,6 +193,41 @@ def bezier_quadratic(p0, p1, p2):
     return nurbs_curve(2, [0, 0, 0, 1, 1, 1], [p0, p1, p2])
 
 
+# SplitMix64：固定 seed 的确定性随机序列。runner 里 `curve_eval_seeded`
+# 用逐位相同的实现；参考值仍由 Python 侧的解析曲线公式独立计算。
+MASK64 = (1 << 64) - 1
+
+
+def splitmix64_fractions(seed, count):
+    state = seed & MASK64
+    fractions = []
+    for _ in range(count):
+        state = (state + 0x9E3779B97F4A7C15) & MASK64
+        z = state
+        z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & MASK64
+        z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & MASK64
+        z = (z ^ (z >> 31)) & MASK64
+        fractions.append((z >> 11) / float(1 << 53))
+    return fractions
+
+
+def line_point_at(curve, t):
+    a, b = curve["start"], curve["end"]
+    return [a[i] + (b[i] - a[i]) * t for i in range(3)]
+
+
+def arc_point_at(curve, t):
+    import math as _math
+    c, r = curve["center"], curve["radius"]
+    n, x = curve["normal"], curve["x_axis"]
+    # y = n × x（与 geom 的 Arc 参数化同口径；case 里都用单位轴）。
+    y = [n[1] * x[2] - n[2] * x[1],
+         n[2] * x[0] - n[0] * x[2],
+         n[0] * x[1] - n[1] * x[0]]
+    return [c[i] + r * (_math.cos(t) * x[i] + _math.sin(t) * y[i])
+            for i in range(3)]
+
+
 # ─────────────────────────── F1 NURBS 曲线 ───────────────────────────
 
 def gen_nurbs_curve():
@@ -271,6 +329,35 @@ def gen_nurbs_curve():
                                [p(0, 0, 0), p(1, 2, 0), p(2, 2, 0), p(3, 0, 0)])},
          {"typed_kind": "none"}, rel=0.0,
          notes="自由三次 NURBS 不硬转类型（typed_from_nurbs 返回 None）。")
+
+    # 固定 seed 组：SplitMix64 生成 16/8 个参数，参考值由解析曲线公式算
+    # 校验和；runner 用逐位相同的 LCG，保证可复现。不是 geom 自身输出。
+    seeded_line = line(p(1, 2, 3), p(4, 6, 3))
+    seed = 20261206
+    fractions = splitmix64_fractions(seed, 16)
+    points = [line_point_at(seeded_line, t) for t in fractions]
+    checks = [sum(point[i] for point in points) for i in range(3)]
+    case(f, "seeded_line_eval_01", "curve_eval_seeded",
+         {"curve": seeded_line, "seed": seed, "count": 16},
+         {"checksum_x": checks[0], "checksum_y": checks[1],
+          "checksum_z": checks[2], "parameter_sum": sum(fractions),
+          "point_count": 16}, rel=1e-11, absolute=1e-12,
+         notes="固定 seed=20261206 的 16 个参数（SplitMix64）在直线上的"
+               "解析点校验和；参数域 [0,1]。")
+
+    seeded_arc = arc(p(0, 0, 0), 2.0, p(0, 0, 1), p(1, 0, 0), 0.0, math.pi / 2)
+    seed = 7
+    fractions = splitmix64_fractions(seed, 8)
+    parameters = [0.0 + t * (math.pi / 2) for t in fractions]
+    points = [arc_point_at(seeded_arc, t) for t in parameters]
+    checks = [sum(point[i] for point in points) for i in range(3)]
+    case(f, "seeded_arc_eval_01", "curve_eval_seeded",
+         {"curve": seeded_arc, "seed": seed, "count": 8},
+         {"checksum_x": checks[0], "checksum_y": checks[1],
+          "checksum_z": checks[2], "parameter_sum": sum(parameters),
+          "point_count": 8}, rel=1e-11, absolute=1e-12,
+         notes="固定 seed=7 的 8 个参数（SplitMix64）在四分之一圆弧上的"
+               "解析点校验和；参数域 [0,π/2]。")
 
 
 # ─────────────────────────── F2 NURBS 曲面 ───────────────────────────
@@ -388,6 +475,34 @@ def gen_nurbs_surface():
          notes="平面两个方向都无界；periodic=false（数值域不比较）。",
          tags=("fast", "domain"))
 
+    case(f, "surface_offset_plane_01", "surface_offset",
+         {"surface": plane(p(0, 0, 0), p(0, 0, 1), p(1, 0, 0)),
+          "distance": 0.5, "u_range": [0.0, 2.0], "v_range": [0.0, 3.0]},
+         {"area": 6.0, "surface_kind": "plane", "is_approximate": False,
+          "max_error": 0.0, "origin": p(0, 0, 0.5),
+          "warnings_nonempty": False}, rel=1e-9,
+         notes="M6.1 曲面 offset：平面 z=0 沿 +法向偏 0.5 -> z=0.5 平面，"
+               "域 [0,2]×[0,3] 面积不变 6（解析曲面保持类型，非拟合）。")
+
+    case(f, "surface_offset_cylinder_01", "surface_offset",
+         {"surface": cylinder(p(0, 0, 0), p(0, 0, 1), p(1, 0, 0), 2.0),
+          "distance": 0.5, "u_range": [0.0, 2 * math.pi],
+          "v_range": [0.0, 4.0]},
+         {"area": 2 * math.pi * 2.5 * 4.0, "surface_kind": "cylinder",
+          "is_approximate": False, "max_error": 0.0, "radius": 2.5,
+          "warnings_nonempty": False}, rel=1e-9,
+         notes="M6.1 曲面 offset：圆柱 r=2 外偏 0.5 -> r=2.5，"
+               "域 [0,2π]×[0,4] 面积 2π·2.5·4=20π。")
+
+    case(f, "surface_offset_nurbs_plane_01", "surface_offset",
+         {"surface": bilinear_surface(), "distance": -0.5,
+          "u_range": [0.0, 1.0], "v_range": [0.0, 1.0]},
+         {"area": 1.0, "surface_kind": "nurbs", "is_approximate": True,
+          "max_error@max": 1e-4, "warnings_nonempty": True}, rel=1e-3,
+         notes="M6.1 曲面 offset：双线性 NURBS 平面沿 -Z 偏 0.5，采样+3 次"
+               "张量积拟合输出 NURBS（is_approximate=true），面积仍为 1，"
+               "拟合最大偏差 ≤1e-4（表示差异，1e-3 容差）。")
+
 
 # ─────────────────────────── F3 曲线-曲面求交 ───────────────────────────
 
@@ -467,6 +582,32 @@ def gen_curve_surface():
           "points": [p(1.125, math.sqrt(0.984375), 0), p(1.125, -math.sqrt(0.984375), 0)]},
          rel=1e-5, absolute=1e-6,
          notes="有理整圆 × 偏心圆柱：解析联立两个交点。")
+
+    case(f, "line_cylinder_tangent_01", "cs_intersection",
+         {"curve": line(p(1, -2, 0), p(1, 2, 0)), "surface": cylinder_z},
+         {"hit_count": 1, "points": [p(1, 0, 0)],
+          "transverse_first": False},
+         rel=1e-5, absolute=1e-6,
+         notes="z=0 平面内与单位圆柱相切的直线：单个切点 (1,0,0)，"
+               "transverse=false（边界覆盖）。")
+
+    case(f, "line_plane_along_direction_01", "project_along_direction",
+         {"curve": line(p(0, 0, 1), p(1, 0, 1)), "surface": plane_xy,
+          "direction": [0, 0, -1]},
+         {"selected_count@min": 2, "first_point": p(0, 0, 0),
+          "last_point": p(1, 0, 0), "max_residual": 0.0,
+          "warnings_nonempty": False}, rel=1e-9, absolute=1e-12,
+         notes="M6.1 方向投影：z=1 直线沿 -Z 投到 z=0 平面，端点解析为 "
+               "(0,0,0)/(1,0,0)，残差 0。")
+
+    case(f, "line_plane_along_diagonal_01", "project_along_direction",
+         {"curve": line(p(0, 0, 1), p(2, 0, 1)), "surface": plane_xy,
+          "direction": [1, 0, -1]},
+         {"selected_count@min": 2, "first_point": p(1, 0, 0),
+          "last_point": p(3, 0, 0), "max_residual": 0.0,
+          "warnings_nonempty": False}, rel=1e-9, absolute=1e-12,
+         notes="M6.1 方向投影：非法向方向 [1,0,-1] 投到 z=0，x 平移 +1；"
+               "端点 (1,0,0)/(3,0,0)，覆盖非正交投影。")
 
 
 # ─────────────────────────── F4 曲面-曲面求交 ───────────────────────────
@@ -569,6 +710,15 @@ def gen_surface_surface():
          {"supported": True, "curve_count": 0},
          rel=1e-8, absolute=1e-9,
          notes="球与远处平面无交。")
+
+    case(f, "sphere_sphere_tangent_01", "ss_intersection",
+         {"first": sphere(p(0, 0, 0), 1.0),
+          "second": sphere(p(2, 0, 0), 1.0)},
+         {"curve_count": 0, "warnings_nonempty": True},
+         rel=1e-8, absolute=1e-9, kind="behavior",
+         tags=("fast", "known-limitation"),
+         notes="两单位球外切于 (1,0,0)：相切点不枚举连续交线，只给 warning"
+               "（文档化边界行为，不伪造交线）。")
 
 
 # ─────────────────────────── F5 trim/untrim/hole/split/join ───────────────────────────
@@ -710,6 +860,19 @@ def gen_construct():
                "按 33 站均匀重采样成多边形再直纹，体积比解析圆台小 0.6%"
                "（(33/2π)·sin(2π/33) 的多边形面积比），属表示差异，1e-2 容差。")
 
+    case(f, "extrude_zero_vector_rejected_01", "extrude_solid",
+         {"profile": rect_profile(0, 0, 1, 1), "vector": p(0, 0, 0)},
+         {"error_code": "extrude.vector"}, rel=0.0, kind="error",
+         tags=("fast", "known-limitation"),
+         notes="零拉伸向量显式拒绝：稳定错误码 extrude.vector（失败码覆盖）。")
+
+    case(f, "extrude_open_profile_rejected_01", "extrude_solid",
+         {"profile": polyline([p(0, 0, 0), p(1, 0, 0), p(1, 1, 0)]),
+          "vector": p(0, 0, 1)},
+         {"error_code": "extrude.open-profile"}, rel=0.0, kind="error",
+         tags=("fast", "known-limitation"),
+         notes="开放折线不能拉伸实体：extrude.open-profile（失败码覆盖）。")
+
 
 # ─────────────────────────── F7 sweep1 / sweep2 / rail revolve ───────────────────────────
 
@@ -784,6 +947,28 @@ def gen_sweep():
           "solid": True}, rel=1e-3,
          notes="径向缩放 k_r: 1→2，V=∫½k_r²dθ=7π/12（解析积分）。")
 
+    case(f, "sweep1_circle_scale_line_01", "sweep1",
+         {"profile": circle_xy(1.0),
+          "rail": line(p(0, 0, 0), p(0, 0, 4)),
+          "scale": 2.0, "stations": 48},
+         {"volume": 28 * math.pi / 3,
+          "area": 3 * math.pi * math.sqrt(17) + 5 * math.pi,
+          "naked_edges": 0, "closed": True, "solid": True}, rel=5e-3,
+         notes="圆 r=1 沿直线 4 扫掠、终端 scale=2：解析圆台 "
+               "V=πh/3(r0²+r0r1+r1²)=28π/3，A=π(r0+r1)L+πr0²+πr1²，"
+               "L=√(4²+1²)=√17（48 站直纹近似，5e-3 容差）。")
+
+    arc_rail = arc(p(0, 0, 0), 2.0, p(0, 0, 1), p(1, 0, 0), 0.0, math.pi / 2)
+    profile_xz = polyline([
+        p(1.5, 0, -0.5), p(2.5, 0, -0.5), p(2.5, 0, 0.5), p(1.5, 0, 0.5)
+    ], closed=True)
+    case(f, "sweep1_square_arc_rail_01", "sweep1",
+         {"profile": profile_xz, "rail": arc_rail, "stations": 64},
+         {"volume": math.pi, "area": 4 * math.pi + 2,
+          "naked_edges": 0, "closed": True, "solid": True}, rel=5e-3,
+         notes="1×1 正方形截面沿 R=2 的四分之一圆弧轨道（L=π）扫掠："
+               "V=π、A=4π+2（两端盖 + 侧面积；64 站近似，5e-3 容差）。")
+
 
 # ─────────────────────────── F8 pipe_curve ───────────────────────────
 
@@ -856,6 +1041,28 @@ def gen_pipe():
           "naked_edges": 0, "closed": True, "solid": True}, rel=1e-9,
          notes="NURBS 有理整圆轨道管：环面解析值。")
 
+    case(f, "arc_open_01", "pipe_curve",
+         {"rail": arc(p(0, 0, 0), 2.0, p(0, 0, 1), p(1, 0, 0), 0.0, math.pi / 2),
+          "radius": 0.5, "caps": False},
+         {"area": math.pi ** 2, "naked_edges": 2, "closed": False,
+          "solid": False}, rel=1e-9,
+         notes="四分之一圆弧轨道、r=0.5、不加端盖：只有管侧面，"
+               "A=2πrL=2π·0.5·π=π²，两条环形边界。")
+
+    case(f, "zero_radius_rejected_01", "pipe_curve",
+         {"rail": line(p(0, 0, 0), p(0, 0, 3)), "radius": 0.0, "caps": True},
+         {"error_code": "pipe.radius"}, rel=0.0, kind="error",
+         tags=("fast", "known-limitation"),
+         notes="零半径显式拒绝：稳定错误码 pipe.radius（失败码覆盖）。")
+
+    pending_case(
+        f, "miter_pipe_pending_01", "pipe_curve",
+        {"rail": polyline([p(0, 0, 0), p(1, 0, 0), p(1, 1, 0)]),
+         "radius": 0.5, "caps": True, "miter": True},
+        "M6.1 miter pipe 未合并：当前 pipe_curve 对折线尖角显式拒绝"
+        "（pipe.sharp-corner），不伪造斜接结果；本算例保持 pending。",
+        notes="M6.1 交付后改为解析/OCCT 参考：两段圆管斜接体积/面积。")
+
 
 # ─────────────────────────── F9 sew_faces / cap_boundaries ───────────────────────────
 
@@ -904,6 +1111,98 @@ def gen_sew_cap():
          notes="正六边形（外接圆半径 1）拉伸 2 的侧面封盖：V=(3√3/2)·2=3√3，"
                "A=2 端盖 3√3 + 周长 12。")
 
+    # 正五边形（外接圆半径 1）拉伸 2：解析面积/周长。
+    pentagon = polyline([p(math.cos(2 * math.pi * k / 5),
+                           math.sin(2 * math.pi * k / 5), 0)
+                         for k in range(5)], closed=True)
+    pent_area = 5.0 / 2.0 * math.sin(2 * math.pi / 5)
+    pent_perimeter = 10.0 * math.sin(math.pi / 5)
+    case(f, "cap_extruded_pentagon_01", "cap_boundaries",
+         {"solid": {"kind": "extrude_surface", "profile": pentagon,
+                    "vector": p(0, 0, 2)}},
+         {"volume": pent_area * 2,
+          "area": 2 * pent_area + pent_perimeter * 2,
+          "naked_edges": 0, "closed": True, "solid": True}, rel=1e-9,
+         notes="正五边形拉伸 2 的侧面封盖：V=2·(5/2)sin72°，"
+               "A=2 端盖 + 周长 10sin36° × 2。")
+
+    # 倾斜平面内的 2×1 矩形沿法向拉伸 3：测试 cap 的平面拟合/定向与
+    # 任意方向 extrude，而不是轴对齐特例。
+    normal = [1 / math.sqrt(3)] * 3
+    u_dir = [1 / math.sqrt(2), -1 / math.sqrt(2), 0.0]
+    v_dir = [1 / math.sqrt(6), 1 / math.sqrt(6), -2 / math.sqrt(6)]
+    tilted = polyline([
+        p(0, 0, 0),
+        p(2 * u_dir[0], 2 * u_dir[1], 2 * u_dir[2]),
+        p(2 * u_dir[0] + v_dir[0], 2 * u_dir[1] + v_dir[1],
+          2 * u_dir[2] + v_dir[2]),
+        p(v_dir[0], v_dir[1], v_dir[2]),
+    ], closed=True)
+    case(f, "cap_extruded_tilted_rect_01", "cap_boundaries",
+         {"solid": {"kind": "extrude_surface", "profile": tilted,
+                    "vector": [3 * normal[0], 3 * normal[1], 3 * normal[2]]}},
+         {"volume": 6.0, "area": 22.0, "naked_edges": 0, "closed": True,
+          "solid": True}, rel=1e-9,
+         notes="倾斜平面内 2×1 矩形沿法向拉伸 3：V=6、A=2·2+6·3=22，"
+               "验证 cap 的平面拟合与方向不依赖轴对齐。")
+
+    # 已经闭合的实体：cap 是恒等操作（幂等性边界）。
+    case(f, "cap_solid_identity_01", "cap_boundaries",
+         {"solid": UNIT_BOX},
+         {"volume": 1.0, "area": 6.0, "naked_edges": 0, "closed": True,
+          "solid": True}, rel=1e-9,
+         notes="对已闭合单位盒调用 cap_boundaries：无开放边界，应原样返回"
+               "V=1、A=6、水密（幂等性检查）。")
+
+    # 椭圆闭合截面拉伸：面积/周长用 mpmath 独立积分。
+    a_axis, b_axis = 1.5, 1.0
+    ellipse_perimeter = float(mp.quad(
+        lambda t: mp.sqrt(a_axis ** 2 * mp.sin(t) ** 2
+                          + b_axis ** 2 * mp.cos(t) ** 2),
+        [0, 2 * mp.pi]))
+    elliptical = ellipse(p(0, 0, 0), p(0, 0, 1), p(1, 0, 0),
+                         a_axis, b_axis, 0.0, 2 * math.pi)
+    case(f, "cap_extruded_ellipse_01", "cap_boundaries",
+         {"solid": {"kind": "extrude_surface", "profile": elliptical,
+                    "vector": p(0, 0, 2)}},
+         {"volume": 2 * math.pi * a_axis * b_axis,
+          "area": 2 * math.pi * a_axis * b_axis + 2 * ellipse_perimeter,
+          "naked_edges": 0, "closed": True, "solid": True}, rel=1e-6,
+         notes="椭圆（a=1.5,b=1）拉伸 2 的侧面封盖：V=2πab，"
+               "A=2πab+2·周长（周长 mpmath 40 位椭圆积分）。")
+
+    # 梯形（底 3、顶 2、高 2）拉伸 2：解析面积/周长。
+    trapezoid = polyline([p(0, 0, 0), p(3, 0, 0), p(2, 2, 0), p(0, 2, 0)],
+                         closed=True)
+    trapezoid_area = (3.0 + 2.0) / 2.0 * 2.0
+    trapezoid_perimeter = 3.0 + math.sqrt(5.0) + 2.0 + 2.0
+    case(f, "cap_extruded_trapezoid_01", "cap_boundaries",
+         {"solid": {"kind": "extrude_surface", "profile": trapezoid,
+                    "vector": p(0, 0, 2)}},
+         {"volume": trapezoid_area * 2,
+          "area": 2 * trapezoid_area + trapezoid_perimeter * 2,
+          "naked_edges": 0, "closed": True, "solid": True}, rel=1e-9,
+         notes="梯形（底 3、顶 2、高 2）拉伸 2 的侧面封盖：V=5·2=10，"
+               "A=2·5+(3+√5+2+2)·2=24+2√5。")
+
+    na_case(
+        f, "sew_exploded_cylinder_na_01", "sew_exploded",
+        {"solid": {"kind": "cylinder", "origin": [0, 0, 0],
+                   "axis": [0, 0, 1], "radius": 2.0, "height": 5.0}},
+        "已知内核问题（findings F9）：圆柱炸成 3 面后 sew_faces 结果面数/水密"
+        "正确，但 solid_area/solid_volume 对侧面的自然域积分少了 1/3 高度"
+        "（实测 V≈13.333π、A≈18π，期望 20π/28π）；不伪造通过，标 N/A。")
+
+    pending_case(
+        f, "cap_spherical_surface_pending_01", "cap_boundaries",
+        {"solid": {"kind": "uv_face",
+                   "surface": {"kind": "sphere", "center": [0, 0, 0],
+                               "radius": 1.0},
+                   "u_range": [0.0, math.pi], "v_range": [0.0, math.pi]}},
+        "M6.1 曲面盖对 revolve_surface 输出的 4 条边界月牙返回 cap.boundary"
+        "（当前实现只接受手工 2 边月牙）；不伪造通过，保持 pending。",
+        notes="M6.1 稳定后改为解析参考：球面月牙的互补球面补片体积面积。")
+
 
 def na_case(feature, cid, op, params, reason):
     key = (feature, cid)
@@ -923,8 +1222,12 @@ def na_case(feature, cid, op, params, reason):
     }
 
 
-def occt_case(feature, cid, op, params, occt, rel=5e-4, tags=("fast",), notes=""):
-    """OCCT 参考待填充：gen-occt-references.mjs 会写回 volume/area。"""
+def pending_case(feature, cid, op, params, reason, notes=""):
+    """M6 API 尚未合并/不可用：显式 pending（runner 按 N/A 计，不伪造通过）。
+
+    与 `na_case` 的区别是顶层写 `"status": "pending"`，报告/README 能区分
+    “永久 N/A”和“等 API 的功能算例”。
+    """
     key = (feature, cid)
     if key in FEATURES:
         raise SystemExit(f"duplicate case {feature}/{cid}")
@@ -934,7 +1237,35 @@ def occt_case(feature, cid, op, params, occt, rel=5e-4, tags=("fast",), notes=""
         "feature": feature,
         "op": op,
         "params": params,
-        "reference": {"kind": "pending-occt", "occt": occt},
+        "reference": {"kind": "na", "reason": reason},
+        "tolerance": {"relative": 1e-9, "absolute": 0.0},
+        "tags": ["fast", "pending"],
+        "status": "pending",
+        "notes": notes,
+        "repro": f"cargo run -p geom-adv --example corpus_runner -- --case {feature}.{cid}",
+    }
+
+
+def occt_case(feature, cid, op, params, occt, rel=5e-4, tags=("fast",), notes="",
+              extra_values=None):
+    """OCCT 参考待填充：gen-occt-references.mjs 会写回 volume/area。
+
+    `extra_values` 是不由 OCCT mass 查询产生、但需要一起断言的指标
+    （例如 M6.0 的 NURBS 拟合统计）；回填脚本会保留它们。
+    """
+    key = (feature, cid)
+    if key in FEATURES:
+        raise SystemExit(f"duplicate case {feature}/{cid}")
+    reference = {"kind": "pending-occt", "occt": occt}
+    if extra_values:
+        reference["extra_values"] = extra_values
+    FEATURES[key] = {
+        "schema": "geom-corpus/v1",
+        "id": f"{feature}.{cid}",
+        "feature": feature,
+        "op": op,
+        "params": params,
+        "reference": reference,
         "tolerance": {"relative": rel, "absolute": 0.0},
         "tags": list(tags),
         "notes": notes,
@@ -1000,6 +1331,36 @@ def gen_boolean():
                "b": {"kind": "cylinder", "origin": [-1, 0, 0], "axis": "x",
                      "radius": 0.5, "height": 2.0}},
               notes="两垂直等半径圆柱（Steinmetz 体）求交：参考 = OCCT。")
+
+    # 任意轴圆柱 × 盒：M6.0 的“任意轴圆柱”边界，参考由 OCCT 生成。
+    oblique_box = {"kind": "box", "min": [-1, -1, -1], "max": [1, 1, 1]}
+    oblique_cyl = {"kind": "cylinder", "origin": [-4, -4, 0],
+                   "axis": [1, 1, 0], "radius": 0.6, "height": 8.0}
+    oblique_occt = {"kind": "cylinder", "origin": [-4, -4, 0],
+                    "axis": [1, 1, 0], "radius": 0.6, "height": 8.0}
+    for op_name in ("intersection", "union", "difference"):
+        occt_case(f, f"box_oblique_cylinder_{op_name}_01", "curved_boolean",
+                  {"op": op_name, "first": oblique_box, "second": oblique_cyl},
+                  {"op": op_name, "a": oblique_box, "b": oblique_occt},
+                  notes=f"盒 [-1,1]³ 与轴 [1,1,0] 的圆柱（r0.6,h8）{op_name}："
+                        "参考 = OCCT；覆盖任意轴圆柱布尔（M6.0）。")
+
+    fit_box = {"kind": "box", "min": [-1, -1, -1], "max": [1, 1, 2]}
+    fit_cyl = {"kind": "cylinder", "origin": [0, 0, 0],
+               "axis": [0, 0, 1], "radius": 1.2, "height": 1.0}
+    occt_case(f, "box_cylinder_intersection_nurbs_fit_01", "curved_boolean",
+              {"op": "intersection", "first": fit_box, "second": fit_cyl,
+               "fit_nurbs": True, "fit_tolerance": 2e-5},
+              {"op": "intersection", "a": fit_box,
+               "b": {"kind": "cylinder", "origin": [0, 0, 0], "axis": "z",
+                     "radius": 1.2, "height": 1.0}},
+              extra_values={
+                  "nurbs_edges@min": 1, "nurbs_trims@min": 1,
+                  "fit_failures": 0, "fit_max_error@max": 2e-5,
+              },
+              notes="M6.0 布尔输出 NURBS 拟合：box×cylinder 交，"
+                    "开启 fit_nurbs=true，要求至少 1 条边/trim 为 NURBS、"
+                    "0 次回退、拟合偏差 ≤2e-5；体积/面积参考 = OCCT。")
 
 
 # ─────────────────────────── F11 fillet / chamfer / shell ───────────────────────────
@@ -1114,6 +1475,13 @@ def gen_blend():
           "naked_edges": 0, "closed": True, "solid": True}, rel=1e-9,
          notes="负厚度（向外）抽壳 t=−0.1：V=1.2³−1，A=6·1.2²+6。")
 
+    case(f, "fillet_radius_too_large_rejected_01", "fillet",
+         {"solid": cube, "edges": [edge_y], "radius": 0.6},
+         {"error_code": "fillet.radius"}, rel=0.0, kind="error",
+         tags=("fast", "known-limitation"),
+         notes="单位盒边长 1，圆角 r=0.6 需要 2r<L 不满足：显式拒绝"
+               "fillet.radius（边界值 + 失败码覆盖）。")
+
 
 # ─────────────────────────── F12 offset_curve ───────────────────────────
 
@@ -1182,6 +1550,20 @@ def gen_offset_curve():
           "distance_error_max": 2e-3}, rel=1e-3, absolute=2e-3,
          notes="共线三次 NURBS 左偏 0.5：拟合 NURBS 近似（is_approximate），"
                "长度 3、采样点到原曲线距离误差 ≤2e-3。")
+
+    case(f, "zero_distance_rejected_01", "offset_curve",
+         {"curve": line(p(0, 0, 0), p(4, 0, 0)), "side": "left",
+          "distance": 0.0},
+         {"error_code": "offset.distance"}, rel=0.0, kind="error",
+         tags=("fast", "known-limitation"),
+         notes="零偏移距离显式拒绝：offset.distance（失败码覆盖）。")
+
+    case(f, "circle_inward_too_far_rejected_01", "offset_curve",
+         {"curve": circle_xy(2.0), "side": "left", "distance": 3.0},
+         {"error_code": "offset.radius"}, rel=0.0, kind="error",
+         tags=("fast", "known-limitation"),
+         notes="r=2 整圆向内偏移 3 会翻转/退化：显式拒绝 offset.radius"
+               "（边界值覆盖，不伪造负半径圆）。")
 
 
 # ─────────────────────────── F13 三角化 ───────────────────────────
@@ -1254,6 +1636,24 @@ def gen_tessellation():
          notes="圆柱侧面粗档（deflection=0.05）：面积对解析 4π，1% 容差；"
                "与细档对照验证 deflection 对误差的影响。")
 
+    # M6.2/P4 并行确定性：同一单面模型分别用 GEOM_TESS_THREADS=1（串行）
+    # 和 =8（并行）三角化，要求网格逐位相同；面积仍对解析 4π。
+    case(f, "single_face_parallel_determinism_01", "tessellation_parallel",
+         {"solid": {"kind": "uv_face",
+                    "surface": {"kind": "sphere", "center": [0, 0, 0],
+                                "radius": 1.0},
+                    "u_range": [0.0, 2 * math.pi],
+                    "v_range": [-math.pi / 2, math.pi / 2]},
+          "deflection": 0.01, "angle": 0.35},
+         {"area": 4 * math.pi, "triangles@min": 4096, "vertices@min": 512,
+          "boundary_edges": 0, "non_manifold_edges": 0,
+          "complete": True, "same_mesh": True,
+          "same_triangle_count": True, "same_vertex_count": True},
+         rel=1e-3, tags=("fast", "parallel"),
+         notes="单张整球面（>4096 三角形）分别强制串行/并行三角化："
+               "positions/normals/indices 逐位相同、面积对 4π；"
+               "覆盖 M6.2 并行确定性。")
+
 
 # ─────────────────────────── F14 参数化 ───────────────────────────
 
@@ -1314,6 +1714,20 @@ def gen_parameterization():
           "area": 0.5, "natural_u0": 0.0, "natural_u1": 1.0}, rel=1e-9,
          notes="单位面被 y=0.5 裁剪后：UV 环 v 上界 0.5，自然域仍是 [0,1]²，面积 0.5。")
 
+    case(f, "curve_domain_ellipse_01", "curve_domain",
+         {"curve": ellipse(p(0, 0, 0), p(0, 0, 1), p(1, 0, 0), 2.0, 1.0,
+                           0.0, 2 * math.pi)},
+         {"u0": 0.0, "u1": 2 * math.pi, "periodic": True, "kind": "ellipse"},
+         rel=1e-12,
+         notes="椭圆角度域 [0,2π]、周期；与整圆同口径（边界曲线类型覆盖）。")
+
+    case(f, "reparameterize_arc_unsupported_01", "reparameterize_curve",
+         {"curve": circle_xy(1.0), "new_domain": [0.0, 1.0]},
+         {"error_code": "reparameterize.unsupported"}, rel=0.0, kind="error",
+         tags=("fast", "known-limitation"),
+         notes="Arc 的角度参数不能仿射换域：显式 reparameterize.unsupported"
+               "（文档化限制，失败码覆盖）。")
+
 
 # ─────────────────────────── F15 3dm IO ───────────────────────────
 
@@ -1358,6 +1772,23 @@ def gen_io_3dm():
           "gaps@min": 3}, rel=0.0,
          notes="无 topology 的旧 sidecar 行（faces-only 回退路径）：10 面、"
                "无共享 edges/vertices，保留 3 条已知缺口说明。")
+
+    case(f, "typed_brep_writeback_roundtrip_01", "writeback_roundtrip",
+         {"fixture": typed},
+         {"faces": 10, "edges": 24, "trims": 48, "same_counts": True}, rel=0.0,
+         notes="真实 3dm typed Brep 写出再导入：面/边/裁剪计数不变"
+               "（与 document_roundtrip 分开覆盖 sidecar 行格式）。")
+
+    case(f, "rational_circle_document_roundtrip_01", "document_roundtrip",
+         {"fixture": "three_dm/rational-circle-faces-only.json"},
+         {"faces": 1, "edges": 1, "trims": 1, "same_counts": True}, rel=0.0,
+         notes="有理二次整圆盘 Brep 的版本化 BrepDocument JSON round-trip："
+               "1 面 / 1 边 / 1 裁剪不变。")
+
+    case(f, "rational_circle_writeback_roundtrip_01", "writeback_roundtrip",
+         {"fixture": "three_dm/rational-circle-faces-only.json"},
+         {"faces": 1, "edges": 1, "trims": 1, "same_counts": True}, rel=0.0,
+         notes="有理整圆盘 Brep 的 sidecar 行写出/再导入：计数不变。")
 
     na_case(f, "block_group_userdata_na_01", "import_counts",
             {"fixture": typed},

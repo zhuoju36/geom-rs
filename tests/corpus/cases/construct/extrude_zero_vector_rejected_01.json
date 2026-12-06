@@ -1,0 +1,55 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "construct.extrude_zero_vector_rejected_01",
+ "feature": "construct",
+ "op": "extrude_solid",
+ "params": {
+  "profile": {
+   "kind": "polyline",
+   "points": [
+    [
+     0,
+     0,
+     0.0
+    ],
+    [
+     1,
+     0,
+     0.0
+    ],
+    [
+     1,
+     1,
+     0.0
+    ],
+    [
+     0,
+     1,
+     0.0
+    ]
+   ],
+   "closed": true
+  },
+  "vector": [
+   0,
+   0,
+   0
+  ]
+ },
+ "reference": {
+  "kind": "error",
+  "values": {
+   "error_code": "extrude.vector"
+  }
+ },
+ "tolerance": {
+  "relative": 0.0,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast",
+  "known-limitation"
+ ],
+ "notes": "零拉伸向量显式拒绝：稳定错误码 extrude.vector（失败码覆盖）。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case construct.extrude_zero_vector_rejected_01"
+}

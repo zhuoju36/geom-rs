@@ -1,0 +1,47 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "offset_curve.circle_inward_too_far_rejected_01",
+ "feature": "offset_curve",
+ "op": "offset_curve",
+ "params": {
+  "curve": {
+   "kind": "arc",
+   "center": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "radius": 2.0,
+   "normal": [
+    0,
+    0,
+    1
+   ],
+   "x_axis": [
+    1,
+    0,
+    0
+   ],
+   "start_angle": 0.0,
+   "end_angle": 6.283185307179586
+  },
+  "side": "left",
+  "distance": 3.0
+ },
+ "reference": {
+  "kind": "error",
+  "values": {
+   "error_code": "offset.radius"
+  }
+ },
+ "tolerance": {
+  "relative": 0.0,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast",
+  "known-limitation"
+ ],
+ "notes": "r=2 整圆向内偏移 3 会翻转/退化：显式拒绝 offset.radius（边界值覆盖，不伪造负半径圆）。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case offset_curve.circle_inward_too_far_rejected_01"
+}

@@ -53,10 +53,14 @@ export PATH="$HOME/.cargo/bin:$PATH"
 `Surface::Extrusion/Revolution` 的 `(u,v)` 同口径，以及自适应误差估计在该
 pcurve 下为何不收敛。
 
-## F2. `trim_face` / `add_hole` 在闭合实体面上返回 `flags.closed-mismatch`
+## F2. `trim_face` / `add_hole` 在闭合实体面上返回 `flags.closed-mismatch`（K4 已修复）
 
 > **K3 核查**：与 F1 不同源（F1 是三角化接缝，F2 是面编辑后的 flags/shells
 > 未同步），K3 未修改。详见 `docs/k3-construct-tessellation.md` §7。
+>
+> **K4 更新（已修复）**：`f1fabb0` 在 trim/hole/split/join 后按活跃拓扑重建
+> shells 并同步 `flags.closed/solid`；闭合实体面编辑不再报 flags-mismatch。
+> 语料 `face_edit.solid_*`（5 例）覆盖该路径，均为显式开放或恢复闭合。
 
 对 `PlanarSolid::to_brep()` 的闭合盒子取一个面做 `trim_face`，返回错误：
 
@@ -80,17 +84,31 @@ OCCT 球旋转对称、无 phase 概念。语料 `boolean.sphere_box_*` 用
 造假。详见 `docs/m5-validation.md` §6 / `tests/bench/m5-occt-results.json`
 的 findings。
 
-## F4. `cap_boundaries` 对拉伸圆弧边界偏慢（性能观察）
+## F4. `cap_boundaries` 对拉伸圆弧边界偏慢（P1 已修复）
+
+> **P1 更新（已修复）**：cap 的边界采样从 `tolerance*1e-3` 弦高改为解析
+> 特征点后，`sew_cap.cap_extruded_cylinder_01` 从约 7.2s 降到约 22ms
+> （full 报告实测）。下文保留修复前记录。
 
 `cap_boundaries`（`sew_cap.cap_extruded_cylinder_01`）单例 debug 约 7.2s，
 是 fast 子集里最慢的算例（已移出 fast，只进 full）。结果正确
 （体积/面积/水密都对），归为性能观察，不影响正确性判定。
 
+## F4c. `cap_boundaries` 对椭圆截面偏慢（性能观察）
+
+`sew_cap.cap_extruded_ellipse_01`（椭圆 a=1.5,b=1、拉伸 2）单例 debug 约
+5.0s：结果正确（V/A 都在 1e-6 内），但 cap 的椭圆边界/ trim 投影是当前
+full 子集最慢项。已移出 fast，只进 full；建议后续对椭圆 pcurve 做解析映射
+或复用边界采样缓存。
+
 ## F4b. `pipe_curve` 对复合（PolyCurve）闭合轨道偏慢（性能观察）
+
+> **P1 更新（已修复）**：`pipe_curve` 的轨道/站采样优化后，该算例从约
+> 10.8s 降到约 1.0s（full 报告实测）。
 
 `pipe.stadium_rail_01`（跑道形：2 直线 + 2 半圆、G1 连续、管 r=0.5）单例
 debug 约 10.8s，是语料里最慢的算例（已移出 fast，只进 full）。结果正确
-（V≈πr²L、A≈2πrL、水密），归为复合轨道采样/装配的性能观察。
+（V≈πr²L、A=2πrL、水密），归为复合轨道采样/装配的性能观察。
 
 ## F5. loft 对 Arc 截面按站重采样成多边形（表示差异，非 bug）
 
@@ -125,3 +143,85 @@ debug 约 10.8s，是语料里最慢的算例（已移出 fast，只进 full）�
 `userData` 由 3dm sidecar/上游管理，不进入 `Brep`。sidecar 输出里的
 `userStrings` 也会被忽略。语料 `io_3dm.block_group_userdata_na_01` 标记 N/A
 并写原因，不伪造对拍。
+
+## F9. `sew_faces` 重组炸开的解析圆柱后面积/体积少 1/3 高度（未修）
+
+`sew_cap.sew_exploded_cylinder_na_01`：圆柱（r=2,h=5，`cylinder_brep` 侧面
++ 上下平面盘）经 `geom_ops::explode` 成 3 面后再 `sew_faces(1e-7)`：
+
+- 结果 `face_count=3`、`naked_edges=0`、`closed/solid=true`、`validate` 通过；
+- 但 `solid_volume` 实测 ≈ 41.888 = 40π/3（期望 20π），`solid_area` 实测
+  ≈ 56.549 = 18π（期望 28π）；恰好都少了 1/3 高度对应的量。
+
+同一几何用 `cap_boundaries`（`sew_cap.cap_extruded_cylinder_01`）结果正确，
+说明问题在 **sew 后侧面 naturalDomain/trim 归属**（或面积/体积积分取域）而
+不是圆柱表示本身。语料不伪造通过：该例标 `na` 并在此记录；建议 `geom-ops`
+属主核对 `sew_faces` 对周期侧面的 `face_attributes.natural_domain`/trim 映射。
+
+## F10. `extrude_surface` + 闭合 PolyCurve（Arc+Line）封盖时 pcurve 投影失败（未修）
+
+曾尝试 `sew_cap.cap_extruded_semicircle_01`：半圆（Arc 0→π）+ 直径（Line）
+组成闭合 `PolyCurve`，`extrude_surface` 后 `cap_boundaries` 返回：
+
+```
+trim.polycurve: 复合曲线投影到参数域后无法重建（段参数域非法）
+```
+
+解析 V=π、A=3π+4 本可直接对拍，但当前 cap 无法消费这种闭合复合轮廓。
+语料移除该通过算例，保留此限制；替代覆盖用 `cap_extruded_ellipse_01` /
+`cap_extruded_trapezoid_01`。
+
+## F11. `cap_boundaries` 曲面盖只接受手工 2 边月牙（M6.1 工作树，未修）
+
+M6.1 的球面补片测试用**手工构造**的 `spherical_lune_patch`（两条经线、
+2 条裸边）可以通过；但语料用公开的
+`revolve_surface(半圆母线, z, π/2)` 得到的月牙是 4 条边界边（seam 与极点
+被拆开），`cap_boundaries` 返回：
+
+```
+cap.boundary: 边界顶点 2 关联 1 条边界边使用（开放边界应恰好 2，非流形/断链）
+```
+
+输入本身 `validate` 通过、`naked_edges=4`，说明是 cap 对 seam/pole 拆分的
+边界串接限制，不是输入非法。语料 `cap_spherical_surface_pending_01` 保持
+pending；M6.1 稳定后应支持公开构造出的月牙。
+
+## F12. M6.0 极点正规化要求 u=2π 极点球冠；语料球表示改为两半球（已适配）
+
+M6.0 的 `boolean_curved` 在面域分析前把“u 跨度 = 2π、v 到达极点”的球面片
+正规化成固定 4 片经线切片。旧的 `sphere_brep` 用 4 片经线球（每片 u 跨度
+π/2），新代码报 `boolean.curved-pole-domain`；改成 4 片经线表达又会让
+`boolean_curved-pole-mixed`/体积少一半。
+
+语料 `corpus_lib.rs::sphere_brep` 因此改为**北/南两个球冠**（每片 u 覆盖
+2π、v 到极点，接缝边在环里正反各用一次，南北共享赤道边）：几何仍是同一个
+精确球，所有边使用次数 = 2。OCCT 参考不变，`boolean.sphere_box_{union,
+intersection}_01` 恢复通过。这不是改源码，也不改参考值，只是把测试几何
+换成 M6.0 接受的等价表示。
+
+## M6 API 状态（算例侧，2026-12-06）
+
+以下 M6 能力在本分支尚未稳定/可用，算例用 `status:"pending"` + `reference.kind:"na"`
+显式记录，报告按 N/A 计，不伪造通过：
+
+| 算例 | 期望 API | 当前行为 |
+|---|---|---|
+| `sew_cap.cap_spherical_surface_pending_01` | 非平面曲面盖 | 手工 2 边月牙测试通过；公开 `revolve_surface` 的 4 边月牙报 `cap.boundary`（见 F11） |
+| `pipe.miter_pipe_pending_01` | miter pipe | 折线尖角显式 `pipe.sharp-corner` |
+
+已可用的 M6 相关覆盖（均已改为 pass，不用 pending 充数）：
+
+- 曲面 offset 3 例（`nurbs_surface.surface_offset_{plane,cylinder,nurbs_plane}_01`）：
+  平面/圆柱保持解析类型，NURBS 平面走采样+拟合（`is_approximate=true`，
+  实测 `max_error≈7e-16`，面积 1）；
+- 方向投影 2 例（`curve_surface.line_plane_along_{direction,diagonal}_01`）：
+  正交/斜向投影到平面，解析端点与 0 残差；
+- 布尔输出 NURBS 拟合 1 例（`boolean.box_cylinder_intersection_nurbs_fit_01`）：
+  `fit_nurbs=true`，实测 24 条边 / 48 条 trim、`fit_failures=0`、
+  `fit_max_error≈1.57e-5`，体积/面积对 OCCT 5e-4；
+- 任意轴圆柱布尔 3 例（`boolean.box_oblique_cylinder_*`，OCCT 对拍）；
+- 单面三角化串行/并行逐位一致 1 例
+  （`tessellation.single_face_parallel_determinism_01`）。
+
+OCCT sidecar 没有方向投影 / 非平面 cap / miter API，因此剩余 pending 参考
+只能等 geom API 合并后另用解析或 OCCT 生成。

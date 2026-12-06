@@ -1,0 +1,55 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "sew_cap.cap_extruded_ellipse_01",
+ "feature": "sew_cap",
+ "op": "cap_boundaries",
+ "params": {
+  "solid": {
+   "kind": "extrude_surface",
+   "profile": {
+    "kind": "ellipse",
+    "center": [
+     0,
+     0,
+     0
+    ],
+    "normal": [
+     0,
+     0,
+     1
+    ],
+    "x_axis": [
+     1,
+     0,
+     0
+    ],
+    "major_radius": 1.5,
+    "minor_radius": 1.0,
+    "start_angle": 0.0,
+    "end_angle": 6.283185307179586
+   },
+   "vector": [
+    0,
+    0,
+    2
+   ]
+  }
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "volume": 9.42477796076938,
+   "area": 25.29021755005997,
+   "naked_edges": 0,
+   "closed": true,
+   "solid": true
+  }
+ },
+ "tolerance": {
+  "relative": 1e-06,
+  "absolute": 0.0
+ },
+ "tags": [],
+ "notes": "椭圆（a=1.5,b=1）拉伸 2 的侧面封盖：V=2πab，A=2πab+2·周长（周长 mpmath 40 位椭圆积分）。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case sew_cap.cap_extruded_ellipse_01"
+}

@@ -17,6 +17,11 @@
  *   BIO_OCCT_CLIENT       默认 ../bio/packages/bio-occt-native/src/index.ts
  *
  * 不联网；参考值算一次后随算例入库，runner 运行时不依赖 OCCT。
+ *
+ * 覆盖范围：布尔（box/cylinder/sphere，含任意轴圆柱、NURBS 输出拟合）、
+ * 三角化 mass。sidecar 没有方向投影 / 非平面 cap / miter pipe API；
+ * 这三类 M6.1 算例以 `status:"pending"` 入库并写明原因，不用 OCCT 伪造参考。
+ * 曲面 offset 已有解析参考（geom API 已可用），不依赖 sidecar。
  */
 import { access, readFile, writeFile } from 'node:fs/promises'
 import { constants } from 'node:fs'
@@ -48,6 +53,41 @@ async function walk(directory, output = []) {
   return output
 }
 
+function normalize(vector) {
+  const length = Math.hypot(...vector)
+  if (!(length > 0) || !Number.isFinite(length)) throw new Error(`退化方向 ${vector}`)
+  return vector.map((value) => value / length)
+}
+
+function cross(a, b) {
+  return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+/// 把沿 +Z 的圆柱旋转到 spec.axis 指定的方向（原点为旋转中心）。
+async function rotateCylinderToAxis(client, sessionId, body, origin, axis) {
+  const target = normalize(axis)
+  const z = [0, 0, 1]
+  const dot = Math.max(-1, Math.min(1, target[2]))
+  if (dot > 1 - 1e-12) return body
+  const rotationAxis = cross(z, target)
+  const rotationLength = Math.hypot(...rotationAxis)
+  if (rotationLength <= 1e-12) {
+    // 反向：绕 +X 转 180°。
+    return client.transformBody(sessionId, {
+      bodyId: body.bodyId,
+      rotate: { axis: [1, 0, 0], angle: Math.PI, center: origin },
+    })
+  }
+  return client.transformBody(sessionId, {
+    bodyId: body.bodyId,
+    rotate: {
+      axis: rotationAxis.map((value) => value / rotationLength),
+      angle: Math.acos(dot),
+      center: origin,
+    },
+  })
+}
+
 async function createSolid(client, sessionId, spec) {
   if (spec.kind === 'box') {
     const size = spec.max.map((value, index) => value - spec.min[index])
@@ -65,6 +105,9 @@ async function createSolid(client, sessionId, spec) {
         bodyId: base.bodyId,
         rotate: { axis: [0, 1, 0], angle: Math.PI / 2, center: spec.origin },
       })
+    }
+    if (Array.isArray(spec.axis)) {
+      return rotateCylinderToAxis(client, sessionId, base, spec.origin, spec.axis)
     }
     throw new Error(`不支持的圆柱轴 ${spec.axis}`)
   }
@@ -121,7 +164,9 @@ async function main() {
         continue
       }
       const fields = spec.fields ?? ['volume', 'area']
-      const values = {}
+      // 保留 occt_case(..., extra_values=...) 的额外断言指标；它们不是
+      // OCCT mass 查询结果，但需要和体积/面积一起入库。
+      const values = { ...(payload.reference.extra_values ?? {}) }
       for (const field of fields) values[field] = mass.mass[field]
       payload.reference = {
         kind: 'occt',

@@ -1,0 +1,50 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "construct.extrude_open_profile_rejected_01",
+ "feature": "construct",
+ "op": "extrude_solid",
+ "params": {
+  "profile": {
+   "kind": "polyline",
+   "points": [
+    [
+     0,
+     0,
+     0
+    ],
+    [
+     1,
+     0,
+     0
+    ],
+    [
+     1,
+     1,
+     0
+    ]
+   ],
+   "closed": false
+  },
+  "vector": [
+   0,
+   0,
+   1
+  ]
+ },
+ "reference": {
+  "kind": "error",
+  "values": {
+   "error_code": "extrude.open-profile"
+  }
+ },
+ "tolerance": {
+  "relative": 0.0,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast",
+  "known-limitation"
+ ],
+ "notes": "开放折线不能拉伸实体：extrude.open-profile（失败码覆盖）。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case construct.extrude_open_profile_rejected_01"
+}

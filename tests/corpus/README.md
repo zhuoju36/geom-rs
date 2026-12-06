@@ -44,10 +44,10 @@ tests/corpus/
 cd <geom-rs>
 export PATH="$HOME/.cargo/bin:$PATH"
 
-# CI 子集（无 OCCT 依赖，约 5.5s debug；125 例）
+# CI 子集（无 OCCT 依赖，约 6.0s debug；172 例）
 node tests/corpus/runners/run-all.mjs run-fast
 
-# 全量（135 例，约 25~40s debug；写 reports/summary.json + report.md）
+# 全量（183 例，约 16s debug；写 reports/summary.json + report.md）
 node tests/corpus/runners/run-all.mjs run-full
 
 # 等价 cargo 入口
@@ -59,7 +59,7 @@ cargo test  -p geom-adv --test corpus_fast
 cargo run -p geom-adv --example corpus_runner -- --case boolean.box_cylinder_union_01
 cargo run -p geom-adv --example corpus_runner -- --feature curve_surface
 
-# 重新生成解析算例（会清空 cases/**/*.json 后重建；OCCT 参考需再回填一次）
+# 重新生成解析算例（重建 cases/<feature>/*.json，保留 MANUAL_IDS；OCCT 参考需再回填一次）
 node tests/corpus/runners/run-all.mjs gen
 node tests/corpus/runners/run-all.mjs occt-refs
 ```
@@ -75,25 +75,25 @@ CI 接入：`crates/geom-adv/tests/corpus_fast.rs` 里的 `#[test]` 跑 fast 子
 cargo run -p geom-adv --example corpus_runner -- --mode full
 ```
 
-## 覆盖矩阵（当前 135 例，fast 125 例）
+## 覆盖矩阵（当前 183 例，fast 172 例）
 
 | feature | 算例数 | 覆盖 |
 |---|---|---|
-| `nurbs_curve` | 14 | 求值/一二阶导数/弧长/最近点/有理圆/椭圆/PolyCurve/typed 识别 |
-| `nurbs_surface` | 17 | 求值/偏导/法向/面积（平面/柱/球/环/NURBS）/域/周期 |
-| `curve_surface` | 10 | 直线/圆弧/NURBS(Bezier/有理圆) × 平面/柱/球；横截/相切/无交/重合限制 |
-| `surface_surface` | 9 | 平面-平面/球-平面/柱-平面/球-球/NURBS柱-平面；闭环/开链/相切/重合/无交 |
-| `face_edit` | 8 | trim/untrim/hole(圆/方)/split/join/explode |
-| `construct` | 8 | extrude(盒/柱/开放曲面)/revolve(柱/锥/半周)/loft(方/圆) |
-| `sweep` | 8 | sweep1(直线/闭合圆轨/NURBS 轨)/sweep2(柱/环带)/rail revolve(定/变径向) |
-| `pipe` | 8 | 直线/闭合圆/跑道形复合轨/圆弧/变半径/NURBS 圆轨；折线尖角显式拒绝 |
-| `sew_cap` | 5 | cap_boundaries(拉伸盒/柱/三棱柱/六棱柱)/sew_faces(炸开盒重组) |
-| `boolean` | 9 | 平面体 3 种运算；曲面体 box-cylinder×3 / sphere-box×2 / cyl-cyl，参考=OCCT |
-| `blend` | 10 | 定/变半径圆角、角部球面混合、凹边圆角、单/双倒角、封闭/开口/负厚度抽壳 |
-| `offset_curve` | 8 | 直线/整圆(内/外)/圆弧/矩形(内/外)/开放折线/NURBS 近似 |
-| `tessellation` | 6 | 盒/球(OCCT 面积)、柱/环/平面面片、细/粗 deflection |
-| `parameterization` | 8 | 曲线/曲面域、周期、normalize、reparam、trim 后 UV 域 |
-| `io_3dm` | 6 (+1 N/A) | typed 曲线/Brep 拓扑/document+sidecar 往返/faces-only 回退；块组用户数据 N/A |
+| `nurbs_curve` | 16 | 求值/一二阶导数/弧长/最近点/有理圆/椭圆/PolyCurve/typed 识别；固定 seed 组 |
+| `nurbs_surface` | 20 | 求值/偏导/法向/面积（平面/柱/球/环/NURBS）/域/周期；曲面 offset（平面/柱/NURBS 拟合） |
+| `curve_surface` | 13 | 直线/圆弧/NURBS(Bezier/有理圆) × 平面/柱/球；横截/相切/无交/重合/切点；沿方向投影（正交/斜向） |
+| `surface_surface` | 10 | 平面-平面/球-平面/柱-平面/球-球/NURBS柱-平面；闭环/开链/相切/重合/无交 |
+| `face_edit` | 13 | trim/untrim/hole(圆/方)/split/join/explode；闭合实体面编辑 |
+| `construct` | 10 | extrude(盒/柱/开放曲面)/revolve(柱/锥/半周)/loft(方/圆)；零向量/开放轮廓拒绝 |
+| `sweep` | 10 | sweep1(直线/闭合圆轨/NURBS 轨/圆弧轨/终端缩放)/sweep2(柱/环带)/rail revolve |
+| `pipe` | 11 | 直线/闭合圆/跑道形复合轨/圆弧(开/闭)/变半径/NURBS 圆轨；零半径拒绝、miter pending |
+| `sew_cap` | 12 | cap_boundaries(盒/柱/三棱柱/六棱柱/五边形/梯形/椭圆/斜置矩形)/sew_faces；曲面盖 pending、圆柱炸开 N/A |
+| `boolean` | 13 | 平面体 3 种运算；曲面体 box-cylinder×3 / sphere-box×2 / cyl-cyl / 任意轴圆柱×3 / NURBS 输出拟合，参考=OCCT |
+| `blend` | 11 | 定/变半径圆角、角部球面混合、凹边圆角、单/双倒角、封闭/开口/负厚度抽壳；过大半径拒绝 |
+| `offset_curve` | 10 | 直线/整圆(内/外)/圆弧/矩形(内/外)/开放折线/NURBS 近似；零距离/过大内偏拒绝 |
+| `tessellation` | 14 | 盒/球(OCCT 面积)、柱/环/平面面片、细/粗 deflection；单面串行/并行逐位一致 |
+| `parameterization` | 10 | 曲线/曲面域、椭圆域、周期、normalize、reparam、trim 后 UV 域；Arc 换域拒绝 |
+| `io_3dm` | 10 (1 N/A) | typed 曲线/Brep 拓扑/document+sidecar 往返/faces-only 回退/有理圆往返；块组用户数据 N/A |
 
 ## 算例格式
 
@@ -118,9 +118,10 @@ cargo run -p geom-adv --example corpus_runner -- --mode full
 
 约定：
 
-- **固定尺寸/无随机**。需要随机抽样时必须在 `params.seed` 记录 seed 并在
-  `notes` 写生成器；本库当前全部为确定尺寸（mesh 20 例的抽样口径见
-  `manifest.json`）。
+- **固定尺寸/固定 seed**。随机抽样必须在 `params.seed` 记录 seed，并在
+  `notes` 写生成器；`nurbs_curve.seeded_*` 用 SplitMix64 生成参数组，runner
+  与 `gen_cases.py` 逐位一致，参考值仍由解析曲线公式独立计算。
+  （mesh 20 例的抽样口径见 `manifest.json`。）
 - `reference.kind`：
   - `analytic`：解析公式/独立高精度积分（`gen_cases.py`，mpmath 40 位）；
   - `occt`：OCCT `bodyCreate → bodyBoolean → bodyQuery(mass)` 的 B-rep 精确
@@ -130,6 +131,10 @@ cargo run -p geom-adv --example corpus_runner -- --mode full
     折线尖角显式拒绝），不算伪造参考；
   - `error`：期望内核显式拒绝，`values.error_code` 必须匹配；
   - `na`：无 geom-rs 侧 API 可对拍，`reason` 写原因，报告里单列不计失败。
+    顶层 `"status":"pending"` 的算例用于 M6 API 尚未稳定/合并的功能
+    （非平面曲面盖、miter pipe）：runner 按 N/A 计，绝不伪造通过；API 稳定后
+    改参考值并删掉 `status`。曲面 offset、方向投影和布尔 NURBS 输出拟合已
+    合并，已改为解析/OCCT 对拍的通过算例。
 - 指标名与 runner 的 `op` 对应；数值/点按容差比较，布尔/字符串精确比较。
   单边界参考用 `@min` / `@max` 后缀（如 `"boundary_edges@min": 1`）。
 - 容差：解析 1e-9~1e-12（弧长/面积积分 1e-9）；NURBS 偏移拟合 2e-3；
@@ -148,10 +153,10 @@ cargo run -p geom-adv --example corpus_runner -- --mode full
   `maxRelativeError`；`reports/report.md` 记录总通过率（不含 N/A）、按功能
   最大相对误差、失败明细、N/A 原因、最慢算例。
 - 当前基线（2026-12-06，debug 构建，本机）：
-  - **full：135 例，pass 134 / fail 0 / error 0 / na 1，通过率 100%，
+  - **full：183 例，pass 179 / fail 0 / error 0 / na 4，通过率 100%，
     最大相对误差 6.03e-3（`construct.loft_circles_01`，33 站多边形放样），
-    总耗时约 25–40s（debug，同机负载相关）**；
-  - fast：125 例，pass 124 / na 1，通过率 100%，约 5.3s。
+    总耗时约 16s（debug，同机负载相关）**；
+  - fast：172 例，pass 168 / na 4，通过率 100%，约 6.0s。
 - 已知内核限制/问题见 [`findings.md`](findings.md)（不改算法，先报告）。
 
 ## 参考值是怎么来的（可核查）
@@ -160,8 +165,11 @@ cargo run -p geom-adv --example corpus_runner -- --mode full
   椭圆弧长 `mp.quad`、有理圆参数→角度映射、球/柱/环面积、圆角/倒角/抽壳的
   解析体积面积、S-S 交圆半径/周长、扫掠/管道旋转体体积。
 - OCCT 算例：`reference.kind = "occt"` 且带 `source.version/operation`；
-  回填脚本只改 `reference`，不碰 `params`。当前 OCCT 覆盖：
-  曲面布尔 6 例（体积+面积）、三角化 2 例（盒/球面积）。
+  回填脚本只改 `reference`，不碰 `params`。当前 OCCT 覆盖 12 例：
+  曲面布尔 10 例（box-cylinder×3、sphere-box×2、cyl-cyl、任意轴圆柱×3、
+  box-cylinder 的 NURBS 输出拟合，体积+面积）、三角化 2 例（盒/球面积）。
+  sidecar 没有方向投影 / 非平面 cap / miter pipe API；方向投影与曲面 offset
+  已用解析参考覆盖，非平面 cap / miter pipe 仍 pending。
 - OpenNURBS/3dm：`io_3dm` 的 fixture 是真实 3dm 经 bio `3dm-sidecar`
   导出的 NDJSON 行（`--breps --breps-topology --typed-curves`），计数/类型
   断言对拍 sidecar 输出，不用 geom-rs 反推。
@@ -174,9 +182,12 @@ cargo run -p geom-adv --example corpus_runner -- --mode full
 1. 在 `tests/corpus/runners/gen_cases.py` 对应 `gen_<feature>()` 里加一个
    `case(...)`（解析参考）或 `occt_case(...)`（OCCT 参考待回填）；
 2. 跑 `node tests/corpus/runners/run-all.mjs gen`；如含 OCCT 参考，再跑
-   `node tests/corpus/runners/run-all.mjs occt-refs`；
+   `node tests/corpus/runners/run-all.mjs occt-refs`；M6 API 未合并时用
+   `pending_case(...)`（`status:"pending"`，报告 N/A），不要写假参考；
 3. `node tests/corpus/runners/run-all.mjs run-fast` 验证；需要更新
    `reports/` 时跑 `run-full`。
 
 不要直接长期手改 `cases/**/*.json`（`gen` 会覆盖生成目录）；纯手写算例可放
-`cases/_manual/`（runner 同样会读）。
+`cases/_manual/`（runner 同样会读）。K3/K4/K5 的 12 个手写算例仍在
+`cases/<feature>/`，由 `gen_cases.py` 的 `MANUAL_IDS` 白名单保留；新增手写
+算例时把 `(feature, cid)` 加进 `MANUAL_IDS`，否则 `gen` 会删掉。

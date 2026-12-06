@@ -1,0 +1,39 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "offset_curve.zero_distance_rejected_01",
+ "feature": "offset_curve",
+ "op": "offset_curve",
+ "params": {
+  "curve": {
+   "kind": "line",
+   "start": [
+    0,
+    0,
+    0
+   ],
+   "end": [
+    4,
+    0,
+    0
+   ]
+  },
+  "side": "left",
+  "distance": 0.0
+ },
+ "reference": {
+  "kind": "error",
+  "values": {
+   "error_code": "offset.distance"
+  }
+ },
+ "tolerance": {
+  "relative": 0.0,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast",
+  "known-limitation"
+ ],
+ "notes": "零偏移距离显式拒绝：offset.distance（失败码覆盖）。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case offset_curve.zero_distance_rejected_01"
+}

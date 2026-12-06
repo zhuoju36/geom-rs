@@ -1,0 +1,75 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "sweep.sweep1_square_arc_rail_01",
+ "feature": "sweep",
+ "op": "sweep1",
+ "params": {
+  "profile": {
+   "kind": "polyline",
+   "points": [
+    [
+     1.5,
+     0,
+     -0.5
+    ],
+    [
+     2.5,
+     0,
+     -0.5
+    ],
+    [
+     2.5,
+     0,
+     0.5
+    ],
+    [
+     1.5,
+     0,
+     0.5
+    ]
+   ],
+   "closed": true
+  },
+  "rail": {
+   "kind": "arc",
+   "center": [
+    0,
+    0,
+    0
+   ],
+   "radius": 2.0,
+   "normal": [
+    0,
+    0,
+    1
+   ],
+   "x_axis": [
+    1,
+    0,
+    0
+   ],
+   "start_angle": 0.0,
+   "end_angle": 1.5707963267948966
+  },
+  "stations": 64
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "volume": 3.141592653589793,
+   "area": 14.566370614359172,
+   "naked_edges": 0,
+   "closed": true,
+   "solid": true
+  }
+ },
+ "tolerance": {
+  "relative": 0.005,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "1×1 正方形截面沿 R=2 的四分之一圆弧轨道（L=π）扫掠：V=π、A=4π+2（两端盖 + 侧面积；64 站近似，5e-3 容差）。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case sweep.sweep1_square_arc_rail_01"
+}

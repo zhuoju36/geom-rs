@@ -1,0 +1,54 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "tessellation.single_face_parallel_determinism_01",
+ "feature": "tessellation",
+ "op": "tessellation_parallel",
+ "params": {
+  "solid": {
+   "kind": "uv_face",
+   "surface": {
+    "kind": "sphere",
+    "center": [
+     0,
+     0,
+     0
+    ],
+    "radius": 1.0
+   },
+   "u_range": [
+    0.0,
+    6.283185307179586
+   ],
+   "v_range": [
+    -1.5707963267948966,
+    1.5707963267948966
+   ]
+  },
+  "deflection": 0.01,
+  "angle": 0.35
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "area": 12.566370614359172,
+   "triangles@min": 4096,
+   "vertices@min": 512,
+   "boundary_edges": 0,
+   "non_manifold_edges": 0,
+   "complete": true,
+   "same_mesh": true,
+   "same_triangle_count": true,
+   "same_vertex_count": true
+  }
+ },
+ "tolerance": {
+  "relative": 0.001,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast",
+  "parallel"
+ ],
+ "notes": "单张整球面（>4096 三角形）分别强制串行/并行三角化：positions/normals/indices 逐位相同、面积对 4π；覆盖 M6.2 并行确定性。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case tessellation.single_face_parallel_determinism_01"
+}

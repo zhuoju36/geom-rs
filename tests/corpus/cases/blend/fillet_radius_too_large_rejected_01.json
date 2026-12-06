@@ -1,0 +1,52 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "blend.fillet_radius_too_large_rejected_01",
+ "feature": "blend",
+ "op": "fillet",
+ "params": {
+  "solid": {
+   "kind": "box",
+   "min": [
+    0,
+    0,
+    0
+   ],
+   "max": [
+    1,
+    1,
+    1
+   ]
+  },
+  "edges": [
+   {
+    "from": [
+     1,
+     1,
+     0
+    ],
+    "to": [
+     1,
+     1,
+     1
+    ]
+   }
+  ],
+  "radius": 0.6
+ },
+ "reference": {
+  "kind": "error",
+  "values": {
+   "error_code": "fillet.radius"
+  }
+ },
+ "tolerance": {
+  "relative": 0.0,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast",
+  "known-limitation"
+ ],
+ "notes": "单位盒边长 1，圆角 r=0.6 需要 2r<L 不满足：显式拒绝fillet.radius（边界值 + 失败码覆盖）。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case blend.fillet_radius_too_large_rejected_01"
+}

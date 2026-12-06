@@ -1,0 +1,42 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "nurbs_curve.seeded_line_eval_01",
+ "feature": "nurbs_curve",
+ "op": "curve_eval_seeded",
+ "params": {
+  "curve": {
+   "kind": "line",
+   "start": [
+    1,
+    2,
+    3
+   ],
+   "end": [
+    4,
+    6,
+    3
+   ]
+  },
+  "seed": 20261206,
+  "count": 16
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "checksum_x": 44.96632418466452,
+   "checksum_y": 70.62176557955269,
+   "checksum_z": 48.0,
+   "parameter_sum": 9.655441394888172,
+   "point_count": 16
+  }
+ },
+ "tolerance": {
+  "relative": 1e-11,
+  "absolute": 1e-12
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "固定 seed=20261206 的 16 个参数（SplitMix64）在直线上的解析点校验和；参数域 [0,1]。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case nurbs_curve.seeded_line_eval_01"
+}

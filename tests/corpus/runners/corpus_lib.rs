@@ -48,9 +48,10 @@ use geom_ops::{
     add_circle_hole, add_hole, cap_boundaries, extrude_solid, extrude_surface, face_area,
     face_natural_domain, face_outer_uv_loop, join_faces, loft_solid, naked_edges, pipe_curve,
     rail_revolve, revolve_solid, sew_faces, solid_area, solid_volume, split_face, sweep1, sweep2,
-    trim_face, untrim_face, CapOptions, ClosedMode, HoleOptions, OffsetOptions, OffsetSide,
-    PipeOptions, RailRevolveOptions, SplitDirection, SplitOptions, SplitSpec, SweepOptions,
-    TrimCurve, TrimOptions, TrimSide,
+    offset_surface_report, project_curve_to_surface_along, trim_face, untrim_face,
+    AlongProjectionOptions, CapOptions, ClosedMode, HoleOptions,
+    OffsetOptions, OffsetSide, PipeOptions, RailRevolveOptions, SplitDirection, SplitOptions,
+    SplitSpec, SurfaceOffsetOptions, SweepOptions, TrimCurve, TrimOptions, TrimSide,
 };
 
 use geom_adv::{
@@ -1359,58 +1360,113 @@ fn cylinder_brep(
     assembler.finish()
 }
 
-/// 4 片球面片组成的解析球实体（无极点退化环，供曲面布尔/三角化）。
+/// 北/南两个极点球冠（每片 u 覆盖整周、v 到极点）组成的解析球实体。
+///
+/// 每片是“带接缝的球冠”：接缝边在一个面环里正反各用一次，赤道边由南北
+/// 两片共享，因此所有边使用次数都是 2。M6.0 的极点正规化要求球面片 u
+/// 跨度 = 2π、v 到达极点；4 片经线球（u 跨度 π/2）不再被接受。
 fn sphere_brep(center: Point3, radius: f64, phase: f64) -> Result<Brep, String> {
-    use std::f64::consts::FRAC_PI_2;
+    use std::f64::consts::{FRAC_PI_2, TAU};
+    if !radius.is_finite() || radius <= 0.0 {
+        return Err("球半径必须是有限正数".to_string());
+    }
     let mut assembler = BrepAssembler::new(1e-9);
     let surface = Surface::Sphere(SphereSurface { center, radius });
-    // 4 条经线：u = phase + k·π/2，方向统一为南 → 北（球面 v 从 -π/2 到 π/2）。
-    let mut meridian_edges = Vec::with_capacity(4);
-    for slice in 0..4 {
-        let angle = phase + slice as f64 * FRAC_PI_2;
-        let normal = Vec3::new(-angle.sin(), angle.cos(), 0.0);
-        let x_axis = Vec3::new(angle.cos(), angle.sin(), 0.0);
-        // 参数化 start=π/2 在 -Z（南）端，end=-π/2 在 +Z（北）端。
-        let curve = Curve::Arc(ArcCurve {
+    let x_at_phase = Vec3::new(phase.cos(), phase.sin(), 0.0);
+    let y_at_phase = Vec3::new(-phase.sin(), phase.cos(), 0.0);
+    let equator_point = center + x_at_phase * radius;
+    let north_pole = center + Vec3::Z * radius;
+    let south_pole = center - Vec3::Z * radius;
+
+    // 赤道圆（整周，方向 phase → phase+2π）。
+    let equator_edge = assembler.edge(
+        Curve::Arc(ArcCurve {
             reversed: false,
             center,
             radius,
-            normal,
-            x_axis,
-            start_angle: FRAC_PI_2,
+            normal: Vec3::Z,
+            x_axis: x_at_phase,
+            start_angle: 0.0,
+            end_angle: TAU,
+        }),
+        equator_point,
+        equator_point,
+    );
+
+    // 北半球：赤道 → 北极 seam（环里正反各一次）+ 赤道边反向。
+    let north_seam_edge = assembler.edge(
+        Curve::Arc(ArcCurve {
+            reversed: false,
+            center,
+            radius,
+            normal: y_at_phase,
+            x_axis: x_at_phase,
+            start_angle: 0.0,
             end_angle: -FRAC_PI_2,
-        });
-        let south = Point3::new(center.x, center.y, center.z - radius);
-        let north = Point3::new(center.x, center.y, center.z + radius);
-        let index = assembler.edge(curve, south, north);
-        meridian_edges.push(index);
-    }
-    // 每片：右经线（南→北）、左经线反向（北→南）。
-    for slice in 0..4 {
-        let right_index = meridian_edges[slice];
-        let left_index = meridian_edges[(slice + 1) % 4];
-        let u_left = phase + slice as f64 * FRAC_PI_2;
-        let u_right = u_left + FRAC_PI_2;
-        assembler.face(
-            surface.clone(),
-            &[
-                (
-                    right_index,
-                    uv_line([u_right, -FRAC_PI_2], [u_right, FRAC_PI_2]),
-                    false,
-                ),
-                (
-                    left_index,
-                    uv_line([u_left, FRAC_PI_2], [u_left, -FRAC_PI_2]),
-                    true,
-                ),
-            ],
-            Some(NaturalDomain::new(
-                [u_left, u_right],
-                [-FRAC_PI_2, FRAC_PI_2],
-            )),
-        );
-    }
+        }),
+        equator_point,
+        north_pole,
+    );
+    assembler.face(
+        surface.clone(),
+        &[
+            (
+                north_seam_edge,
+                uv_line([phase, 0.0], [phase, FRAC_PI_2]),
+                false,
+            ),
+            (
+                north_seam_edge,
+                uv_line([phase + TAU, FRAC_PI_2], [phase + TAU, 0.0]),
+                true,
+            ),
+            (
+                equator_edge,
+                uv_line([phase + TAU, 0.0], [phase, 0.0]),
+                true,
+            ),
+        ],
+        Some(NaturalDomain::new([phase, phase + TAU], [0.0, FRAC_PI_2])),
+    );
+
+    // 南半球：南极 → 赤道 seam + 赤道边正向。
+    let south_seam_edge = assembler.edge(
+        Curve::Arc(ArcCurve {
+            reversed: false,
+            center,
+            radius,
+            normal: y_at_phase,
+            x_axis: x_at_phase,
+            start_angle: FRAC_PI_2,
+            end_angle: 0.0,
+        }),
+        south_pole,
+        equator_point,
+    );
+    assembler.face(
+        surface,
+        &[
+            (
+                south_seam_edge,
+                uv_line([phase, -FRAC_PI_2], [phase, 0.0]),
+                false,
+            ),
+            (
+                equator_edge,
+                uv_line([phase, 0.0], [phase + TAU, 0.0]),
+                false,
+            ),
+            (
+                south_seam_edge,
+                uv_line([phase + TAU, 0.0], [phase + TAU, -FRAC_PI_2]),
+                true,
+            ),
+        ],
+        Some(NaturalDomain::new(
+            [phase, phase + TAU],
+            [-FRAC_PI_2, 0.0],
+        )),
+    );
     assembler.finish()
 }
 
@@ -1634,6 +1690,45 @@ fn eval_nurbs_curve(case: &Case) -> Result<Metrics, CaseFailure> {
                 .map_err(|error| CaseFailure::new(error.code, error.message))?;
             metric_point(&mut metrics, "point", point);
         }
+        "curve_eval_seeded" => {
+            // 固定 seed 的确定性参数组：SplitMix64 与 gen_cases.py 逐位一致。
+            let seed = params.get("seed").and_then(Value::as_u64).unwrap_or(0);
+            let count = params
+                .get("count")
+                .and_then(Value::as_u64)
+                .unwrap_or(16) as usize;
+            if count == 0 || count > 4096 {
+                return Err(CaseFailure::new(
+                    "case.count",
+                    format!("params.count 必须在 1..=4096，实际 {count}"),
+                ));
+            }
+            let domain = geom_nurbs::any_domain(&curve)
+                .ok_or_else(|| CaseFailure::new("corpus.domain", "曲线没有有限自然域"))?;
+            let mut state = seed;
+            let mut checksum = [0.0_f64; 3];
+            let mut parameter_sum = 0.0_f64;
+            for _ in 0..count {
+                state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                let mut z = state;
+                z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+                z ^= z >> 31;
+                let fraction = (z >> 11) as f64 / (1u64 << 53) as f64;
+                let t = domain[0] + fraction * (domain[1] - domain[0]);
+                let point = evaluate_any(&curve, t)
+                    .map_err(|error| CaseFailure::new(error.code, error.message))?;
+                checksum[0] += point.x;
+                checksum[1] += point.y;
+                checksum[2] += point.z;
+                parameter_sum += t;
+            }
+            metric_num(&mut metrics, "checksum_x", checksum[0]);
+            metric_num(&mut metrics, "checksum_y", checksum[1]);
+            metric_num(&mut metrics, "checksum_z", checksum[2]);
+            metric_num(&mut metrics, "parameter_sum", parameter_sum);
+            metric_int(&mut metrics, "point_count", count as i64);
+        }
         "curve_derivatives" => {
             let t = curve_param(params, "t")?;
             let order = params.get("order").and_then(Value::as_u64).unwrap_or(2) as usize;
@@ -1778,6 +1873,44 @@ fn eval_nurbs_surface(case: &Case) -> Result<Metrics, CaseFailure> {
                 surface_domain_is_natural(&surface),
             );
         }
+        "surface_offset" => {
+            let distance = curve_param(params, "distance")?;
+            let domain = match (params.get("u_range"), params.get("v_range")) {
+                (Some(u_range), Some(v_range)) => {
+                    let u = number_array(u_range, "params.u_range")
+                        .map_err(|error| CaseFailure::new("case.u_range", error))?;
+                    let v = number_array(v_range, "params.v_range")
+                        .map_err(|error| CaseFailure::new("case.v_range", error))?;
+                    Some(([u[0], u[1]], [v[0], v[1]]))
+                }
+                _ => None,
+            };
+            let options = SurfaceOffsetOptions {
+                domain,
+                tolerance: optional_number(params, "tolerance").unwrap_or(1e-6),
+                ..SurfaceOffsetOptions::default()
+            };
+            let report = offset_surface_report(&surface, distance, &options).map_err(ops_error)?;
+            metric_num(
+                &mut metrics,
+                "area",
+                face_area(&report.brep, 0, 1e-9).map_err(ops_error)?,
+            );
+            metric_str(&mut metrics, "surface_kind", report.surface.kind());
+            metric_bool(&mut metrics, "is_approximate", report.is_approximate);
+            metric_num(&mut metrics, "max_error", report.max_error);
+            metric_bool(
+                &mut metrics,
+                "warnings_nonempty",
+                !report.warnings.is_empty(),
+            );
+            if let Surface::Plane(plane) = &report.surface {
+                metric_point(&mut metrics, "origin", plane.origin);
+            }
+            if let Surface::Cylinder(cylinder) = &report.surface {
+                metric_num(&mut metrics, "radius", cylinder.radius);
+            }
+        }
         other => {
             return Err(CaseFailure::new(
                 "corpus.unknown-op",
@@ -1802,7 +1935,43 @@ fn eval_curve_surface(case: &Case) -> Result<Metrics, CaseFailure> {
         require(params, "surface").map_err(|error| CaseFailure::new("case.surface", error))?,
     )
     .map_err(|error| CaseFailure::new("case.surface", error))?;
+    let mut metrics = Metrics::new();
     match case.op.as_str() {
+        "project_along_direction" => {
+            let direction = vec3(
+                require(params, "direction")
+                    .map_err(|error| CaseFailure::new("case.direction", error))?,
+                "direction",
+            )
+            .map_err(|error| CaseFailure::new("case.direction", error))?;
+            let options = AlongProjectionOptions {
+                tolerance: optional_number(params, "tolerance").unwrap_or(1e-7),
+                ..AlongProjectionOptions::default()
+            };
+            let report =
+                project_curve_to_surface_along(&curve, &surface, direction, &options)
+                    .map_err(ops_error)?;
+            let selected: Vec<_> = report
+                .samples
+                .iter()
+                .filter_map(|sample| sample.selected_hit())
+                .collect();
+            metric_int(&mut metrics, "sample_count", report.samples.len() as i64);
+            metric_int(&mut metrics, "selected_count", selected.len() as i64);
+            metric_num(&mut metrics, "max_residual", report.max_residual);
+            metric_bool(
+                &mut metrics,
+                "warnings_nonempty",
+                !report.warnings.is_empty(),
+            );
+            if let Some(first) = selected.first() {
+                metric_point(&mut metrics, "first_point", first.point);
+            }
+            if let Some(last) = selected.last() {
+                metric_point(&mut metrics, "last_point", last.point);
+            }
+            Ok(metrics)
+        }
         "cs_intersection" => {
             let tolerance = optional_number(params, "tolerance").unwrap_or(1e-9);
             let options = IntersectOptions {
@@ -2574,8 +2743,13 @@ fn eval_boolean(case: &Case) -> Result<Metrics, CaseFailure> {
                     .map_err(|error| CaseFailure::new("case.second", error))?,
             )
             .map_err(|error| CaseFailure::new("case.second", error))?;
-            let result = boolean_curved(&first, &second, op, &CurvedBooleanOptions::default())
-                .map_err(adv_error)?;
+            let options = CurvedBooleanOptions {
+                fit_nurbs: optional_bool(params, "fit_nurbs"),
+                fit_tolerance: optional_number(params, "fit_tolerance")
+                    .unwrap_or(CurvedBooleanOptions::default().fit_tolerance),
+                ..CurvedBooleanOptions::default()
+            };
+            let result = boolean_curved(&first, &second, op, &options).map_err(adv_error)?;
             let volume = trimmed_solid_volume(&result.brep, 1e-7).map_err(adv_error)?;
             let area = trimmed_solid_area(&result.brep, 1e-7).map_err(adv_error)?;
             metric_num(&mut metrics, "volume", volume);
@@ -2586,6 +2760,14 @@ fn eval_boolean(case: &Case) -> Result<Metrics, CaseFailure> {
                 result.report.naked_edges as i64,
             );
             metric_int(&mut metrics, "face_count", result.report.face_count as i64);
+            metric_int(&mut metrics, "nurbs_edges", result.report.nurbs_edges as i64);
+            metric_int(&mut metrics, "nurbs_trims", result.report.nurbs_trims as i64);
+            metric_int(
+                &mut metrics,
+                "fit_failures",
+                result.report.fit_failures as i64,
+            );
+            metric_num(&mut metrics, "fit_max_error", result.report.fit_max_error);
         }
         other => {
             return Err(CaseFailure::new(
@@ -2781,6 +2963,23 @@ fn eval_offset_curve(case: &Case) -> Result<Metrics, CaseFailure> {
 
 /* ───────────────────────── F13 三角化 ───────────────────────── */
 
+/// 用 `GEOM_TESS_THREADS` 强制串行/并行；调用结束恢复原环境变量。
+fn tessellate_with_env(
+    brep: &Brep,
+    options: TessellationOptions,
+    threads: usize,
+) -> geom_mesh::TessellationResult {
+    const KEY: &str = "GEOM_TESS_THREADS";
+    let previous = std::env::var_os(KEY);
+    std::env::set_var(KEY, threads.to_string());
+    let result = tessellate(brep, options);
+    match previous {
+        Some(value) => std::env::set_var(KEY, value),
+        None => std::env::remove_var(KEY),
+    }
+    result
+}
+
 fn eval_tessellation(case: &Case) -> Result<Metrics, CaseFailure> {
     let params = &case.params;
     let brep = parse_solid(
@@ -2796,6 +2995,30 @@ fn eval_tessellation(case: &Case) -> Result<Metrics, CaseFailure> {
             .unwrap_or(1_000_000) as usize,
         weld_tolerance: None,
     };
+    if case.op.as_str() == "tessellation_parallel" {
+        // M6.2/P4：同一输入强制线程数 1 与 8，比较网格逐位一致。
+        let serial = tessellate_with_env(&brep, options, 1);
+        let parallel = tessellate_with_env(&brep, options, 8);
+        let mut metrics = Metrics::new();
+        mesh_metrics(&mut metrics, &parallel.mesh, 1e-12)?;
+        metric_bool(&mut metrics, "same_mesh", serial.mesh == parallel.mesh);
+        metric_bool(
+            &mut metrics,
+            "same_triangle_count",
+            serial.mesh.triangle_count() == parallel.mesh.triangle_count(),
+        );
+        metric_bool(
+            &mut metrics,
+            "same_vertex_count",
+            serial.mesh.vertex_count() == parallel.mesh.vertex_count(),
+        );
+        metric_bool(
+            &mut metrics,
+            "complete",
+            serial.is_complete() && parallel.is_complete(),
+        );
+        return Ok(metrics);
+    }
     let result = tessellate(&brep, options);
     let mut metrics = Metrics::new();
     mesh_metrics(&mut metrics, &result.mesh, 1e-12)?;

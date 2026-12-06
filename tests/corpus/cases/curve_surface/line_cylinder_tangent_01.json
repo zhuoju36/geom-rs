@@ -1,0 +1,63 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "curve_surface.line_cylinder_tangent_01",
+ "feature": "curve_surface",
+ "op": "cs_intersection",
+ "params": {
+  "curve": {
+   "kind": "line",
+   "start": [
+    1,
+    -2,
+    0
+   ],
+   "end": [
+    1,
+    2,
+    0
+   ]
+  },
+  "surface": {
+   "kind": "cylinder",
+   "origin": [
+    0,
+    0,
+    0
+   ],
+   "axis": [
+    0,
+    0,
+    1
+   ],
+   "x_axis": [
+    1,
+    0,
+    0
+   ],
+   "radius": 1.0
+  }
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "hit_count": 1,
+   "points": [
+    [
+     1,
+     0,
+     0
+    ]
+   ],
+   "transverse_first": false
+  }
+ },
+ "tolerance": {
+  "relative": 1e-05,
+  "absolute": 1e-06
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "z=0 平面内与单位圆柱相切的直线：单个切点 (1,0,0)，transverse=false（边界覆盖）。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case curve_surface.line_cylinder_tangent_01"
+}

@@ -1,0 +1,61 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "sew_cap.cap_extruded_tilted_rect_01",
+ "feature": "sew_cap",
+ "op": "cap_boundaries",
+ "params": {
+  "solid": {
+   "kind": "extrude_surface",
+   "profile": {
+    "kind": "polyline",
+    "points": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      1.414213562373095,
+      -1.414213562373095,
+      0.0
+     ],
+     [
+      1.822461852836958,
+      -1.0059652719092318,
+      -0.8164965809277261
+     ],
+     [
+      0.4082482904638631,
+      0.4082482904638631,
+      -0.8164965809277261
+     ]
+    ],
+    "closed": true
+   },
+   "vector": [
+    1.7320508075688776,
+    1.7320508075688776,
+    1.7320508075688776
+   ]
+  }
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "volume": 6.0,
+   "area": 22.0,
+   "naked_edges": 0,
+   "closed": true,
+   "solid": true
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "倾斜平面内 2×1 矩形沿法向拉伸 3：V=6、A=2·2+6·3=22，验证 cap 的平面拟合与方向不依赖轴对齐。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case sew_cap.cap_extruded_tilted_rect_01"
+}

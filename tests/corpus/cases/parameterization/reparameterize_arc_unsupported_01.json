@@ -1,0 +1,49 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "parameterization.reparameterize_arc_unsupported_01",
+ "feature": "parameterization",
+ "op": "reparameterize_curve",
+ "params": {
+  "curve": {
+   "kind": "arc",
+   "center": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "radius": 1.0,
+   "normal": [
+    0,
+    0,
+    1
+   ],
+   "x_axis": [
+    1,
+    0,
+    0
+   ],
+   "start_angle": 0.0,
+   "end_angle": 6.283185307179586
+  },
+  "new_domain": [
+   0.0,
+   1.0
+  ]
+ },
+ "reference": {
+  "kind": "error",
+  "values": {
+   "error_code": "reparameterize.unsupported"
+  }
+ },
+ "tolerance": {
+  "relative": 0.0,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast",
+  "known-limitation"
+ ],
+ "notes": "Arc 的角度参数不能仿射换域：显式 reparameterize.unsupported（文档化限制，失败码覆盖）。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case parameterization.reparameterize_arc_unsupported_01"
+}

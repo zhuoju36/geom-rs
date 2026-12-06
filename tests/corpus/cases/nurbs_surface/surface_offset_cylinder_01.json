@@ -1,0 +1,56 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "nurbs_surface.surface_offset_cylinder_01",
+ "feature": "nurbs_surface",
+ "op": "surface_offset",
+ "params": {
+  "surface": {
+   "kind": "cylinder",
+   "origin": [
+    0,
+    0,
+    0
+   ],
+   "axis": [
+    0,
+    0,
+    1
+   ],
+   "x_axis": [
+    1,
+    0,
+    0
+   ],
+   "radius": 2.0
+  },
+  "distance": 0.5,
+  "u_range": [
+   0.0,
+   6.283185307179586
+  ],
+  "v_range": [
+   0.0,
+   4.0
+  ]
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "area": 62.83185307179586,
+   "surface_kind": "cylinder",
+   "is_approximate": false,
+   "max_error": 0.0,
+   "radius": 2.5,
+   "warnings_nonempty": false
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "M6.1 曲面 offset：圆柱 r=2 外偏 0.5 -> r=2.5，域 [0,2π]×[0,4] 面积 2π·2.5·4=20π。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case nurbs_surface.surface_offset_cylinder_01"
+}

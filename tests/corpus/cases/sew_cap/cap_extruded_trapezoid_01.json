@@ -1,0 +1,61 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "sew_cap.cap_extruded_trapezoid_01",
+ "feature": "sew_cap",
+ "op": "cap_boundaries",
+ "params": {
+  "solid": {
+   "kind": "extrude_surface",
+   "profile": {
+    "kind": "polyline",
+    "points": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      3,
+      0,
+      0
+     ],
+     [
+      2,
+      2,
+      0
+     ],
+     [
+      0,
+      2,
+      0
+     ]
+    ],
+    "closed": true
+   },
+   "vector": [
+    0,
+    0,
+    2
+   ]
+  }
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "volume": 10.0,
+   "area": 28.47213595499958,
+   "naked_edges": 0,
+   "closed": true,
+   "solid": true
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "梯形（底 3、顶 2、高 2）拉伸 2 的侧面封盖：V=5·2=10，A=2·5+(3+√5+2+2)·2=24+2√5。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case sew_cap.cap_extruded_trapezoid_01"
+}

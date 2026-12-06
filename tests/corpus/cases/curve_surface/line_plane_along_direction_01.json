@@ -1,0 +1,71 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "curve_surface.line_plane_along_direction_01",
+ "feature": "curve_surface",
+ "op": "project_along_direction",
+ "params": {
+  "curve": {
+   "kind": "line",
+   "start": [
+    0,
+    0,
+    1
+   ],
+   "end": [
+    1,
+    0,
+    1
+   ]
+  },
+  "surface": {
+   "kind": "plane",
+   "origin": [
+    0,
+    0,
+    0
+   ],
+   "normal": [
+    0,
+    0,
+    1
+   ],
+   "x_axis": [
+    1,
+    0,
+    0
+   ]
+  },
+  "direction": [
+   0,
+   0,
+   -1
+  ]
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "selected_count@min": 2,
+   "first_point": [
+    0,
+    0,
+    0
+   ],
+   "last_point": [
+    1,
+    0,
+    0
+   ],
+   "max_residual": 0.0,
+   "warnings_nonempty": false
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 1e-12
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "M6.1 方向投影：z=1 直线沿 -Z 投到 z=0 平面，端点解析为 (0,0,0)/(1,0,0)，残差 0。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case curve_surface.line_plane_along_direction_01"
+}

@@ -1,0 +1,43 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "sew_cap.cap_spherical_surface_pending_01",
+ "feature": "sew_cap",
+ "op": "cap_boundaries",
+ "params": {
+  "solid": {
+   "kind": "uv_face",
+   "surface": {
+    "kind": "sphere",
+    "center": [
+     0,
+     0,
+     0
+    ],
+    "radius": 1.0
+   },
+   "u_range": [
+    0.0,
+    3.141592653589793
+   ],
+   "v_range": [
+    0.0,
+    3.141592653589793
+   ]
+  }
+ },
+ "reference": {
+  "kind": "na",
+  "reason": "M6.1 曲面盖对 revolve_surface 输出的 4 条边界月牙返回 cap.boundary（当前实现只接受手工 2 边月牙）；不伪造通过，保持 pending。"
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast",
+  "pending"
+ ],
+ "status": "pending",
+ "notes": "M6.1 稳定后改为解析参考：球面月牙的互补球面补片体积面积。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case sew_cap.cap_spherical_surface_pending_01"
+}

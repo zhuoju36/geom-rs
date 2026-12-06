@@ -1,0 +1,47 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "pipe.miter_pipe_pending_01",
+ "feature": "pipe",
+ "op": "pipe_curve",
+ "params": {
+  "rail": {
+   "kind": "polyline",
+   "points": [
+    [
+     0,
+     0,
+     0
+    ],
+    [
+     1,
+     0,
+     0
+    ],
+    [
+     1,
+     1,
+     0
+    ]
+   ],
+   "closed": false
+  },
+  "radius": 0.5,
+  "caps": true,
+  "miter": true
+ },
+ "reference": {
+  "kind": "na",
+  "reason": "M6.1 miter pipe 未合并：当前 pipe_curve 对折线尖角显式拒绝（pipe.sharp-corner），不伪造斜接结果；本算例保持 pending。"
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast",
+  "pending"
+ ],
+ "status": "pending",
+ "notes": "M6.1 交付后改为解析/OCCT 参考：两段圆管斜接体积/面积。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case pipe.miter_pipe_pending_01"
+}

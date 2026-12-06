@@ -1,0 +1,60 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "boolean.box_oblique_cylinder_intersection_01",
+ "feature": "boolean",
+ "op": "curved_boolean",
+ "params": {
+  "op": "intersection",
+  "first": {
+   "kind": "box",
+   "min": [
+    -1,
+    -1,
+    -1
+   ],
+   "max": [
+    1,
+    1,
+    1
+   ]
+  },
+  "second": {
+   "kind": "cylinder",
+   "origin": [
+    -4,
+    -4,
+    0
+   ],
+   "axis": [
+    1,
+    1,
+    0
+   ],
+   "radius": 0.6,
+   "height": 8
+  }
+ },
+ "reference": {
+  "kind": "occt",
+  "values": {
+   "volume": 2.6228756472200936,
+   "area": 10.981794454385078
+  },
+  "source": {
+   "library": "OCCT",
+   "version": "7.9.1",
+   "sidecar": "/tmp/bio-occt-sidecar-build/bio-occt-sidecar",
+   "operation": "intersection",
+   "queriedBy": "tests/corpus/runners/gen-occt-references.mjs"
+  }
+ },
+ "tolerance": {
+  "relative": 0.0005,
+  "absolute": 0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "盒 [-1,1]³ 与轴 [1,1,0] 的圆柱（r0.6,h8）intersection：参考 = OCCT；覆盖任意轴圆柱布尔（M6.0）。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case boolean.box_oblique_cylinder_intersection_01"
+}

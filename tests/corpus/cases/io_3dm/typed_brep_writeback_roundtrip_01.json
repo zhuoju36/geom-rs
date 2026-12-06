@@ -1,0 +1,27 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "io_3dm.typed_brep_writeback_roundtrip_01",
+ "feature": "io_3dm",
+ "op": "writeback_roundtrip",
+ "params": {
+  "fixture": "three_dm/typed-line-brep.ndjson"
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "faces": 10,
+   "edges": 24,
+   "trims": 48,
+   "same_counts": true
+  }
+ },
+ "tolerance": {
+  "relative": 0.0,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "真实 3dm typed Brep 写出再导入：面/边/裁剪计数不变（与 document_roundtrip 分开覆盖 sidecar 行格式）。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case io_3dm.typed_brep_writeback_roundtrip_01"
+}

@@ -1,0 +1,40 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "sew_cap.cap_solid_identity_01",
+ "feature": "sew_cap",
+ "op": "cap_boundaries",
+ "params": {
+  "solid": {
+   "kind": "box",
+   "min": [
+    0,
+    0,
+    0
+   ],
+   "max": [
+    1,
+    1,
+    1
+   ]
+  }
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "volume": 1.0,
+   "area": 6.0,
+   "naked_edges": 0,
+   "closed": true,
+   "solid": true
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "对已闭合单位盒调用 cap_boundaries：无开放边界，应原样返回V=1、A=6、水密（幂等性检查）。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case sew_cap.cap_solid_identity_01"
+}

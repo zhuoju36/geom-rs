@@ -1,0 +1,66 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "sew_cap.cap_extruded_pentagon_01",
+ "feature": "sew_cap",
+ "op": "cap_boundaries",
+ "params": {
+  "solid": {
+   "kind": "extrude_surface",
+   "profile": {
+    "kind": "polyline",
+    "points": [
+     [
+      1.0,
+      0.0,
+      0
+     ],
+     [
+      0.30901699437494745,
+      0.9510565162951535,
+      0
+     ],
+     [
+      -0.8090169943749473,
+      0.5877852522924732,
+      0
+     ],
+     [
+      -0.8090169943749476,
+      -0.587785252292473,
+      0
+     ],
+     [
+      0.30901699437494723,
+      -0.9510565162951536,
+      0
+     ]
+    ],
+    "closed": true
+   },
+   "vector": [
+    0,
+    0,
+    2
+   ]
+  }
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "volume": 4.755282581475767,
+   "area": 16.510987627325232,
+   "naked_edges": 0,
+   "closed": true,
+   "solid": true
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "正五边形拉伸 2 的侧面封盖：V=2·(5/2)sin72°，A=2 端盖 + 周长 10sin36° × 2。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case sew_cap.cap_extruded_pentagon_01"
+}

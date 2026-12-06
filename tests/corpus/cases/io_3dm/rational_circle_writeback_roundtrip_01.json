@@ -1,0 +1,27 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "io_3dm.rational_circle_writeback_roundtrip_01",
+ "feature": "io_3dm",
+ "op": "writeback_roundtrip",
+ "params": {
+  "fixture": "three_dm/rational-circle-faces-only.json"
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "faces": 1,
+   "edges": 1,
+   "trims": 1,
+   "same_counts": true
+  }
+ },
+ "tolerance": {
+  "relative": 0.0,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "有理整圆盘 Brep 的 sidecar 行写出/再导入：计数不变。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case io_3dm.rational_circle_writeback_roundtrip_01"
+}

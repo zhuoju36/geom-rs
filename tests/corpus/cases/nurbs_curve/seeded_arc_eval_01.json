@@ -1,0 +1,50 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "nurbs_curve.seeded_arc_eval_01",
+ "feature": "nurbs_curve",
+ "op": "curve_eval_seeded",
+ "params": {
+  "curve": {
+   "kind": "arc",
+   "center": [
+    0,
+    0,
+    0
+   ],
+   "radius": 2.0,
+   "normal": [
+    0,
+    0,
+    1
+   ],
+   "x_axis": [
+    1,
+    0,
+    0
+   ],
+   "start_angle": 0.0,
+   "end_angle": 1.5707963267948966
+  },
+  "seed": 7,
+  "count": 8
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "checksum_x": 11.753038662382888,
+   "checksum_y": 9.159356017736574,
+   "checksum_z": 0.0,
+   "parameter_sum": 5.322191242385163,
+   "point_count": 8
+  }
+ },
+ "tolerance": {
+  "relative": 1e-11,
+  "absolute": 1e-12
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "固定 seed=7 的 8 个参数（SplitMix64）在四分之一圆弧上的解析点校验和；参数域 [0,π/2]。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case nurbs_curve.seeded_arc_eval_01"
+}

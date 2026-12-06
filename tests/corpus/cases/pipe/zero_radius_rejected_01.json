@@ -1,0 +1,39 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "pipe.zero_radius_rejected_01",
+ "feature": "pipe",
+ "op": "pipe_curve",
+ "params": {
+  "rail": {
+   "kind": "line",
+   "start": [
+    0,
+    0,
+    0
+   ],
+   "end": [
+    0,
+    0,
+    3
+   ]
+  },
+  "radius": 0.0,
+  "caps": true
+ },
+ "reference": {
+  "kind": "error",
+  "values": {
+   "error_code": "pipe.radius"
+  }
+ },
+ "tolerance": {
+  "relative": 0.0,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast",
+  "known-limitation"
+ ],
+ "notes": "零半径显式拒绝：稳定错误码 pipe.radius（失败码覆盖）。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case pipe.zero_radius_rejected_01"
+}

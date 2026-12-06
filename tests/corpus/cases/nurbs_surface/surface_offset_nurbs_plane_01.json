@@ -1,0 +1,80 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "nurbs_surface.surface_offset_nurbs_plane_01",
+ "feature": "nurbs_surface",
+ "op": "surface_offset",
+ "params": {
+  "surface": {
+   "kind": "nurbs",
+   "degree_u": 1,
+   "degree_v": 1,
+   "knots_u": [
+    0,
+    0,
+    1,
+    1
+   ],
+   "knots_v": [
+    0,
+    0,
+    1,
+    1
+   ],
+   "control_points": [
+    [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      1,
+      0
+     ]
+    ],
+    [
+     [
+      1,
+      0,
+      0
+     ],
+     [
+      1,
+      1,
+      0
+     ]
+    ]
+   ],
+   "rational": false
+  },
+  "distance": -0.5,
+  "u_range": [
+   0.0,
+   1.0
+  ],
+  "v_range": [
+   0.0,
+   1.0
+  ]
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "area": 1.0,
+   "surface_kind": "nurbs",
+   "is_approximate": true,
+   "max_error@max": 0.0001,
+   "warnings_nonempty": true
+  }
+ },
+ "tolerance": {
+  "relative": 0.001,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "M6.1 曲面 offset：双线性 NURBS 平面沿 -Z 偏 0.5，采样+3 次张量积拟合输出 NURBS（is_approximate=true），面积仍为 1，拟合最大偏差 ≤1e-4（表示差异，1e-3 容差）。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case nurbs_surface.surface_offset_nurbs_plane_01"
+}
