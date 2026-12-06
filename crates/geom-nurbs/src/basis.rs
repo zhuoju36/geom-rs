@@ -3,6 +3,18 @@
 //! 实现 de Boor《A Practical Guide》的 A2.2/A2.3 算法（公开数学定义），
 //! 不依赖任何 CAD 内核源码。结点向量是**完整**向量（长度 = 控制点数 + p + 1），
 //! 与 `geom_core::NurbsCurve` / `NurbsSurface` 一致。
+//!
+//! 热路径分配（P2）：曲面每次求值都要算 u/v 两个方向的基函数与导数。旧实现
+//! 每条基函数调用分配 2 个 `left/right` Vec，导数再分配 `ders/ndu/a` 共十余个
+//! Vec——pipe 的 131,712 次采样因此产生约 300 万次分配。这里把次数 ≤
+//! [`INLINE_DEGREE`] 的常用情形改成栈上定长数组，超出上限才回退 Vec，数值
+//! 结果与 A2.2/A2.3 逐位一致（见 `inline_basis_matches_generic` 测试）。
+
+/// 栈上内联的次数上限：CAD 常用次数 ≤ 7，取 15 覆盖高阶自由曲面。
+pub(crate) const INLINE_DEGREE: usize = 15;
+
+/// 定长缓冲长度（次数上限 + 1）。
+pub(crate) const INLINE_STRIDE: usize = INLINE_DEGREE + 1;
 
 /// 找到参数 `u` 所在的结点区间下标 `i`，满足 `U[i] <= u < U[i+1]`。
 ///
@@ -40,13 +52,44 @@ pub(crate) fn find_span(n: usize, p: usize, u: f64, knots: &[f64]) -> usize {
 
 /// 第 `span` 个区间上的 `p + 1` 个非零基函数 `N_{span-p}..N_{span}`。
 ///
-/// `basis` 长度必须为 `p + 1`。
+/// `basis` 长度必须为 `p + 1`。次数 ≤ [`INLINE_DEGREE`] 时内部用栈缓冲，
+/// 单次调用 0 堆分配；更高次数回退 Vec（保留任意次数的可求值性）。
 pub(crate) fn basis_functions(span: usize, u: f64, p: usize, knots: &[f64], basis: &mut [f64]) {
     debug_assert_eq!(basis.len(), p + 1);
+    if p < INLINE_STRIDE {
+        let mut left = [0.0_f64; INLINE_STRIDE];
+        let mut right = [0.0_f64; INLINE_STRIDE];
+        basis_functions_core(
+            span,
+            u,
+            p,
+            knots,
+            basis,
+            &mut left[..p + 1],
+            &mut right[..p + 1],
+        );
+    } else {
+        let mut left = vec![0.0; p + 1];
+        let mut right = vec![0.0; p + 1];
+        basis_functions_core(span, u, p, knots, basis, &mut left, &mut right);
+    }
+}
+
+/// A2.2 主体：`left`/`right` 由调用方提供（栈缓冲或堆缓冲）。
+fn basis_functions_core(
+    span: usize,
+    u: f64,
+    p: usize,
+    knots: &[f64],
+    basis: &mut [f64],
+    left: &mut [f64],
+    right: &mut [f64],
+) {
+    debug_assert_eq!(basis.len(), p + 1);
+    debug_assert!(left.len() > p);
+    debug_assert!(right.len() > p);
     basis.fill(0.0);
     basis[0] = 1.0;
-    let mut left = vec![0.0; p + 1];
-    let mut right = vec![0.0; p + 1];
     for j in 1..=p {
         left[j] = u - knots[span + 1 - j];
         right[j] = knots[span + j] - u;
@@ -62,6 +105,65 @@ pub(crate) fn basis_functions(span: usize, u: f64, p: usize, knots: &[f64], basi
             saved = left[j - r] * temp;
         }
         basis[j] = saved;
+    }
+}
+
+/// 第 `span` 段基函数及其一阶导数，写入调用方缓冲（长度均为 `p + 1`）。
+///
+/// 与 [`basis_derivatives`] `(order = 1)` 的结果逐位一致，但内部全部使用
+/// 定长栈缓冲，供曲面偏导热路径使用（0 堆分配）。要求 `p < INLINE_STRIDE`；
+/// 更高次数由调用方走 [`basis_derivatives`] 的 Vec 路径。
+pub(crate) fn basis_derivatives_1(
+    span: usize,
+    u: f64,
+    p: usize,
+    knots: &[f64],
+    values: &mut [f64],
+    derivatives: &mut [f64],
+) {
+    debug_assert!(p < INLINE_STRIDE);
+    debug_assert!(p >= 1, "曲面基函数次数必须 >= 1");
+    debug_assert_eq!(values.len(), p + 1);
+    debug_assert_eq!(derivatives.len(), p + 1);
+    let mut ndu = [[0.0_f64; INLINE_STRIDE]; INLINE_STRIDE];
+    let mut left = [0.0_f64; INLINE_STRIDE];
+    let mut right = [0.0_f64; INLINE_STRIDE];
+    ndu[0][0] = 1.0;
+    for j in 1..=p {
+        left[j] = u - knots[span + 1 - j];
+        right[j] = knots[span + j] - u;
+        let mut saved = 0.0;
+        for r in 0..j {
+            ndu[j][r] = right[r + 1] + left[j - r];
+            let temp = if ndu[j][r] == 0.0 {
+                0.0
+            } else {
+                ndu[r][j - 1] / ndu[j][r]
+            };
+            ndu[r][j] = saved + right[r + 1] * temp;
+            saved = left[j - r] * temp;
+        }
+        ndu[j][j] = saved;
+    }
+    for j in 0..=p {
+        values[j] = ndu[j][p];
+    }
+    // A2.3 在 k = 1 时的化简：rk = r - 1、pk = p - 1，内层 j 区间
+    // j1 = 1、j2 = 0 恒为空，只剩 a[1][0]（r >= 1）与 a[1][1]（r <= p-1）两项。
+    // 末行统一乘 p!/(p-1)! = p。
+    let mut a = [[0.0_f64; INLINE_STRIDE]; 2];
+    for r in 0..=p {
+        a[0][0] = 1.0;
+        let mut d = 0.0;
+        if r >= 1 {
+            a[1][0] = a[0][0] / ndu[p][r - 1];
+            d = a[1][0] * ndu[r - 1][p - 1];
+        }
+        if r < p {
+            a[1][1] = -a[0][0] / ndu[p][r];
+            d += a[1][1] * ndu[r][p - 1];
+        }
+        derivatives[r] = d * p as f64;
     }
 }
 
@@ -222,5 +324,42 @@ mod tests {
         assert_eq!(find_span(2, 2, 0.0, &knots), 2);
         assert_eq!(find_span(2, 2, 1.0, &knots), 2);
         assert_eq!(nonzero_spans(&knots, 2, 3), vec![(0.0, 1.0)]);
+    }
+
+    /// 定长缓冲的一阶导数必须与通用 A2.3（Vec 版本）逐位一致。
+    #[test]
+    fn inline_basis_matches_generic() {
+        // 覆盖 1..=8 次、带内部结点的非均匀情形。
+        for p in 1..=8usize {
+            let control_count = p + 4;
+            let mut knots: Vec<f64> = vec![0.0; p + 1];
+            for index in 1..=(control_count - p - 1) {
+                knots.push(index as f64 / (control_count - p) as f64);
+            }
+            knots.extend(std::iter::repeat(1.0).take(p + 1));
+            assert_eq!(knots.len(), control_count + p + 1);
+            for step in 0..=40 {
+                let u = step as f64 / 40.0;
+                let span = find_span(control_count - 1, p, u, &knots);
+                let generic = basis_derivatives(span, u, p, 1, &knots);
+                let mut values = vec![0.0; p + 1];
+                let mut derivatives = vec![0.0; p + 1];
+                basis_derivatives_1(span, u, p, &knots, &mut values, &mut derivatives);
+                for i in 0..=p {
+                    assert!(
+                        values[i].to_bits() == generic[0][i].to_bits(),
+                        "p={p} u={u} i={i}: 值 {} != {}",
+                        values[i],
+                        generic[0][i]
+                    );
+                    assert!(
+                        derivatives[i].to_bits() == generic[1][i].to_bits(),
+                        "p={p} u={u} i={i}: 导数 {} != {}",
+                        derivatives[i],
+                        generic[1][i]
+                    );
+                }
+            }
+        }
     }
 }

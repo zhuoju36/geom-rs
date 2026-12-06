@@ -1630,6 +1630,23 @@ pub fn naked_edges(brep: &Brep) -> Vec<usize> {
         .collect()
 }
 
+/// 质量属性入口的曲面前置校验。
+///
+/// NURBS 控制网/权重在这里**完整扫描一次**（O(rows×cols)）；之后自适应 Gauss
+/// 循环里的逐点求值只做 O(degree²) 的局部检查。这是 P2 的性能修复入口：
+/// 旧实现把整网格校验复制进了每次求值（pipe 的 131,712 次采样 × 99×9）。
+///
+/// 只校验面实际引用的曲面：Brep 为支持面编辑会保留历史表面，未被引用的
+/// 表面不应影响质量属性。
+fn validate_quality_surfaces(brep: &Brep) -> OpsResult<()> {
+    for face in &brep.faces {
+        if let Some(surface) = brep.surfaces.get(face.surface) {
+            geom_nurbs::surface::validate_surface(surface)?;
+        }
+    }
+    Ok(())
+}
+
 /// 实体表面积：所有面 `face_area` 之和。
 ///
 /// 对解析闭合面片补一层兜底：ON_Brep/构造器里的整圆柱、半球、圆环有时只在
@@ -1638,6 +1655,7 @@ pub fn naked_edges(brep: &Brep) -> Vec<usize> {
 /// [`analytic_rectangle_area`]）。**平面与自由曲面不兜底**，避免把裁剪区域
 /// 误当成整块曲面而虚增面积。
 pub fn solid_area(brep: &Brep, tolerance: f64) -> OpsResult<f64> {
+    validate_quality_surfaces(brep)?;
     let mut total = 0.0;
     for face in 0..brep.faces.len() {
         let direct = crate::surface_edit::face_area(brep, face, tolerance);
@@ -2262,6 +2280,8 @@ pub fn solid_volume(brep: &Brep, tolerance: f64) -> OpsResult<f64> {
             "实体存在裸边（edge 使用次数 != 2），无法计算体积",
         ));
     }
+    // 批量入口：NURBS 控制网/权重完整校验一次；循环内逐点求值只做局部检查。
+    validate_quality_surfaces(brep)?;
     let reference = volume_reference_point(brep, tolerance)?;
     let groups = shell_face_groups(brep);
     let mut total = 0.0;

@@ -63,7 +63,7 @@ use geom_core::surface::{
 };
 
 use crate::ss_numeric::{intersect_numeric, NumericSample};
-use crate::surface::{evaluate_surface, surface_derivatives, surface_domain};
+use crate::surface::{evaluate_surface, surface_derivatives, surface_domain, validate_surface};
 
 /// 判定两方向平行的正弦阈值（相对量，不做尺度缩放）。
 const PARALLEL_EPS: f64 = 1e-12;
@@ -941,6 +941,8 @@ fn check_general_surface(surface: &Surface) -> Result<(), String> {
         }
     };
     let (u, v) = (probe(u), probe(v));
+    // 批量入口：NURBS 控制网/权重完整校验一次，避免把非法曲面带进数值迭代。
+    validate_surface(surface).map_err(|error| format!("曲面校验失败：{error}"))?;
     evaluate_surface(surface, u, v).map_err(|error| format!("曲面求值失败：{error}"))?;
     surface_derivatives(surface, u, v).map_err(|error| format!("曲面偏导求值失败：{error}"))?;
     match surface {
@@ -972,7 +974,8 @@ fn check_general_surface(surface: &Surface) -> Result<(), String> {
             }
             Ok(())
         }
-        // NURBS 的结构/权重校验由 evaluate_surface / surface_derivatives 完成。
+        // NURBS 的结构/权重校验已在入口用 `validate_surface` 做完整扫描，
+        // 单点求值只做局部检查（P2：避免把整网格校验带进数值迭代）。
         _ => Ok(()),
     }
 }

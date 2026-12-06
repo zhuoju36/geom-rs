@@ -33,7 +33,9 @@ use crate::curve::{
     PolylineOptions,
 };
 use crate::error::NurbsError;
-use crate::surface::{evaluate_surface, is_periodic, surface_derivatives, surface_domain};
+use crate::surface::{
+    evaluate_surface, is_periodic, surface_derivatives, surface_domain, validate_surface,
+};
 
 /* ───────────────────────────── 公共类型 ───────────────────────────── */
 
@@ -165,7 +167,9 @@ pub fn intersect_curve_surface_report(
             "曲线参数域长度必须为正",
         )));
     }
-    // 先求一次偏导：把「轴为零/结点非法/权重非法」等曲面问题在候选生成前暴露。
+    // 批量入口：NURBS 控制网/权重完整校验一次；再求一次偏导，把「轴为零」等
+    // 解析曲面问题在候选生成前暴露。循环内单点求值不再重复整网格扫描（P2）。
+    validate_surface(surface).map_err(IntersectError::Surface)?;
     surface_derivatives(surface, 0.0, 0.0).map_err(IntersectError::Surface)?;
 
     let polyline_options = PolylineOptions {

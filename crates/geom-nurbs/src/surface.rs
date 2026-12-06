@@ -12,7 +12,10 @@ use std::f64::consts::TAU;
 use geom_core::math::{Point3, Vec3};
 use geom_core::surface::{NurbsSurface, Surface};
 
-use crate::basis::{basis_derivatives, basis_functions, find_span, nonzero_spans};
+use crate::basis::{
+    basis_derivatives, basis_derivatives_1, basis_functions, find_span, nonzero_spans,
+    INLINE_STRIDE,
+};
 use crate::error::{NurbsError, NurbsResult};
 use crate::gauss::{gauss_legendre, integrate};
 
@@ -291,6 +294,23 @@ fn rotate_around_axis(vector: Vec3, axis: Vec3, angle: f64) -> Vec3 {
 
 /* ───────────────────────── NURBS 曲面 ───────────────────────── */
 
+/// 完整校验一张曲面（O(控制网规模)，批量入口在循环外调用一次）。
+///
+/// 只对 NURBS 做控制网/权重/次数/结点校验；解析曲面的轴向量由各自求值入口
+/// 即时检查（本来就是 O(1)，不存在重复扫描成本）。
+///
+/// 单点求值 [`evaluate_surface`] / [`surface_derivatives`] **不再**调用本函数：
+/// 把整张控制网的扫描带进每一次采样正是 P2 的根因（pipe 的 131,712 次采样 ×
+/// 99×9 控制点）。单点入口只检查本次 de Boor 真正索引的 `(p+1)` 行（见
+/// [`nurbs_evaluation_spans`]）；批量路径（本模块 [`area`]、`geom-ops` 的
+/// `solid_volume`/`solid_area`）用本函数把非法输入挡在 API 边界。
+pub fn validate_surface(surface: &Surface) -> NurbsResult<()> {
+    match surface {
+        Surface::Nurbs(nurbs) => validate_nurbs_surface(nurbs),
+        _ => Ok(()),
+    }
+}
+
 fn validate_nurbs_surface(nurbs: &NurbsSurface) -> NurbsResult<()> {
     let rows = nurbs.control_points.len();
     let columns = nurbs.control_points.first().map_or(0, Vec::len);
@@ -374,28 +394,162 @@ fn validate_nurbs_surface(nurbs: &NurbsSurface) -> NurbsResult<()> {
     Ok(())
 }
 
-fn nurbs_surface_evaluate(nurbs: &NurbsSurface, u: f64, v: f64) -> NurbsResult<Point3> {
-    validate_nurbs_surface(nurbs)?;
+/// 单次 de Boor 求值前的**局部**前提检查。
+///
+/// 返回 `(span_u, span_v)`。结构检查是 O(1)；控制网/权重的
+/// 形状与有限性只检查本次求值真正索引的 `(p+1)` 行——这正是把旧版
+/// `validate_nurbs_surface`（99×9 全网格）从每次求值里拿掉的关键。
+/// 完整扫描由批量入口 [`validate_surface`] 在循环外做一次。
+///
+/// 局部检查仍然覆盖所有会导致越界/panic 的前提：行数、列数、次数、结点数、
+/// 权重网格行数，以及当前 span 每行的长度。
+fn nurbs_evaluation_spans(nurbs: &NurbsSurface, u: f64, v: f64) -> NurbsResult<(usize, usize)> {
     let rows = nurbs.control_points.len();
     let columns = nurbs.control_points.first().map_or(0, Vec::len);
+    if rows == 0 || columns == 0 {
+        return Err(NurbsError::new(
+            "surface.control-points",
+            "NURBS 曲面控制点网格不能为空",
+        ));
+    }
+    if nurbs.degree_u == 0 || nurbs.degree_v == 0 {
+        return Err(NurbsError::new(
+            "surface.degree",
+            "NURBS 曲面 u/v 次数必须 >= 1",
+        ));
+    }
+    if rows < nurbs.degree_u + 1 || columns < nurbs.degree_v + 1 {
+        return Err(NurbsError::new(
+            "surface.degree",
+            "NURBS 曲面控制点数量不足 degree + 1",
+        ));
+    }
+    if nurbs.knots_u.len() != rows + nurbs.degree_u + 1 {
+        return Err(NurbsError::new(
+            "surface.knot-count",
+            format!(
+                "u 向结点数 {} 不等于 {} + degreeU + 1",
+                nurbs.knots_u.len(),
+                rows
+            ),
+        ));
+    }
+    if nurbs.knots_v.len() != columns + nurbs.degree_v + 1 {
+        return Err(NurbsError::new(
+            "surface.knot-count",
+            format!(
+                "v 向结点数 {} 不等于 {} + degreeV + 1",
+                nurbs.knots_v.len(),
+                columns
+            ),
+        ));
+    }
+    if nurbs.rational {
+        if nurbs.weights.len() != rows {
+            return Err(NurbsError::new(
+                "surface.weights",
+                "NURBS 曲面权重网格必须与控制点网格同形",
+            ));
+        }
+    } else if !nurbs.weights.is_empty() {
+        return Err(NurbsError::new(
+            "surface.weights",
+            "非有理曲面的 weights 必须为空",
+        ));
+    }
     let span_u = find_span(rows - 1, nurbs.degree_u, u, &nurbs.knots_u);
     let span_v = find_span(columns - 1, nurbs.degree_v, v, &nurbs.knots_v);
-    let mut basis_u = vec![0.0; nurbs.degree_u + 1];
-    let mut basis_v = vec![0.0; nurbs.degree_v + 1];
-    basis_functions(span_u, u, nurbs.degree_u, &nurbs.knots_u, &mut basis_u);
-    basis_functions(span_v, v, nurbs.degree_v, &nurbs.knots_v, &mut basis_v);
-    // 只展开当前 span 的 (p+1)×(q+1) 个控制点，避免每次求值构造整张齐次网格。
+    // find_span 保证 span ∈ [degree, count-1]；这里只校验会被索引的 (p+1) 行。
+    for row in span_u - nurbs.degree_u..=span_u {
+        if nurbs.control_points[row].len() != columns {
+            return Err(NurbsError::new(
+                "surface.control-points",
+                "NURBS 曲面控制点网格不是矩形",
+            ));
+        }
+        if nurbs.rational && nurbs.weights[row].len() != columns {
+            return Err(NurbsError::new(
+                "surface.weights",
+                "NURBS 曲面权重网格必须与控制点网格同形",
+            ));
+        }
+    }
+    Ok((span_u, span_v))
+}
+
+fn nurbs_surface_evaluate(nurbs: &NurbsSurface, u: f64, v: f64) -> NurbsResult<Point3> {
+    let (span_u, span_v) = nurbs_evaluation_spans(nurbs, u, v)?;
+    let degree_u = nurbs.degree_u;
+    let degree_v = nurbs.degree_v;
+    // 定长缓冲路径：常见次数（≤ INLINE_DEGREE）单次求值 0 堆分配。
+    if degree_u < INLINE_STRIDE && degree_v < INLINE_STRIDE {
+        let mut basis_u = [0.0_f64; INLINE_STRIDE];
+        let mut basis_v = [0.0_f64; INLINE_STRIDE];
+        basis_functions(
+            span_u,
+            u,
+            degree_u,
+            &nurbs.knots_u,
+            &mut basis_u[..degree_u + 1],
+        );
+        basis_functions(
+            span_v,
+            v,
+            degree_v,
+            &nurbs.knots_v,
+            &mut basis_v[..degree_v + 1],
+        );
+        accumulate_surface_point(
+            nurbs,
+            span_u,
+            span_v,
+            &basis_u[..degree_u + 1],
+            &basis_v[..degree_v + 1],
+        )
+    } else {
+        let mut basis_u = vec![0.0; degree_u + 1];
+        let mut basis_v = vec![0.0; degree_v + 1];
+        basis_functions(span_u, u, degree_u, &nurbs.knots_u, &mut basis_u);
+        basis_functions(span_v, v, degree_v, &nurbs.knots_v, &mut basis_v);
+        accumulate_surface_point(nurbs, span_u, span_v, &basis_u, &basis_v)
+    }
+}
+
+/// 当前 span 的 (p+1)×(q+1) 个控制点张量积（齐次分子 / 权重）。
+///
+/// 局部有限性检查放在这里：被索引到的控制点/权重非法时仍返回错误，而不是
+/// 把 NaN 传出去（不依赖整网格预扫描）。
+fn accumulate_surface_point(
+    nurbs: &NurbsSurface,
+    span_u: usize,
+    span_v: usize,
+    basis_u: &[f64],
+    basis_v: &[f64],
+) -> NurbsResult<Point3> {
     let mut numerator = [0.0_f64; 4];
     for (i, bu) in basis_u.iter().enumerate() {
         let row = span_u - nurbs.degree_u + i;
         for (j, bv) in basis_v.iter().enumerate() {
             let column = span_v - nurbs.degree_v + j;
+            let point = nurbs.control_points[row][column];
+            if !point.is_finite() {
+                return Err(NurbsError::new(
+                    "surface.control-points",
+                    "NURBS 曲面控制点必须是有限数",
+                ));
+            }
             let weight = if nurbs.rational {
-                nurbs.weights[row][column]
+                let weight = nurbs.weights[row][column];
+                if !weight.is_finite() || weight <= 0.0 {
+                    return Err(NurbsError::new(
+                        "surface.weights",
+                        "NURBS 曲面权重必须是有限正数",
+                    ));
+                }
+                weight
             } else {
                 1.0
             };
-            let point = nurbs.control_points[row][column];
             let factor = bu * bv * weight;
             numerator[0] += factor * point.x;
             numerator[1] += factor * point.y;
@@ -417,32 +571,99 @@ fn nurbs_surface_evaluate(nurbs: &NurbsSurface, u: f64, v: f64) -> NurbsResult<P
 }
 
 fn nurbs_surface_partials(nurbs: &NurbsSurface, u: f64, v: f64) -> NurbsResult<SurfacePartials> {
-    validate_nurbs_surface(nurbs)?;
-    let rows = nurbs.control_points.len();
-    let columns = nurbs.control_points.first().map_or(0, Vec::len);
-    let span_u = find_span(rows - 1, nurbs.degree_u, u, &nurbs.knots_u);
-    let span_v = find_span(columns - 1, nurbs.degree_v, v, &nurbs.knots_v);
-    let basis_u = basis_derivatives(span_u, u, nurbs.degree_u, 1, &nurbs.knots_u);
-    let basis_v = basis_derivatives(span_v, v, nurbs.degree_v, 1, &nurbs.knots_v);
+    let (span_u, span_v) = nurbs_evaluation_spans(nurbs, u, v)?;
+    let degree_u = nurbs.degree_u;
+    let degree_v = nurbs.degree_v;
+    if degree_u < INLINE_STRIDE && degree_v < INLINE_STRIDE {
+        let mut values_u = [0.0_f64; INLINE_STRIDE];
+        let mut derivatives_u = [0.0_f64; INLINE_STRIDE];
+        let mut values_v = [0.0_f64; INLINE_STRIDE];
+        let mut derivatives_v = [0.0_f64; INLINE_STRIDE];
+        basis_derivatives_1(
+            span_u,
+            u,
+            degree_u,
+            &nurbs.knots_u,
+            &mut values_u[..degree_u + 1],
+            &mut derivatives_u[..degree_u + 1],
+        );
+        basis_derivatives_1(
+            span_v,
+            v,
+            degree_v,
+            &nurbs.knots_v,
+            &mut values_v[..degree_v + 1],
+            &mut derivatives_v[..degree_v + 1],
+        );
+        accumulate_surface_partials(
+            nurbs,
+            span_u,
+            span_v,
+            &values_u[..degree_u + 1],
+            &derivatives_u[..degree_u + 1],
+            &values_v[..degree_v + 1],
+            &derivatives_v[..degree_v + 1],
+        )
+    } else {
+        let basis_u = basis_derivatives(span_u, u, degree_u, 1, &nurbs.knots_u);
+        let basis_v = basis_derivatives(span_v, v, degree_v, 1, &nurbs.knots_v);
+        accumulate_surface_partials(
+            nurbs,
+            span_u,
+            span_v,
+            &basis_u[0],
+            &basis_u[1],
+            &basis_v[0],
+            &basis_v[1],
+        )
+    }
+}
+
+/// 当前 span 的曲面点与 u/v 一阶偏导（有理商法则）。
+#[allow(clippy::too_many_arguments)]
+fn accumulate_surface_partials(
+    nurbs: &NurbsSurface,
+    span_u: usize,
+    span_v: usize,
+    values_u: &[f64],
+    derivatives_u: &[f64],
+    values_v: &[f64],
+    derivatives_v: &[f64],
+) -> NurbsResult<SurfacePartials> {
+    debug_assert_eq!(values_u.len(), derivatives_u.len());
+    debug_assert_eq!(values_v.len(), derivatives_v.len());
     let mut a00 = [0.0_f64; 4];
     let mut a10 = [0.0_f64; 4];
     let mut a01 = [0.0_f64; 4];
-    for (i, value_u) in basis_u[0].iter().enumerate() {
+    for (i, value_u) in values_u.iter().enumerate() {
         let row = span_u - nurbs.degree_u + i;
-        let derivative_u = basis_u[1][i];
-        for (j, value_v) in basis_v[0].iter().enumerate() {
+        let derivative_u = derivatives_u[i];
+        for (j, value_v) in values_v.iter().enumerate() {
             let column = span_v - nurbs.degree_v + j;
+            let point = nurbs.control_points[row][column];
+            if !point.is_finite() {
+                return Err(NurbsError::new(
+                    "surface.control-points",
+                    "NURBS 曲面控制点必须是有限数",
+                ));
+            }
             let weight = if nurbs.rational {
-                nurbs.weights[row][column]
+                let weight = nurbs.weights[row][column];
+                if !weight.is_finite() || weight <= 0.0 {
+                    return Err(NurbsError::new(
+                        "surface.weights",
+                        "NURBS 曲面权重必须是有限正数",
+                    ));
+                }
+                weight
             } else {
                 1.0
             };
-            let point = nurbs.control_points[row][column];
             let local = [point.x * weight, point.y * weight, point.z * weight, weight];
             // local 已是齐次坐标 (w*x, w*y, w*z, w)，基函数不再乘权重。
             let base = value_u * value_v;
             let derivative_u_factor = derivative_u * value_v;
-            let derivative_v_factor = value_u * basis_v[1][j];
+            let derivative_v_factor = value_u * derivatives_v[j];
             for axis in 0..4 {
                 a00[axis] += base * local[axis];
                 a10[axis] += derivative_u_factor * local[axis];
@@ -484,6 +705,8 @@ pub fn area(
     v_range: Option<[f64; 2]>,
     tolerance: f64,
 ) -> NurbsResult<f64> {
+    // 批量入口：完整校验一次，之后循环内的单点求值只做 O(degree²) 局部检查。
+    validate_surface(surface)?;
     let natural = surface_domain(surface);
     let u_range = resolve_range(u_range.or(natural.map(|domain| domain.0)), "u")?;
     let v_range = resolve_range(v_range.or(natural.map(|domain| domain.1)), "v")?;

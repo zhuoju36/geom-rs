@@ -1004,6 +1004,9 @@ pub fn face_area(brep: &Brep, face_index: usize, tolerance: f64) -> OpsResult<f6
             format!("faces[{face_index}].surface 索引 {} 越界", face.surface),
         )
     })?;
+    // 批量入口：NURBS 控制网/权重完整校验一次；下面成千上万次求值只做局部
+    // 检查（P2：旧实现每次求值都扫描整张 99×9 控制网）。
+    geom_nurbs::surface::validate_surface(surface)?;
     let chord_tolerance = (tolerance * 1e-3).max(1e-6);
     match surface {
         Surface::Plane(_) | Surface::Cylinder(_) => {
