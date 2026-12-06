@@ -1,0 +1,68 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "tessellation.revolve_half_cylinder_01",
+ "feature": "tessellation",
+ "op": "tessellation",
+ "params": {
+  "solid": {
+   "kind": "revolve",
+   "profile": {
+    "kind": "polyline",
+    "closed": true,
+    "points": [
+     [
+      0.0,
+      0,
+      0
+     ],
+     [
+      2.0,
+      0,
+      0
+     ],
+     [
+      2.0,
+      0,
+      5.0
+     ],
+     [
+      0.0,
+      0,
+      5.0
+     ]
+    ]
+   },
+   "axis_origin": [
+    0,
+    0,
+    0
+   ],
+   "axis": [
+    0,
+    0,
+    1
+   ],
+   "angle": 3.141592653589793
+  },
+  "deflection": 0.01,
+  "angle": 0.35
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "area": 63.982297150257104,
+   "complete": true,
+   "non_manifold_edges": 0,
+   "boundary_edges": 0
+  }
+ },
+ "tolerance": {
+  "relative": 0.001,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "构造实体：revolve_solid 半圆柱（π 角，带两个矩形端盖）。面积 = 半柱面 10π + 两半圆 4π + 两矩形 20；修复前 34.97（面积偏小、refinement=14）。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case tessellation.revolve_half_cylinder_01"
+}

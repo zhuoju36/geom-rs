@@ -1,0 +1,62 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "tessellation.extrude_prism_01",
+ "feature": "tessellation",
+ "op": "tessellation",
+ "params": {
+  "solid": {
+   "kind": "extrude",
+   "profile": {
+    "kind": "polyline",
+    "closed": true,
+    "points": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      2.0,
+      0,
+      0
+     ],
+     [
+      2.0,
+      3.0,
+      0
+     ],
+     [
+      0,
+      3.0,
+      0
+     ]
+    ]
+   },
+   "vector": [
+    0,
+    0,
+    4
+   ]
+  },
+  "deflection": 0.01,
+  "angle": 0.35
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "area": 52.0,
+   "complete": true,
+   "non_manifold_edges": 0,
+   "boundary_edges": 0
+  }
+ },
+ "tolerance": {
+  "relative": 0.001,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "构造实体：extrude_solid 长方体（2×3×4，闭合折线轮廓）。三角化总面积 2(wh+wd+hd)=52；修复前 43.08（面积偏小、refinement=14）。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case tessellation.extrude_prism_01"
+}

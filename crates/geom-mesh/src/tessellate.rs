@@ -235,8 +235,9 @@ pub fn tessellate(brep: &Brep, options: TessellationOptions) -> TessellationResu
     for (face_index, state) in states.into_iter().enumerate() {
         let Some(state) = state else { continue };
         let base_triangles = state.base_triangles;
-        let reversed = state.reversed;
-        let (face_positions, face_normals, face_triangles) = state.into_mesh();
+        let face_surface = state.surface.clone();
+        let state_orientation = state.orientation;
+        let (face_positions, face_normals, face_uvs, face_triangles) = state.into_mesh();
         let offset = positions.len() as u32;
         let mut kept = 0usize;
         for triangle in &face_triangles {
@@ -253,6 +254,13 @@ pub fn tessellate(brep: &Brep, options: TessellationOptions) -> TessellationResu
             let Some(geometric_normal) = cross.normalized() else {
                 continue;
             };
+            // 朝向优先用三角形 UV 质心处的曲面法向：折痕处顶点法向来自相邻
+            // 面片，混用会让折痕两侧三角形被翻到不同方向（网格绕向不一致）。
+            // 质心法向始终取同一个 S_u×S_v 符号，跨折痕仍然一致。
+            let centroid = Point2::new(
+                (face_uvs[triangle[0]].x + face_uvs[triangle[1]].x + face_uvs[triangle[2]].x) / 3.0,
+                (face_uvs[triangle[0]].y + face_uvs[triangle[1]].y + face_uvs[triangle[2]].y) / 3.0,
+            );
             let mut accumulated = Vec3::ZERO;
             let mut has_normal = false;
             for vertex in triangle {
@@ -261,16 +269,22 @@ pub fn tessellate(brep: &Brep, options: TessellationOptions) -> TessellationResu
                     has_normal = true;
                 }
             }
-            let Some(mut desired) = (if has_normal {
-                accumulated.normalized()
-            } else {
-                None
-            }) else {
+            // 外法向 = orientation × 曲面参数法向（S_u × S_v）。orientation 已
+            // 合并 UV 环方向与 Face.reversed；不能再单独按 face.reversed 取反。
+            let desired = surface_normal(&face_surface, centroid.x, centroid.y)
+                .ok()
+                .flatten()
+                .or_else(|| {
+                    if has_normal {
+                        accumulated.normalized()
+                    } else {
+                        None
+                    }
+                })
+                .map(|normal| normal * state_orientation);
+            let Some(desired) = desired else {
                 continue;
             };
-            if reversed {
-                desired = -desired;
-            }
             let mut index = [
                 offset + triangle[0] as u32,
                 offset + triangle[1] as u32,
@@ -424,29 +438,37 @@ pub(crate) struct FaceRefinement {
     /// 含闭合边（circle seam）的面：边界采样固定，不参与自适应二分。
     boundary_locked: bool,
     normals: Vec<Option<Vec3>>,
+    /// 顶点是否落在曲面的切向不连续处（折线轮廓拐角 / 3dm 面内折痕）。
+    ///
+    /// 这种结构不连续无法靠细分消除，角度准则在折痕附近会一直 >1，把三角形
+    /// 逼到 `MAX_LEVEL`；带折痕顶点的三角形只按弦高准则细分。
+    crease: Vec<bool>,
     triangles: Vec<Option<[usize; 3]>>,
     levels: Vec<u8>,
     edge_tris: HashMap<(usize, usize), Vec<usize>>,
     midpoints: HashMap<(usize, usize), Midpoint>,
     /// 基础（未细分）三角形数，用于统计。
     base_triangles: usize,
-    reversed: bool,
+    /// 面外法向相对 `S_u × S_v` 的符号（见 `ParamFace::orientation`）。
+    orientation: f64,
 }
 
 impl FaceRefinement {
     pub(crate) fn new(plan: ParamFace) -> Result<Self, String> {
         let ParamFace {
             surface,
-            reversed,
             vertices,
             triangles,
             boundary_3d,
             boundary_segments,
             boundary_locked,
+            orientation,
             ..
         } = plan;
         let mut point3 = Vec::with_capacity(vertices.len());
         let mut normals = Vec::with_capacity(vertices.len());
+        let mut crease = Vec::with_capacity(vertices.len());
+        let (u_span, v_span) = uv_spans(&vertices);
         for (index, uv) in vertices.iter().enumerate() {
             if let Some(point) = boundary_3d.get(index).copied().flatten() {
                 point3.push(point);
@@ -457,6 +479,7 @@ impl FaceRefinement {
             }
             let normal = surface_normal(&surface, uv.x, uv.y).ok().flatten();
             normals.push(normal);
+            crease.push(vertex_has_crease(&surface, *uv, u_span, v_span));
         }
         let base_triangles = triangles.len();
         let mut edge_tris: HashMap<(usize, usize), Vec<usize>> =
@@ -474,12 +497,13 @@ impl FaceRefinement {
             boundary_segments,
             boundary_locked,
             normals,
+            crease,
             triangles: triangles.into_iter().map(Some).collect(),
             levels: vec![0; base_triangles],
             edge_tris,
             midpoints: HashMap::new(),
             base_triangles,
-            reversed,
+            orientation,
         })
     }
 
@@ -576,6 +600,9 @@ impl FaceRefinement {
         self.boundary_3d
             .push(if boundary { Some(point) } else { None });
         self.normals.push(normal);
+        // 细分中点不在基础折痕上时按光滑顶点处理；落在折痕上的中点所在三角形
+        // 至少还有一个折痕端点，角度准则仍会被跳过。
+        self.crease.push(false);
         if let Some(info) = self.midpoints.get_mut(&key) {
             info.vertex = Some(vertex);
         }
@@ -608,12 +635,16 @@ impl FaceRefinement {
         let normal_a = self.normals[a];
         let normal_b = self.normals[b];
         let normal_c = self.normals[c];
-        if let (Some(na), Some(nb), Some(nc)) = (normal_a, normal_b, normal_c) {
-            let mut max_angle = 0.0_f64;
-            for (x, y) in [(na, nb), (nb, nc), (nc, na)] {
-                max_angle = max_angle.max(x.dot(y).clamp(-1.0, 1.0).acos());
+        // 折痕（切向不连续）无法靠细分消除：带折痕顶点的三角形只看弦高。
+        let smooth = !self.crease[a] && !self.crease[b] && !self.crease[c];
+        if smooth {
+            if let (Some(na), Some(nb), Some(nc)) = (normal_a, normal_b, normal_c) {
+                let mut max_angle = 0.0_f64;
+                for (x, y) in [(na, nb), (nb, nc), (nc, na)] {
+                    max_angle = max_angle.max(x.dot(y).clamp(-1.0, 1.0).acos());
+                }
+                score = score.max(max_angle / angle);
             }
-            score = score.max(max_angle / angle);
         }
         Ok(score)
     }
@@ -707,10 +738,11 @@ impl FaceRefinement {
     }
 
     /// 收集存活的三角形并压实顶点表（返回 3D 位置、法向、三角形）。
-    fn into_mesh(self) -> (Vec<Point3>, Vec<Option<Vec3>>, Vec<[usize; 3]>) {
+    fn into_mesh(self) -> CompressedFace {
         let mut remap = vec![usize::MAX; self.uv.len()];
         let mut positions = Vec::new();
         let mut normals = Vec::new();
+        let mut uvs = Vec::new();
         let mut triangles = Vec::with_capacity(self.triangles.len());
         for triangle in self.triangles.into_iter().flatten() {
             let mut mapped = [0usize; 3];
@@ -719,14 +751,76 @@ impl FaceRefinement {
                     remap[*vertex] = positions.len();
                     positions.push(self.point3[*vertex]);
                     normals.push(self.normals[*vertex]);
+                    uvs.push(self.uv[*vertex]);
                 }
                 mapped[slot] = remap[*vertex];
             }
             triangles.push(mapped);
         }
-        (positions, normals, triangles)
+        (positions, normals, uvs, triangles)
     }
 }
+
+/// 顶点 UV 的两个方向跨度（用于折痕探测的偏移量）。
+fn uv_spans(vertices: &[Point2]) -> (f64, f64) {
+    let mut umin = f64::INFINITY;
+    let mut umax = f64::NEG_INFINITY;
+    let mut vmin = f64::INFINITY;
+    let mut vmax = f64::NEG_INFINITY;
+    for point in vertices {
+        umin = umin.min(point.x);
+        umax = umax.max(point.x);
+        vmin = vmin.min(point.y);
+        vmax = vmax.max(point.y);
+    }
+    let u_span = if umax.is_finite() {
+        (umax - umin).abs()
+    } else {
+        0.0
+    };
+    let v_span = if vmax.is_finite() {
+        (vmax - vmin).abs()
+    } else {
+        0.0
+    };
+    (u_span, v_span)
+}
+
+/// 顶点是否位于曲面法向的结构性跳变处。
+///
+/// 在 UV 两个方向各偏移一个很小的量（跨度的 1e-6，至少 1e-9）后比较法向：
+/// 光滑曲面偏移后的法向只变一个小角度；折线轮廓拐角 / C0 折痕在任意小偏移
+/// 下都会跳到相邻面法向（典型 90°）。阈值 0.05 rad（光滑曲面 1e-6 偏移的
+/// 法向变化远小于此）。
+fn vertex_has_crease(surface: &Surface, uv: Point2, u_span: f64, v_span: f64) -> bool {
+    let delta_u = (1e-6 * u_span).max(1e-9);
+    let delta_v = (1e-6 * v_span).max(1e-9);
+    let mut normals: Vec<Vec3> = Vec::with_capacity(5);
+    for (du, dv) in [
+        (0.0, 0.0),
+        (-delta_u, 0.0),
+        (delta_u, 0.0),
+        (0.0, -delta_v),
+        (0.0, delta_v),
+    ] {
+        if let Ok(Some(normal)) = surface_normal(surface, uv.x + du, uv.y + dv) {
+            normals.push(normal);
+        }
+    }
+    if normals.len() < 2 {
+        return false;
+    }
+    let mut worst = 0.0_f64;
+    for i in 0..normals.len() {
+        for j in (i + 1)..normals.len() {
+            worst = worst.max(normals[i].dot(normals[j]).clamp(-1.0, 1.0).acos());
+        }
+    }
+    worst > 0.05
+}
+
+/// `into_mesh` 压缩后的面网格：3D 位置、顶点法向、UV、三角形。
+type CompressedFace = (Vec<Point3>, Vec<Option<Vec3>>, Vec<Point2>, Vec<[usize; 3]>);
 
 fn ordered(a: usize, b: usize) -> (usize, usize) {
     if a < b {

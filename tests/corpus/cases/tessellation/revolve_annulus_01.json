@@ -1,0 +1,68 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "tessellation.revolve_annulus_01",
+ "feature": "tessellation",
+ "op": "tessellation",
+ "params": {
+  "solid": {
+   "kind": "revolve",
+   "profile": {
+    "kind": "polyline",
+    "closed": true,
+    "points": [
+     [
+      1.0,
+      0,
+      0
+     ],
+     [
+      2.0,
+      0,
+      0
+     ],
+     [
+      2.0,
+      0,
+      5.0
+     ],
+     [
+      1.0,
+      0,
+      5.0
+     ]
+    ]
+   },
+   "axis_origin": [
+    0,
+    0,
+    0
+   ],
+   "axis": [
+    0,
+    0,
+    1
+   ],
+   "angle": 6.283185307179586
+  },
+  "deflection": 0.01,
+  "angle": 0.35
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "area": 113.09733552923255,
+   "complete": true,
+   "non_manifold_edges": 0,
+   "boundary_edges": 0
+  }
+ },
+ "tolerance": {
+  "relative": 0.001,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "构造实体/旋转体：revolve_solid 整周空心圆柱（轮廓 1≤r≤2）。面积 = 2π(r_out+r_in)h + 2π(r_out²−r_in²) = 36π；修复前为空网格。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case tessellation.revolve_annulus_01"
+}

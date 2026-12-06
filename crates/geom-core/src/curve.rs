@@ -280,6 +280,26 @@ pub struct PolylineCurve {
     pub closed: bool,
 }
 
+impl PolylineCurve {
+    /// 参与几何求值的点列：`closed` 为真且首末点不重合时，在末尾补回首点。
+    ///
+    /// 参数域固定 `[0, 1]`，按**线段数均分**（不是弦长比例）；`closed` 只改变
+    /// 求值点列，不修改存储的 `points`。这是 pcurve/边求值的唯一折线口径，
+    /// 与 `geom_nurbs::evaluate_any` / `geom_core::io::three_dm` 的闭合折线语义
+    /// 一致——消费方必须用本方法取点，否则会少掉闭合段、与曲面求值错位。
+    pub fn effective_points(&self) -> Vec<Point3> {
+        let mut points = self.points.clone();
+        if self.closed {
+            if let (Some(first), Some(last)) = (points.first().copied(), points.last().copied()) {
+                if first.distance_to(last) > 0.0 {
+                    points.push(first);
+                }
+            }
+        }
+        points
+    }
+}
+
 /// 复合曲线相邻段接点的连续性（构造时检查并记录）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

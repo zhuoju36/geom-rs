@@ -1938,25 +1938,33 @@ fn extract_seam_face_builds_regular_grid_and_falls_back() {
     let surface = brep.surfaces[0].clone();
     let samples = seam_edge_samples(8);
 
-    let plan =
-        extract_seam_face(&brep, 0, &surface, &samples, 1.0, 0.01).expect("闭合边接缝应建规则网格");
-    assert_eq!(plan.vertices.len(), 18, "nu=1, nv=8 -> 2×9 个顶点");
-    assert_eq!(plan.triangles.len(), 16);
+    let plan = extract_seam_face(&brep, 0, &surface, &samples, 1.0, 0.01, [0, 1, 2, 3])
+        .expect("闭合边接缝应建规则网格");
+    // 横向固定 8 段；接缝方向按单元对角线弦高自适应加密，网格必须是
+    // (nu+1)×(nv+1) 顶点的规则四边形剖分。
+    let nv = 8usize;
+    assert_eq!(plan.vertices.len() % (nv + 1), 0);
+    let nu = plan.vertices.len() / (nv + 1) - 1;
+    assert!(nu >= 1);
+    assert_eq!(plan.triangles.len(), 2 * nu * nv);
     assert!(plan.reversed);
     assert!(plan.boundary_locked);
     assert!(plan.boundary_3d.iter().all(Option::is_some));
-    assert_eq!(plan.boundary_segments.len(), 18);
+    assert_eq!(plan.boundary_segments.len(), 2 * (nu + nv));
     assert!(plan.base_max_edge > 0.0);
     assert!(plan.repairs.is_empty());
-    // 接缝两行（j=0 / j=nv）共享同一批 3D 点。
-    let width = 9;
-    for i in 0..=1 {
-        assert_eq!(plan.boundary_3d[i * width], plan.boundary_3d[i * width + 8]);
+    // 接缝两行（j=0 / j=nv）在 3D 里是同一批点（闭合轮廓首末点数值上可差 1e-16）。
+    let width = nv + 1;
+    for i in 0..=nu {
+        let left = plan.boundary_3d[i * width].expect("接缝行有 3D");
+        let right = plan.boundary_3d[i * width + nv].expect("接缝行有 3D");
+        assert!(left.distance_to(right) <= 1e-9, "{left:?} vs {right:?}");
     }
 
-    // 经 extract_face 的 seam 分支也应得到同一计划。
+    // 经 extract_face 的 seam 分支也应得到同一计划（同样的规则网格结构）。
     let plan = extract_face(&brep, 0, 0.01, &samples, 1.0).unwrap();
-    assert_eq!(plan.triangles.len(), 16);
+    let nu = plan.vertices.len() / (nv + 1) - 1;
+    assert_eq!(plan.triangles.len(), 2 * nu * nv);
     assert!(plan.boundary_locked);
 
     // seam 计划失败（缺采样）时回退到通用 2D pcurve 路径，并锁定闭合边边界。
@@ -1967,16 +1975,27 @@ fn extract_seam_face_builds_regular_grid_and_falls_back() {
     assert_eq!(plan.triangles.len(), 2);
 
     // 直接调用：缺采样 / 缺 trim / 缺边 / 采样条数不一致都返回 None。
-    assert!(extract_seam_face(&brep, 0, &surface, &[], 1.0, 0.01).is_none());
+    assert!(extract_seam_face(&brep, 0, &surface, &[], 1.0, 0.01, [0, 1, 2, 3]).is_none());
 
     let mut missing_first = samples.clone();
     missing_first[0] = None;
-    assert!(extract_seam_face(&brep, 0, &surface, &missing_first, 1.0, 0.01).is_none());
+    assert!(
+        extract_seam_face(&brep, 0, &surface, &missing_first, 1.0, 0.01, [0, 1, 2, 3]).is_none()
+    );
 
     let mut truncated = brep.clone();
     truncated.loops[0].trims.pop();
     let truncated_samples = seam_edge_samples(8);
-    assert!(extract_seam_face(&truncated, 0, &surface, &truncated_samples, 1.0, 0.01).is_none());
+    assert!(extract_seam_face(
+        &truncated,
+        0,
+        &surface,
+        &truncated_samples,
+        1.0,
+        0.01,
+        [0, 1, 2, 3]
+    )
+    .is_none());
 
     // 两条端部圆的采样条数不同（保留首尾、删掉中间一点）：无法共用网格行。
     let mut uneven = seam_edge_samples(8);
@@ -1984,7 +2003,7 @@ fn extract_seam_face_builds_regular_grid_and_falls_back() {
     left.points.remove(4);
     left.params.remove(4);
     uneven[2] = Some(left);
-    assert!(extract_seam_face(&brep, 0, &surface, &uneven, 1.0, 0.01).is_none());
+    assert!(extract_seam_face(&brep, 0, &surface, &uneven, 1.0, 0.01, [0, 1, 2, 3]).is_none());
 }
 
 /* ───────────────────── 接缝网格的防御分支 ───────────────────── */
@@ -2005,34 +2024,80 @@ fn extract_seam_face_reverses_rows_and_guards_rectangle_shape() {
         brep.curves[0] = line2(p2(1.0, 0.0), p2(0.0, 0.0));
         brep.trims[0].start = Some(p3(2.0, 0.0, 0.0));
     });
-    let plan = extract_seam_face(&reversed_seam, 0, &surface, &samples, 1.0, 0.01)
-        .expect("反向接缝行应被规整");
-    assert_eq!(plan.triangles.len(), 16);
+    let plan = extract_seam_face(
+        &reversed_seam,
+        0,
+        &surface,
+        &samples,
+        1.0,
+        0.01,
+        [0, 1, 2, 3],
+    )
+    .expect("反向接缝行应被规整");
+    let nv = 8usize;
+    let nu = plan.vertices.len() / (nv + 1) - 1;
+    assert_eq!(plan.triangles.len(), 2 * nu * nv);
 
     // 端部圆 trim 反向（v 递减）：右列反转后仍应成功。
     let reversed_circle = seam_variant(|brep| {
         brep.curves[1] = line2(p2(1.0, TAU), p2(1.0, 0.0));
     });
-    assert!(extract_seam_face(&reversed_circle, 0, &surface, &samples, 1.0, 0.01).is_some());
+    assert!(extract_seam_face(
+        &reversed_circle,
+        0,
+        &surface,
+        &samples,
+        1.0,
+        0.01,
+        [0, 1, 2, 3]
+    )
+    .is_some());
 
     // 端部圆退化成一点：vmin == vmax，矩形条件不成立。
     let collapsed_circle = seam_variant(|brep| {
         brep.curves[3] = line2(p2(0.0, 0.0), p2(0.0, 0.0));
     });
-    assert!(extract_seam_face(&collapsed_circle, 0, &surface, &samples, 1.0, 0.01).is_none());
+    assert!(extract_seam_face(
+        &collapsed_circle,
+        0,
+        &surface,
+        &samples,
+        1.0,
+        0.01,
+        [0, 1, 2, 3]
+    )
+    .is_none());
 
     // 接缝行落在 v=2π（3D 位置与 v=0 相同）：与端部圆给出的 vmin 不一致。
     let shifted_seam = seam_variant(|brep| {
         brep.curves[0] = line2(p2(0.0, TAU), p2(1.0, TAU));
     });
-    assert!(extract_seam_face(&shifted_seam, 0, &surface, &samples, 1.0, 0.01).is_none());
+    assert!(extract_seam_face(
+        &shifted_seam,
+        0,
+        &surface,
+        &samples,
+        1.0,
+        0.01,
+        [0, 1, 2, 3]
+    )
+    .is_none());
 
     // 第二条接缝行落在 v=0：与 vmax 不一致。
     let shifted_back = seam_variant(|brep| {
         brep.curves[2] = line2(p2(1.0, 0.0), p2(0.0, 0.0));
         brep.trims[2].start = Some(p3(2.0, 0.0, 0.0));
     });
-    assert!(extract_seam_face(&shifted_back, 0, &surface, &samples, 1.0, 0.01).is_none());
+    assert!(extract_seam_face(
+        &shifted_back,
+        0,
+        &surface,
+        &samples,
+        1.0,
+        0.01,
+        [0, 1, 2, 3]
+    )
+    .is_none());
 
     // 端部圆采样在参数上重复最后一个点：v 序列不再严格递增。
     let mut duplicated = Vec::new();
@@ -2057,9 +2122,19 @@ fn extract_seam_face_reverses_rows_and_guards_rectangle_shape() {
         sample.params = duplicated.clone();
         duplicate_samples[edge] = Some(sample);
     }
-    // 第 7、8 个点相同 -> 参数化重复，规则网格拒绝。
+    // 第 7、8 个点参数相同：闭合曲线的重复闭合点会被去重后继续建网格
+    //（过去直接拒绝；去重只发生在连续重复参数处，不会掩盖真实条数不一致）。
     let brep = seam_brep();
-    assert!(extract_seam_face(&brep, 0, &surface, &duplicate_samples, 1.0, 0.01).is_none());
+    assert!(extract_seam_face(
+        &brep,
+        0,
+        &surface,
+        &duplicate_samples,
+        1.0,
+        0.01,
+        [0, 1, 2, 3]
+    )
+    .is_some());
 }
 
 #[test]
@@ -2123,5 +2198,5 @@ fn extract_seam_face_records_projection_repairs() {
     brep.surfaces[0] = plane();
     let surface = brep.surfaces[0].clone();
     let samples = seam_edge_samples(8);
-    assert!(extract_seam_face(&brep, 0, &surface, &samples, 1.0, 0.01).is_none());
+    assert!(extract_seam_face(&brep, 0, &surface, &samples, 1.0, 0.01, [0, 1, 2, 3]).is_none());
 }

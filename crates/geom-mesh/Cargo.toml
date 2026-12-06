@@ -13,3 +13,7 @@ geom-nurbs = { path = "../geom-nurbs", version = "0.1.0" }
 
 [dev-dependencies]
 serde_json.workspace = true
+
+[dev-dependencies.geom-ops]
+path = "../geom-ops"
+version = "0.1.0"

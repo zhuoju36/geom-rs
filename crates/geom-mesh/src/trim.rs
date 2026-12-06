@@ -10,10 +10,11 @@
 //! 曲面/拓扑端点明显不一致时，平面/圆柱/圆锥/球/圆环面用 3D 反投影重建参数
 //! 环；其它曲面显式跳过并报告，不静默留洞。
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
-use geom_core::curve::Curve;
+use geom_core::curve::{Curve, PolylineCurve};
 use geom_core::{Brep, LoopKind, Point2, Point3, Surface};
 
 use geom_nurbs::evaluate_surface;
@@ -37,6 +38,9 @@ pub(crate) struct EdgeSamples {
 #[derive(Clone, Debug)]
 pub(crate) struct ParamFace {
     pub surface: Surface,
+    /// 面自身的反向标志（原始 `Face.reversed`；已并入 `orientation`，保留供
+    /// 定向断言/调试读取）。
+    #[allow(dead_code)]
     pub reversed: bool,
     /// 合并孔洞/桥接后的参数域多边形（含桥接重复点）。
     pub vertices: Vec<Point2>,
@@ -55,6 +59,12 @@ pub(crate) struct ParamFace {
     /// 在曲率上彼此偏离，焊接无法配对。其它面保持原有“边界也参与自适应细分”
     /// 的行为（对开放面/普通闭合面的面积精度很重要）。
     pub boundary_locked: bool,
+    /// 面外法向相对曲面参数法向 `S_u × S_v` 的符号（`+1`/`-1`）。
+    ///
+    /// 由 UV 环方向 × `Face.reversed` 得到，与 geom-ops 的
+    /// `face_orientation_sign` 同口径。不能用“曲面法向 = 外法向”代替：construct
+    /// 的端盖/周期面允许曲面法向指向实体内部，靠环方向定号。
+    pub orientation: f64,
     /// 自动修复记录（例如 pcurve 与拓扑不一致后按 3D 反投影重建参数环）。
     pub repairs: Vec<String>,
 }
@@ -103,6 +113,28 @@ pub(crate) fn build_edge_samples(brep: &Brep, chord_tolerance: f64) -> Vec<Optio
                 .vertex_end
                 .and_then(|index| brep.vertices.get(index))
                 .map_or(p1, |vertex| vertex.point);
+            // 折线边直接在**折点**采样：折线参数按线段数均分，拐点参数不一定
+            // 是 1/2 的整数幂；用自适应二分会在拐点两侧堆出大量 dyadic 点、却
+            // 永远不落在拐点上，把折痕推进某个网格单元内部（法向跳变无法靠细分
+            // 消除，会一路顶到 MAX_LEVEL）。控制点就是折线的精确规范采样。
+            if let Curve::Polyline(polyline) = curve {
+                if domain == [0.0, 1.0] {
+                    let points = polyline.effective_points();
+                    if points.len() < 2 {
+                        return None;
+                    }
+                    let segments = points.len() - 1;
+                    let mut points = points;
+                    points[0] = start;
+                    if let Some(last) = points.last_mut() {
+                        *last = end;
+                    }
+                    let params = (0..=segments)
+                        .map(|index| t0 + (t1 - t0) * index as f64 / segments as f64)
+                        .collect();
+                    return Some(EdgeSamples { points, params });
+                }
+            }
             let mut params = vec![t0];
             let mut points = vec![start];
             sample_edge_segment(
@@ -297,6 +329,41 @@ pub(crate) fn total_boundary_area_deficit(brep: &Brep, samples: &[Option<EdgeSam
     total
 }
 
+/// 识别“接缝四边形”并返回重排后的 trim 下标 `[接缝 a, 横向 a, 接缝 b, 横向 b]`。
+///
+/// 条件：单 outer 环 + 恰好 4 条 trim，且存在一对**对边共用同一个拓扑边**
+/// （同一 3D 曲线在参数域里正反两遍）。这是 construct / 3dm 表达周期曲面的
+/// 标准方式：参数域在该方向首末重合，几何上是一条接缝。
+///
+/// 两个方向都闭合（闭合轮廓整周 revolve）时两对边各自共用一条边，这里取
+/// `(0, 2)` 这一对；另一对作为横向边界，若其采样在 3D 退化（轮廓贴轴的端面
+/// 圆），[`extract_seam_face`] 会按曲率补中间采样。
+fn seam_quad(brep: &Brep, face: &geom_core::Face) -> Option<[usize; 4]> {
+    if face.loops.len() != 1 {
+        return None;
+    }
+    let loop_ = brep.loops.get(*face.loops.first()?)?;
+    if loop_.kind != LoopKind::Outer || loop_.trims.len() != 4 {
+        return None;
+    }
+    let edges: Vec<Option<usize>> = loop_
+        .trims
+        .iter()
+        .map(|trim| brep.trims.get(*trim).and_then(|trim| trim.edge))
+        .collect();
+    for (a, b, c, d) in [(0usize, 2usize, 1usize, 3usize), (1, 3, 0, 2)] {
+        if edges[a].is_some() && edges[a] == edges[b] {
+            return Some([
+                loop_.trims[a],
+                loop_.trims[c],
+                loop_.trims[b],
+                loop_.trims[d],
+            ]);
+        }
+    }
+    None
+}
+
 /* ───────────────────────── 面提取 ───────────────────────── */
 
 /// 从 Brep 提取一张面的参数域三角化计划；不可处理时返回可读原因。
@@ -317,34 +384,15 @@ pub(crate) fn extract_face(
         .ok_or_else(|| format!("faces[{face_index}].surface 索引 {} 越界", face.surface))?
         .clone();
 
-    // 闭合圆边（circle seam）模式：单 outer 环、4 条 trim，其中第 0/2 条是同一
-    // 条开放边的正反两遍，第 1/3 条是两条闭合圆边。这种面的参数域是一个矩形，
-    // 两条“边”实际上在 3D 里重合（接缝），两条“侧边”是完整的端部圆。
-    let seam_pattern = face.loops.len() == 1 && {
-        let loop_ = brep.loops.get(face.loops[0]);
-        loop_.is_some_and(|loop_| {
-            if loop_.trims.len() != 4 {
-                return false;
-            }
-            let edges: Vec<Option<usize>> = loop_
-                .trims
-                .iter()
-                .map(|trim| brep.trims.get(*trim).and_then(|trim| trim.edge))
-                .collect();
-            let (Some(e0), Some(e1), Some(e2), Some(e3)) = (edges[0], edges[1], edges[2], edges[3])
-            else {
-                return false;
-            };
-            let closed = |edge: usize| {
-                brep.edges.get(edge).is_some_and(|edge| {
-                    edge.vertex_start.is_some() && edge.vertex_start == edge.vertex_end
-                })
-            };
-            e0 == e2 && e1 != e3 && closed(e1) && closed(e3)
-        })
-    };
-    // 闭合边 trim 建环：能建规则网格就直接返回，绕过耳切。
-    if seam_pattern {
+    // 周期/闭合方向接缝模式：单 outer 环、4 条 trim，其中**一对对边是同一个
+    // 拓扑边**（同一 3D 曲线正反两遍），另一对对边是这个矩形参数域的横向边界。
+    // 参数域矩形在该方向首末重合（圆柱面 u=0/2π、闭合轮廓 extrude 的 v=0/v1、
+    // 闭合轮廓 revolve 的 u 与 v），耳切会生成跨越整周的长对角线弦，面积与
+    // 细分都会失控；这里直接按拓扑建规则网格，绕过耳切。
+    //
+    // tolerate 两个方向都闭合（闭合轮廓整周 revolve：两对对边各自共用一条边）
+    // 与“接缝方向退化成一个点”（轮廓贴轴的圆柱/圆锥端面圆）两种情况。
+    if let Some(quad) = seam_quad(brep, face) {
         if let Some(plan) = extract_seam_face(
             brep,
             face_index,
@@ -352,6 +400,7 @@ pub(crate) fn extract_face(
             edge_samples,
             scale,
             chord_tolerance,
+            quad,
         ) {
             return Ok(plan);
         }
@@ -372,6 +421,7 @@ pub(crate) fn extract_face(
     });
     let mut outer: Option<(Vec<Point2>, Vec<Option<Point3>>)> = None;
     let mut inner: Vec<(Vec<Point2>, Vec<Option<Point3>>)> = Vec::new();
+    let mut outer_sign = 0.0_f64;
     let mut repairs: Vec<String> = Vec::new();
     for (position, loop_index) in face.loops.iter().enumerate() {
         let loop_ = brep.loops.get(*loop_index).ok_or_else(|| {
@@ -479,6 +529,7 @@ pub(crate) fn extract_face(
         }
         match loop_.kind {
             LoopKind::Outer => {
+                outer_sign = area.signum();
                 if area < 0.0 {
                     points.reverse();
                     boundary.reverse();
@@ -536,9 +587,14 @@ pub(crate) fn extract_face(
         })
         .fold(0.0_f64, f64::max);
 
+    // 环方向优先由原始 pcurve 求（采样环在闭合单 trim 时会被方向校正拉平，
+    // 端盖两侧会得到同一符号）；失败才用采样多边形面积兜底。
+    let loop_sign = loop_uv_orientation(brep, face).unwrap_or(outer_sign);
+    let orientation = loop_sign * if face.reversed { -1.0 } else { 1.0 };
     Ok(ParamFace {
         surface,
         reversed: face.reversed,
+        orientation,
         vertices,
         triangles,
         boundary_3d: outer_boundary,
@@ -626,6 +682,93 @@ fn sample_trim_from_edge(
         return Err(format!(
             "2D pcurve 与拓扑端点不一致（最大 {mismatch:.3e} > 容差 {tolerance:.3e}），曲面不支持反投影"
         ));
+    }
+
+    // Extrusion / Revolution 的接缝/轮廓 pcurve 是 UV 直线，边参数与曲面参数
+    // 只差一个仿射刻度（轮廓参数/旋转角；贴轴退化圆边的参数是 0..1）。这时
+    // 规范点的 UV 直接由边参数线性映射到 pcurve 的变化坐标：
+    // - 避免“自适应折线 + 弧长”插值落不到非 dyadic 折点（例如 1/3），把折痕
+    //   推进网格单元内部，造成面积系统偏差；
+    // - 退化圆边（3D 缩成一点）的弧长为 0，弧长插值本来也退化了。
+    if matches!(surface, Surface::Extrusion(_) | Surface::Revolution(_))
+        && matches!(curve, Curve::Line(_))
+        && points.len() == params.len()
+        && points.len() >= 2
+    {
+        let uv_start = curve_point_2d(curve, domain[0])?;
+        let uv_end = curve_point_2d(curve, domain[1])?;
+        let uv_tolerance = 1e-9 * scale.max(1.0);
+        let along_u = (uv_start.y - uv_end.y).abs() <= uv_tolerance
+            && (uv_start.x - uv_end.x).abs() > uv_tolerance;
+        let along_v = (uv_start.x - uv_end.x).abs() <= uv_tolerance
+            && (uv_start.y - uv_end.y).abs() > uv_tolerance;
+        let first_param = *params.first().expect("points 非空");
+        let last_param = *params.last().expect("points 非空");
+        let param_span = last_param - first_param;
+        if (along_u || along_v) && param_span.abs() > 1e-12 {
+            // 方向：闭合边首末点是同一个拓扑顶点，端点比较没有方向信息；而
+            // 轮廓在接缝处常有 90° 折角，单点方向点积也会退化成 0。这里在
+            // pcurve 上取几个内部比例点，看它们 3D 落点更靠近规范点列的前段
+            // 还是后段，按多数票决定。
+            let domain_span = domain[1] - domain[0];
+            let last_index = (points.len() - 1) as f64;
+            let mut forward_votes = 0i32;
+            let mut backward_votes = 0i32;
+            for fraction in [0.2_f64, 0.35, 0.65, 0.8] {
+                let probe_uv = curve_point_2d(curve, domain[0] + domain_span * fraction)?;
+                let probe_point = evaluate_surface(surface, probe_uv.x, probe_uv.y)
+                    .map_err(|error| format!("trim 采样点曲面求值失败：{error}"))?;
+                let nearest = points
+                    .iter()
+                    .enumerate()
+                    .min_by(|left, right| {
+                        left.1
+                            .distance_to(probe_point)
+                            .partial_cmp(&right.1.distance_to(probe_point))
+                            .unwrap_or(Ordering::Equal)
+                    })
+                    .map(|(index, _)| index)
+                    .unwrap_or(0) as f64
+                    / last_index;
+                if (nearest - fraction).abs() <= (nearest - (1.0 - fraction)).abs() {
+                    forward_votes += 1;
+                } else {
+                    backward_votes += 1;
+                }
+            }
+            let forward = forward_votes >= backward_votes;
+            let uvs: Vec<Point2> = params
+                .iter()
+                .map(|parameter| {
+                    let fraction = (parameter - first_param) / param_span;
+                    if along_u {
+                        let (from, to) = if forward {
+                            (uv_start.x, uv_end.x)
+                        } else {
+                            (uv_end.x, uv_start.x)
+                        };
+                        Point2::new(from + (to - from) * fraction, uv_start.y)
+                    } else {
+                        let (from, to) = if forward {
+                            (uv_start.y, uv_end.y)
+                        } else {
+                            (uv_end.y, uv_start.y)
+                        };
+                        Point2::new(uv_start.x, from + (to - from) * fraction)
+                    }
+                })
+                .collect();
+            // 验证直映射：若边参数与曲面参数并非仿射对应（例如外部 3dm 的
+            // 任意 pcurve），保留通用弧长映射，避免静默错位。
+            let valid = points.iter().zip(uvs.iter()).all(|(point, uv)| {
+                evaluate_surface(surface, uv.x, uv.y)
+                    .map(|mapped| mapped.distance_to(*point) <= 1e-6 * scale.max(1.0))
+                    .unwrap_or(false)
+            });
+            if valid {
+                return Ok((uvs, points, None));
+            }
+        }
     }
 
     // 2D pcurve 自适应采样 → 3D 折线 → 按弧长把规范点映射到参数域。
@@ -1140,6 +1283,21 @@ fn curve_domain_any(curve: &Curve) -> Option<[f64; 2]> {
     }
 }
 
+/// 折线求值点列（含闭合段）；首末点已重合或未闭合时借用原存储，不复制。
+fn polyline_points_for_eval(polyline: &PolylineCurve) -> Cow<'_, [Point3]> {
+    let needs_closure = polyline.closed
+        && polyline
+            .points
+            .first()
+            .zip(polyline.points.last())
+            .is_some_and(|(first, last)| first.distance_to(*last) > 0.0);
+    if needs_closure {
+        Cow::Owned(polyline.effective_points())
+    } else {
+        Cow::Borrowed(polyline.points.as_slice())
+    }
+}
+
 fn curve_point_2d(curve: &Curve, parameter: f64) -> Result<Point2, String> {
     match curve {
         Curve::Line(line) => {
@@ -1152,17 +1310,21 @@ fn curve_point_2d(curve: &Curve, parameter: f64) -> Result<Point2, String> {
             Ok(Point2::new(point.x, point.y))
         }
         Curve::Polyline(polyline) => {
-            if polyline.points.is_empty() {
+            // 折线的求值点列必须含闭合段（`closed` 时补回首点），否则与
+            // `geom_nurbs::evaluate_any` 的曲面参数化错位（revolve/extrude
+            // 的横向 pcurve 会让整条边少一段）。
+            let points = polyline_points_for_eval(polyline);
+            if points.is_empty() {
                 return Err("折线没有点".to_string());
             }
-            if polyline.points.len() == 1 {
-                return Ok(Point2::new(polyline.points[0].x, polyline.points[0].y));
+            if points.len() == 1 {
+                return Ok(Point2::new(points[0].x, points[0].y));
             }
-            let segments = polyline.points.len() - 1;
+            let segments = points.len() - 1;
             let scaled = parameter.clamp(0.0, 1.0) * segments as f64;
             let index = (scaled.floor() as usize).min(segments - 1);
             let local = scaled - index as f64;
-            let point = polyline.points[index].lerp(polyline.points[index + 1], local);
+            let point = points[index].lerp(points[index + 1], local);
             Ok(Point2::new(point.x, point.y))
         }
         Curve::Ellipse(_) | Curve::PolyCurve(_) => {
@@ -1186,17 +1348,19 @@ fn curve_point_3d(curve: &Curve, parameter: f64) -> Result<Point3, String> {
         }
         Curve::Arc(arc) => Ok(arc.point_at(parameter)),
         Curve::Polyline(polyline) => {
-            if polyline.points.is_empty() {
+            // 同 2D 路径：含闭合段，保证与曲面求值同口径。
+            let points = polyline_points_for_eval(polyline);
+            if points.is_empty() {
                 return Err("折线没有点".to_string());
             }
-            if polyline.points.len() == 1 {
-                return Ok(polyline.points[0]);
+            if points.len() == 1 {
+                return Ok(points[0]);
             }
-            let segments = polyline.points.len() - 1;
+            let segments = points.len() - 1;
             let scaled = parameter.clamp(0.0, 1.0) * segments as f64;
             let index = (scaled.floor() as usize).min(segments - 1);
             let local = scaled - index as f64;
-            Ok(polyline.points[index].lerp(polyline.points[index + 1], local))
+            Ok(points[index].lerp(points[index + 1], local))
         }
         Curve::Ellipse(_) | Curve::PolyCurve(_) => geom_nurbs::evaluate_any(curve, parameter)
             .map_err(|error| format!("3D 边曲线求值失败：{error}")),
@@ -1463,13 +1627,18 @@ fn ear_clip(points: &[Point2]) -> Result<(Vec<Point2>, Vec<[usize; 3]>), String>
     Ok((vertices, triangles))
 }
 
-/// 闭合边 trim 的规则网格计划（参数域矩形 + 两条 3D 重合的接缝边）。
+/// 周期/闭合接缝面的规则网格计划。
 ///
-/// #13/#8 的管面：outer 环由 4 条 trim 组成——接缝边的正反两遍 + 两条端部
-/// 闭合圆边。参数域是矩形，但接缝两行在 3D 里是同一条曲线。耳切会在矩形上
-/// 生成跨越半个环面的长对角线弦，自适应细分收敛慢、面积系统性偏大；这里直接
-/// 建规则网格：接缝两行共用同一批规范 3D 点（焊接后成对），两条端部圆边沿用
-/// 拓扑边规范采样（与端盖/相邻管逐点相同），内部点按曲面求值。
+/// `quad = [seam_a, trans_a, seam_b, trans_b]`：`seam_a` / `seam_b` 是共用同一条
+/// 拓扑边的两遍（参数域里位于横向参数的两端），`trans_a` / `trans_b` 是另一对
+/// 对边（沿接缝参数方向的两端）。网格沿接缝方向（i）与横向（j）建规则四边形：
+/// 接缝两行共用同一批规范 3D 点（焊接后成对），横向两端沿用拓扑边规范采样
+/// （与端盖/相邻面逐点相同），内部点按曲面求值。
+///
+/// 两个方向都闭合（闭合轮廓整周 revolve）时，接缝方向与横向都可能退化成一个
+/// 点（轮廓贴轴的端面圆）；对退化方向按曲面二阶导 + 面积目标补中间采样，
+/// 用曲面求值而不是规范边点，避免整周只剩两个端点。
+#[allow(clippy::too_many_arguments, clippy::needless_range_loop)]
 fn extract_seam_face(
     brep: &Brep,
     face_index: usize,
@@ -1477,16 +1646,24 @@ fn extract_seam_face(
     edge_samples: &[Option<EdgeSamples>],
     scale: f64,
     chord_tolerance: f64,
+    quad: [usize; 4],
 ) -> Option<ParamFace> {
     let face = brep.faces.get(face_index)?;
+    // 直接调用（单元测试/内部复用）时也要求确实是单 outer 环、4 条 trim 的
+    // 接缝布局，且 quad 引用的 trim 属于该环。
+    if face.loops.len() != 1 {
+        return None;
+    }
     let loop_ = brep.loops.get(*face.loops.first()?)?;
-    let trims: Vec<usize> = loop_.trims.clone();
-    if trims.len() != 4 {
+    if loop_.kind != LoopKind::Outer
+        || loop_.trims.len() != 4
+        || !quad.iter().all(|trim| loop_.trims.contains(trim))
+    {
         return None;
     }
     let mut repairs: Vec<String> = Vec::new();
     let mut sampled: Vec<(Vec<Point2>, Vec<Point3>)> = Vec::with_capacity(4);
-    for (position, trim_index) in trims.iter().enumerate() {
+    for (position, trim_index) in quad.iter().enumerate() {
         let trim = brep.trims.get(*trim_index)?;
         let edge = trim.edge?;
         let samples = edge_samples.get(edge)?.as_ref()?;
@@ -1503,151 +1680,232 @@ fn extract_seam_face(
         }
         sampled.push((uvs, points));
     }
-    let tolerance = 1e-7 * scale.max(1.0);
-    // 接缝 trim（0/2）沿 u 展开：0 号正向、2 号反向，统一成 u 递增。
-    let (mut seam_u, mut seam_forward) = sampled[0].clone();
-    if seam_u.first()?.x > seam_u.last()?.x {
-        seam_u.reverse();
-        seam_forward.reverse();
-    }
-    let (mut seam_back, mut seam_backward) = sampled[2].clone();
-    if seam_back.first()?.x > seam_back.last()?.x {
-        seam_back.reverse();
-        seam_backward.reverse();
-    }
-    // 端部圆 trim（1/3）沿 v 展开：统一成 v 递增。
-    let (mut circle_right, mut right_points) = sampled[1].clone();
-    if circle_right.first()?.y > circle_right.last()?.y {
-        circle_right.reverse();
-        right_points.reverse();
-    }
-    let (mut circle_left, mut left_points) = sampled[3].clone();
-    if circle_left.first()?.y > circle_left.last()?.y {
-        circle_left.reverse();
-        left_points.reverse();
-    }
-    // 2D 必须是矩形：接缝两行 v 相同、端部圆两列 u 相同。
-    let vmin = circle_left.first()?.y;
-    let vmax = circle_left.last()?.y;
-    let umin = seam_u.first()?.x;
-    let umax = seam_u.last()?.x;
-    if !(vmax > vmin && umax > umin) {
+    let tolerance_uv = 1e-6 * scale.max(1.0);
+    let tolerance_3d = 1e-6 * scale.max(1.0);
+    let probe = uv_bounds(&sampled);
+
+    // 接缝 trim：UV 轨迹沿一个坐标轴变化（另一个坐标恒定）；这个变化轴就是
+    // 网格 i 方向，横向 trim 必须沿另一个轴变化。
+    let (seam_axis, seam_values_a, seam_const_a) = uv_track(&sampled[0].0, tolerance_uv)?;
+    let (seam_axis_b, seam_values_b, seam_const_b) = uv_track(&sampled[2].0, tolerance_uv)?;
+    if seam_axis != seam_axis_b {
         return None;
     }
-    for point in &seam_u {
-        if (point.y - vmin).abs() > tolerance {
-            return None;
-        }
-    }
-    for point in &seam_back {
-        if (point.y - vmax).abs() > tolerance {
-            return None;
-        }
-    }
-    for point in &circle_right {
-        if (point.x - umax).abs() > tolerance {
-            return None;
-        }
-    }
-    for point in &circle_left {
-        if (point.x - umin).abs() > tolerance {
-            return None;
-        }
-    }
-    // 接缝正反两遍必须落在同一批 u 上（同一拓扑边的规范采样）。
-    if seam_u.len() != seam_back.len() {
+    let trans_axis = 1 - seam_axis;
+    let (trans_axis_a, trans_values_a, trans_const_a) = uv_track(&sampled[1].0, tolerance_uv)?;
+    let (trans_axis_b, trans_values_b, trans_const_b) = uv_track(&sampled[3].0, tolerance_uv)?;
+    if trans_axis_a != trans_axis || trans_axis_b != trans_axis {
         return None;
     }
-    for index in 0..seam_u.len() {
-        if (seam_u[index].x - seam_back[index].x).abs() > tolerance {
-            return None;
-        }
-        if seam_forward[index].distance_to(seam_backward[index]) > 1e-6 {
-            return None;
-        }
-    }
-    // 两条端部圆边的参数化必须一致，才能共用同一组网格行。
-    if circle_left.len() != circle_right.len() {
+
+    // 统一成“变化坐标递增”，UV 点/3D 点同步反向。
+    let mut seam_values_a = seam_values_a;
+    let mut seam_values_b = seam_values_b;
+    let mut trans_values_a = trans_values_a;
+    let mut trans_values_b = trans_values_b;
+    let (mut seam_uv_a, mut seam_pts_a) = sampled[0].clone();
+    let (mut seam_uv_b, mut seam_pts_b) = sampled[2].clone();
+    let (mut trans_uv_a, mut trans_pts_a) = sampled[1].clone();
+    let (mut trans_uv_b, mut trans_pts_b) = sampled[3].clone();
+    ensure_increasing(&mut seam_values_a, &mut seam_uv_a, &mut seam_pts_a)?;
+    ensure_increasing(&mut seam_values_b, &mut seam_uv_b, &mut seam_pts_b)?;
+    ensure_increasing(&mut trans_values_a, &mut trans_uv_a, &mut trans_pts_a)?;
+    ensure_increasing(&mut trans_values_b, &mut trans_uv_b, &mut trans_pts_b)?;
+
+    if seam_pts_a.len() != seam_pts_b.len() || trans_pts_a.len() != trans_pts_b.len() {
         return None;
     }
-    let mut v_values: Vec<f64> = Vec::with_capacity(circle_right.len());
-    for index in 0..circle_right.len() {
-        if (circle_right[index].y - circle_left[index].y).abs() > tolerance {
-            return None;
-        }
-        v_values.push(circle_right[index].y);
+    // 接缝两遍必须是同一条 3D 曲线（同一批规范采样点）。接缝在构造侧是闭合
+    // 轮廓/整周旋转，同一拓扑边可能以相反的规范方向落到两条 trim 上：先按
+    // 端点距离选方向，把 B 对到 A 的 3D 顺序。UV 参数序列统一用 A 的。
+    let forward_cost = seam_pts_a.first()?.distance_to(*seam_pts_b.first()?)
+        + seam_pts_a.last()?.distance_to(*seam_pts_b.last()?);
+    let backward_cost = seam_pts_a.first()?.distance_to(*seam_pts_b.last()?)
+        + seam_pts_a.last()?.distance_to(*seam_pts_b.first()?);
+    if backward_cost < forward_cost {
+        seam_pts_b.reverse();
     }
-    let mut u_values: Vec<f64> = seam_u.iter().map(|point| point.x).collect();
-    for index in 1..u_values.len() {
-        if u_values[index] <= u_values[index - 1] {
-            return None;
-        }
-    }
-    // 接缝两行是同一张面的内部接缝（不与其它面共享），可以按索引抽稀，减少
-    // 网格行数；抽稀只影响沿管长方向的弦高，端部圆列（与端盖共享）保持不变。
-    const MAX_SEAM_ROWS: usize = 32;
-    if u_values.len() > MAX_SEAM_ROWS {
-        let step = u_values.len().div_ceil(MAX_SEAM_ROWS);
-        let mut sampled_u = Vec::with_capacity(MAX_SEAM_ROWS + 1);
-        let mut index = 0;
-        while index + step < u_values.len() {
-            sampled_u.push(u_values[index]);
-            index += step;
-        }
-        sampled_u.push(*u_values.last().expect("非空"));
-        // 抽稀后重新对齐两行接缝的 3D 点（两行来自同一条边的正反采样）。
-        let mut forward = Vec::with_capacity(sampled_u.len());
-        let mut backward = Vec::with_capacity(sampled_u.len());
-        let mut cursor = 0usize;
-        for target in &sampled_u {
-            while cursor < u_values.len() && u_values[cursor] < *target - tolerance {
-                cursor += 1;
-            }
-            if cursor >= u_values.len() {
-                return None;
-            }
-            forward.push(seam_forward[cursor]);
-            backward.push(seam_backward[cursor]);
-        }
-        u_values = sampled_u;
-        seam_forward = forward;
-        seam_backward = backward;
-    }
-    for index in 1..v_values.len() {
-        if v_values[index] <= v_values[index - 1] {
+    for index in 0..seam_pts_a.len() {
+        if seam_pts_a[index].distance_to(seam_pts_b[index]) > tolerance_3d {
             return None;
         }
     }
-    // 行/列两端的 3D 必须落在同一个拓扑顶点上。
-    let corner_tolerance = 1e-6 * scale.max(1.0);
-    if seam_forward[0].distance_to(left_points[0]) > corner_tolerance
-        || seam_forward[seam_forward.len() - 1].distance_to(right_points[0]) > corner_tolerance
+    // 横向两端是**不同**曲线（extrude 的上下两个轮廓圆、revolve 的端部圆弧、
+    // loft 的首尾截面），不能要求 3D 点重合；参数化按弧长映射到各自曲线时，
+    // 两条不同半径的截面会有微小刻度差（loft 圆 1.0 vs 1.5 约 3e-5），因此只
+    // 要求站点一一对应、首末刻度一致到跨度的 2%。
+    let trans_span = trans_values_a.last().copied().unwrap_or(0.0)
+        - trans_values_a.first().copied().unwrap_or(0.0);
+    let trans_tolerance = tolerance_uv.max(0.02 * trans_span.abs());
+    if (trans_values_a.first().copied().unwrap_or(0.0)
+        - trans_values_b.first().copied().unwrap_or(0.0))
+    .abs()
+        > trans_tolerance
+        || (trans_values_a.last().copied().unwrap_or(0.0)
+            - trans_values_b.last().copied().unwrap_or(0.0))
+        .abs()
+            > trans_tolerance
     {
         return None;
     }
-    let nu = u_values.len() - 1;
-    let nv = v_values.len() - 1;
+
+    // 退化方向：接缝/横向边界在 3D 里缩成一个点（轮廓贴轴的端面圆、圆柱/圆锥
+    // 端心），但参数域仍有跨度。规范采样只有两个重合端点，必须按曲面弯曲补
+    // 中间点；否则整周网格只有两个端点、三角形退化。
+    let mut s_values = seam_values_a.clone();
+    let mut t_values = trans_values_a.clone();
+    let seam_synth =
+        track_is_degenerate(&seam_pts_a, scale) && track_span(&s_values) > tolerance_uv;
+    let trans_synth =
+        track_is_degenerate(&trans_pts_a, scale) && track_span(&t_values) > tolerance_uv;
+    if seam_synth {
+        let range = [s_values[0], *s_values.last()?];
+        s_values = synthesize_track_values(surface, seam_axis, range, probe, chord_tolerance);
+    }
+    if trans_synth {
+        let range = [t_values[0], *t_values.last()?];
+        t_values = synthesize_track_values(surface, trans_axis, range, probe, chord_tolerance);
+    }
+    // 整周旋转 + 闭合轮廓：横向（旋转角）两端落在同一条端面圆上，横向本身
+    // 是周期方向，但规范采样来自“端面圆”这一条拓扑边，数量只按弦高、不按
+    // 面积收敛（外半径圆甚至只是网格内部行）。这里用曲率/面积目标重采样横向，
+    // 边界两列改为曲面求值，焊接后仍逐点重合。
+    let trans_shared = quad[1] != quad[3]
+        && brep.trims.get(quad[1]).and_then(|trim| trim.edge).is_some()
+        && brep.trims.get(quad[1]).and_then(|trim| trim.edge)
+            == brep.trims.get(quad[3]).and_then(|trim| trim.edge);
+    let mut trans_regenerated = false;
+    if !trans_synth && trans_shared && matches!(surface, Surface::Revolution(_)) {
+        let range = [t_values[0], *t_values.last()?];
+        let refined = synthesize_track_values(surface, trans_axis, range, probe, chord_tolerance);
+        if refined.len() > t_values.len() {
+            t_values = refined;
+            trans_regenerated = true;
+        }
+    }
+    // 接缝方向样本来自接缝曲线自身；直纹面（loft / extrude）沿接缝方向
+    // 3D 是线性的，但“横向弯曲 × 接缝跨度”会让单元对角线偏离曲面。这时
+    // 接缝曲线的 2 个样本不够，按对角线弦高均匀加密（仅样本很少时做）。
+    let mut seam_regenerated = false;
+    if !seam_synth && s_values.len() <= 8 {
+        let refined =
+            refine_seam_samples(surface, seam_axis, &s_values, &t_values, chord_tolerance);
+        if refined.len() != s_values.len() {
+            s_values = refined;
+            seam_regenerated = true;
+        }
+    }
+
+    // 接缝两遍分别落在横向坐标的两端，横向两遍分别落在接缝坐标的两端。
+    let nv = t_values.len().checked_sub(1)?;
+    let nu = s_values.len().checked_sub(1)?;
+    let close = |left: f64, right: f64| (left - right).abs() <= tolerance_uv * 4.0;
+    let j_a = if close(seam_const_a, t_values[0]) {
+        0
+    } else if close(seam_const_a, t_values[nv]) {
+        nv
+    } else {
+        return None;
+    };
+    let j_b = if j_a == 0 { nv } else { 0 };
+    let i_a = if close(trans_const_a, s_values[0]) {
+        0
+    } else if close(trans_const_a, s_values[nu]) {
+        nu
+    } else {
+        return None;
+    };
+    let i_b = if i_a == 0 { nu } else { 0 };
+    // 两条接缝/横向 trim 必须分别落在两端，不能都落在同一端（隐含矩形假设）。
+    if !close(seam_const_b, t_values[j_b]) || !close(trans_const_b, s_values[i_b]) {
+        return None;
+    }
+    let seam_j0_pts = if j_a == 0 { &seam_pts_a } else { &seam_pts_b };
+    let seam_j1_pts = if j_b == 0 { &seam_pts_a } else { &seam_pts_b };
+    let trans_i0_pts = if i_a == 0 { &trans_pts_a } else { &trans_pts_b };
+    let trans_i1_pts = if i_b == 0 { &trans_pts_a } else { &trans_pts_b };
+
+    // 四角必须成对重合（同一拓扑顶点的不同表达）。
+    let corners = [
+        (seam_j0_pts.first()?, trans_i0_pts.first()?),
+        (seam_j0_pts.last()?, trans_i1_pts.first()?),
+        (seam_j1_pts.first()?, trans_i0_pts.last()?),
+        (seam_j1_pts.last()?, trans_i1_pts.last()?),
+    ];
+    for (left, right) in corners {
+        if left.distance_to(*right) > tolerance_3d {
+            return None;
+        }
+    }
+
+    // 接缝两行是同一张面的内部接缝（不与其它面共享），可以按索引抽稀；抽稀
+    // 只影响沿接缝方向的弦高，横向端点列（与端盖/相邻面共享）保持不变。
+    let mut seam_j0_pts = seam_j0_pts.clone();
+    let mut seam_j1_pts = seam_j1_pts.clone();
+    const MAX_SEAM_ROWS: usize = 32;
+    if !seam_synth && !seam_regenerated && s_values.len() > MAX_SEAM_ROWS {
+        let step = s_values.len().div_ceil(MAX_SEAM_ROWS);
+        let mut kept_values = Vec::with_capacity(MAX_SEAM_ROWS + 1);
+        let mut kept_j0 = Vec::with_capacity(MAX_SEAM_ROWS + 1);
+        let mut kept_j1 = Vec::with_capacity(MAX_SEAM_ROWS + 1);
+        let mut index = 0usize;
+        while index + step < s_values.len() {
+            kept_values.push(s_values[index]);
+            kept_j0.push(seam_j0_pts[index]);
+            kept_j1.push(seam_j1_pts[index]);
+            index += step;
+        }
+        kept_values.push(*s_values.last()?);
+        kept_j0.push(*seam_j0_pts.last()?);
+        kept_j1.push(*seam_j1_pts.last()?);
+        s_values = kept_values;
+        seam_j0_pts = kept_j0;
+        seam_j1_pts = kept_j1;
+    }
+    let nu = s_values.len().checked_sub(1)?;
+    let nv = t_values.len().checked_sub(1)?;
+    if nu == 0 || nv == 0 {
+        return None;
+    }
+    // 面外法向符号：用原始 UV 环方向（沿 loop 顺序取各 trim 的有向起点），
+    // 再乘 `Face.reversed`。与 construct 的端盖/期面定号一致。
+    let loop_sign = loop_uv_orientation(brep, face).unwrap_or(1.0);
+    let orientation = loop_sign * if face.reversed { -1.0 } else { 1.0 };
     let width = nv + 1;
     let mut vertices = Vec::with_capacity((nu + 1) * width);
-    let mut boundary_3d = Vec::with_capacity((nu + 1) * width);
+    let mut boundary_3d: Vec<Option<Point3>> = Vec::with_capacity((nu + 1) * width);
     for i in 0..=nu {
         for j in 0..=nv {
-            let u = u_values[i];
-            let v = v_values[j];
-            vertices.push(Point2::new(u, v));
-            let point_3d = if j == 0 {
-                Some(seam_forward[i])
-            } else if j == nv {
-                Some(seam_backward[i])
-            } else if i == 0 {
-                Some(left_points[j])
-            } else if i == nu {
-                Some(right_points[j])
+            let uv = if seam_axis == 0 {
+                Point2::new(s_values[i], t_values[j])
             } else {
-                evaluate_surface(surface, u, v).ok()
+                Point2::new(t_values[j], s_values[i])
             };
-            point_3d?;
-            boundary_3d.push(point_3d);
+            vertices.push(uv);
+            let canonical = if j == 0 || j == nv {
+                if seam_synth || seam_regenerated {
+                    None
+                } else if j == 0 {
+                    seam_j0_pts.get(i).copied()
+                } else {
+                    seam_j1_pts.get(i).copied()
+                }
+            } else if i == 0 || i == nu {
+                if trans_synth || trans_regenerated {
+                    None
+                } else if i == 0 {
+                    trans_i0_pts.get(j).copied()
+                } else {
+                    trans_i1_pts.get(j).copied()
+                }
+            } else {
+                None
+            };
+            let point = match canonical {
+                Some(point) => Some(point),
+                None => evaluate_surface(surface, uv.x, uv.y).ok(),
+            };
+            boundary_3d.push(point);
         }
     }
     let index = |i: usize, j: usize| i * width + j;
@@ -1688,6 +1946,7 @@ fn extract_seam_face(
     Some(ParamFace {
         surface: surface.clone(),
         reversed: face.reversed,
+        orientation,
         vertices,
         triangles,
         boundary_3d,
@@ -1696,6 +1955,270 @@ fn extract_seam_face(
         base_max_edge,
         repairs,
     })
+}
+
+/// 沿接缝方向均匀加密，直到网格单元对角线（a→c）弦高不超过目标的 0.5 倍。
+///
+/// 接缝方向若本身是直线（loft 的直纹、extrude 的平移方向），接缝边只需要
+/// 两个端点；但曲面在横向弯曲，单元对角线跨过接缝方向时会偏离曲面。加密
+/// 只影响底模，不改变已有规范边界点。
+fn refine_seam_samples(
+    surface: &Surface,
+    seam_axis: usize,
+    s_values: &[f64],
+    t_values: &[f64],
+    chord_tolerance: f64,
+) -> Vec<f64> {
+    let mut values = s_values.to_vec();
+    let target = 0.5 * chord_tolerance.max(1e-12);
+    let to_uv = |s: f64, t: f64| {
+        if seam_axis == 0 {
+            Point2::new(s, t)
+        } else {
+            Point2::new(t, s)
+        }
+    };
+    for _ in 0..6 {
+        if values.len() < 2 || t_values.len() < 2 {
+            break;
+        }
+        let mut worst = 0.0_f64;
+        for i in 0..values.len() - 1 {
+            for j in 0..t_values.len() - 1 {
+                let (s0, s1) = (values[i], values[i + 1]);
+                let (t0, t1) = (t_values[j], t_values[j + 1]);
+                let evaluate = |s: f64, t: f64| {
+                    let uv = to_uv(s, t);
+                    evaluate_surface(surface, uv.x, uv.y).ok()
+                };
+                let (Some(a), Some(c)) = (evaluate(s0, t0), evaluate(s1, t1)) else {
+                    continue;
+                };
+                let uv_mid = to_uv(0.5 * (s0 + s1), 0.5 * (t0 + t1));
+                if let Ok(middle) = evaluate_surface(surface, uv_mid.x, uv_mid.y) {
+                    worst = worst.max(middle.distance_to(a.lerp(c, 0.5)));
+                }
+            }
+        }
+        if worst <= target {
+            break;
+        }
+        let mut refined = Vec::with_capacity(values.len() * 2 - 1);
+        for index in 0..values.len() - 1 {
+            refined.push(values[index]);
+            refined.push(0.5 * (values[index] + values[index + 1]));
+        }
+        refined.push(*values.last().expect("非空"));
+        values = refined;
+    }
+    values
+}
+
+/// UV 环方向（`+1` 逆时针 / `-1` 顺时针）：沿 loop 顺序取每条 trim 的
+/// pcurve 有向起点，组成四边形/多边形求有符号面积。取不到 pcurve 时返回 `None`。
+fn loop_uv_orientation(brep: &Brep, face: &geom_core::Face) -> Option<f64> {
+    let loop_ = brep.loops.get(*face.loops.first()?)?;
+    // 沿环顺序把每条 pcurve 采样成折线（闭合单 trim 环也要铺开成多边形），
+    // 再求有符号面积；方向取 pcurve 的使用方向（`reversed` 时反向）。
+    const SAMPLES_PER_TRIM: usize = 32;
+    let mut points = Vec::new();
+    for trim_index in &loop_.trims {
+        let trim = brep.trims.get(*trim_index)?;
+        let curve = brep.curves.get(trim.curve_2d?)?;
+        let domain = curve_domain_any(curve)?;
+        for step in 0..SAMPLES_PER_TRIM {
+            let fraction = step as f64 / SAMPLES_PER_TRIM as f64;
+            let parameter = if curve.reversed() {
+                domain[1] + (domain[0] - domain[1]) * fraction
+            } else {
+                domain[0] + (domain[1] - domain[0]) * fraction
+            };
+            points.push(curve_point_2d(curve, parameter).ok()?);
+        }
+    }
+    (points.len() >= 3).then(|| signed_area(&points).signum())
+}
+
+/// 二维 UV 轨迹的方向分析：返回（变化轴, 变化坐标序列, 恒定坐标）。
+///
+/// 只接受“沿一个坐标轴单调变化、另一个坐标恒定”的轨迹；其它（例如斜线）
+/// 返回 `None`，调用方回退到耳切路径。
+fn uv_track(points: &[Point2], tolerance: f64) -> Option<(usize, Vec<f64>, f64)> {
+    if points.len() < 2 {
+        return None;
+    }
+    let mut xmin = f64::INFINITY;
+    let mut xmax = f64::NEG_INFINITY;
+    let mut ymin = f64::INFINITY;
+    let mut ymax = f64::NEG_INFINITY;
+    for point in points {
+        xmin = xmin.min(point.x);
+        xmax = xmax.max(point.x);
+        ymin = ymin.min(point.y);
+        ymax = ymax.max(point.y);
+    }
+    let x_range = xmax - xmin;
+    let y_range = ymax - ymin;
+    if y_range <= tolerance && x_range > tolerance {
+        Some((
+            0,
+            points.iter().map(|point| point.x).collect(),
+            0.5 * (ymin + ymax),
+        ))
+    } else if x_range <= tolerance && y_range > tolerance {
+        Some((
+            1,
+            points.iter().map(|point| point.y).collect(),
+            0.5 * (xmin + xmax),
+        ))
+    } else {
+        None
+    }
+}
+
+/// 把轨迹统一成变化坐标递增；UV 点与 3D 点同步反向。
+fn ensure_increasing(
+    values: &mut Vec<f64>,
+    uvs: &mut Vec<Point2>,
+    points: &mut Vec<Point3>,
+) -> Option<()> {
+    if values.len() < 2 || uvs.len() != values.len() || points.len() != values.len() {
+        return None;
+    }
+    let increasing = values.windows(2).all(|window| window[1] >= window[0]);
+    let decreasing = values.windows(2).all(|window| window[1] <= window[0]);
+    if decreasing {
+        values.reverse();
+        uvs.reverse();
+        points.reverse();
+    } else if !increasing {
+        return None;
+    }
+    // 闭合曲线首末重复点：去掉连续重复参数，保留最后一个（v=1 端点）。
+    let mut index = 1;
+    while index < values.len() {
+        if (values[index] - values[index - 1]).abs() <= 1e-12 {
+            values.remove(index);
+            uvs.remove(index);
+            points.remove(index);
+        } else {
+            index += 1;
+        }
+    }
+    (values.len() >= 2).then_some(())
+}
+
+fn track_span(values: &[f64]) -> f64 {
+    values.last().copied().unwrap_or(0.0) - values.first().copied().unwrap_or(0.0)
+}
+
+/// 轨迹的 3D 采样是否退化成一个点（容差按模型尺度）。
+fn track_is_degenerate(points: &[Point3], scale: f64) -> bool {
+    let tolerance = 1e-9 * scale.max(1.0);
+    let Some(first) = points.first().copied() else {
+        return true;
+    };
+    points
+        .iter()
+        .all(|point| point.distance_to(first) <= tolerance)
+}
+
+/// 四个 trim 的 UV 包围盒（曲面参数域矩形）。
+fn uv_bounds(sampled: &[(Vec<Point2>, Vec<Point3>)]) -> ([f64; 2], [f64; 2]) {
+    let mut umin = f64::INFINITY;
+    let mut umax = f64::NEG_INFINITY;
+    let mut vmin = f64::INFINITY;
+    let mut vmax = f64::NEG_INFINITY;
+    for (uvs, _) in sampled {
+        for point in uvs {
+            umin = umin.min(point.x);
+            umax = umax.max(point.x);
+            vmin = vmin.min(point.y);
+            vmax = vmax.max(point.y);
+        }
+    }
+    ([umin, umax], [vmin, vmax])
+}
+
+/// 退化方向按曲面二阶导 + 面积目标补中间采样。
+///
+/// - 弦高准则：`delta = 0.3 * sqrt(8 * deflection / |S_tt|)`（与旧 faces-only
+///   路径 `required_level` 同口径，多留 0.3 安全系数）；
+/// - 面积准则：单段参数步长不超过跨度的 0.4%，对应多边形面积相对亏欠
+///   ≈ `(2π·0.004)²/6 ≈ 1e-4`，只靠网格底模就低于 1e-3 判定线；
+/// - 上限 4096 段，避免病态输入把三角形数推高。
+fn synthesize_track_values(
+    surface: &Surface,
+    axis: usize,
+    range: [f64; 2],
+    bounds: ([f64; 2], [f64; 2]),
+    chord_tolerance: f64,
+) -> Vec<f64> {
+    let span = range[1] - range[0];
+    if !span.is_finite() || span <= 0.0 {
+        return vec![range[0], range[1]];
+    }
+    let second = max_second_derivative(surface, axis, bounds);
+    let chord_step = if second.is_finite() && second > 0.0 {
+        0.3 * (8.0 * chord_tolerance.max(1e-12) / second).sqrt()
+    } else {
+        span
+    };
+    let area_step = 0.004 * span;
+    // 接缝方向退化时网格会形成极坐标扇：扇区对角线（极点→下一列）的弦高约
+    // `|S_tt|·delta/4`。取 `delta = 2·deflection/|S_tt|`（再留 2 倍余量），
+    // 让基础网格自身就满足 deflection，避免极区三角形被自适应反复二分。
+    let diagonal_step = if second.is_finite() && second > 0.0 {
+        2.0 * chord_tolerance / second
+    } else {
+        span
+    };
+    let step = chord_step
+        .min(area_step)
+        .min(diagonal_step)
+        .max(span / 4096.0)
+        .max(1e-12);
+    let count = ((span / step).ceil() as usize).clamp(1, 4096);
+    (0..=count)
+        .map(|index| range[0] + span * index as f64 / count as f64)
+        .collect()
+}
+
+/// 曲面沿 `axis` 方向的最大二阶导模长（中心差商，5×5 采样）。
+fn max_second_derivative(surface: &Surface, axis: usize, bounds: ([f64; 2], [f64; 2])) -> f64 {
+    let ([umin, umax], [vmin, vmax]) = bounds;
+    let span = if axis == 0 { umax - umin } else { vmax - vmin };
+    let h = 0.05 * span;
+    if !(h.is_finite() && h > 1e-12) || !(umax > umin && vmax > vmin) {
+        return 0.0;
+    }
+    let samples = 5usize;
+    let mut max = 0.0_f64;
+    for i in 1..samples {
+        for j in 1..samples {
+            let u = umin + (umax - umin) * i as f64 / samples as f64;
+            let v = vmin + (vmax - vmin) * j as f64 / samples as f64;
+            let second = (|| -> Option<f64> {
+                let center = evaluate_surface(surface, u, v).ok()?;
+                let (left, right) = if axis == 0 {
+                    (
+                        evaluate_surface(surface, u - h, v).ok()?,
+                        evaluate_surface(surface, u + h, v).ok()?,
+                    )
+                } else {
+                    (
+                        evaluate_surface(surface, u, v - h).ok()?,
+                        evaluate_surface(surface, u, v + h).ok()?,
+                    )
+                };
+                Some((right.to_vec3() - center.to_vec3() * 2.0 + left.to_vec3()).length() / (h * h))
+            })();
+            if let Some(value) = second {
+                max = max.max(value);
+            }
+        }
+    }
+    max
 }
 
 /// 把参数域上共线的连续点压缩成链：返回保留点下标和“保留点对 → 链内点”。

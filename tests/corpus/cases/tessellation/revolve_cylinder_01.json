@@ -1,0 +1,68 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "tessellation.revolve_cylinder_01",
+ "feature": "tessellation",
+ "op": "tessellation",
+ "params": {
+  "solid": {
+   "kind": "revolve",
+   "profile": {
+    "kind": "polyline",
+    "closed": true,
+    "points": [
+     [
+      0.0,
+      0,
+      0
+     ],
+     [
+      2.0,
+      0,
+      0
+     ],
+     [
+      2.0,
+      0,
+      5.0
+     ],
+     [
+      0.0,
+      0,
+      5.0
+     ]
+    ]
+   },
+   "axis_origin": [
+    0,
+    0,
+    0
+   ],
+   "axis": [
+    0,
+    0,
+    1
+   ],
+   "angle": 6.283185307179586
+  },
+  "deflection": 0.01,
+  "angle": 0.35
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "area": 87.96459430051421,
+   "complete": true,
+   "non_manifold_edges": 0,
+   "boundary_edges": 0
+  }
+ },
+ "tolerance": {
+  "relative": 0.001,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "构造实体：revolve_solid 整周圆柱（轮廓贴轴）。闭合曲面在 u/v 两个方向都接缝；修复前为空网格。面积 2πr²+2πrh=28π。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case tessellation.revolve_cylinder_01"
+}

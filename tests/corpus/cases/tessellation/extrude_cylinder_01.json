@@ -1,0 +1,57 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "tessellation.extrude_cylinder_01",
+ "feature": "tessellation",
+ "op": "tessellation",
+ "params": {
+  "solid": {
+   "kind": "extrude",
+   "profile": {
+    "kind": "arc",
+    "center": [
+     0,
+     0,
+     0
+    ],
+    "radius": 1.0,
+    "normal": [
+     0,
+     0,
+     1
+    ],
+    "x_axis": [
+     1,
+     0,
+     0
+    ],
+    "start_angle": 0.0,
+    "end_angle": 6.283185307179586
+   },
+   "vector": [
+    0,
+    0,
+    2
+   ]
+  },
+  "deflection": 0.01,
+  "angle": 0.35
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "area": 18.84955592153876,
+   "complete": true,
+   "non_manifold_edges": 0,
+   "boundary_edges": 0
+  }
+ },
+ "tolerance": {
+  "relative": 0.001,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "构造实体：extrude_solid 圆柱（r=1,h=2，闭合圆轮廓）。三角化总面积 2πr²+2πrh=6π；修复前 797.87（162922 三角，refinement=14）。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case tessellation.extrude_cylinder_01"
+}

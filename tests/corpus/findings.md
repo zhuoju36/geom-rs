@@ -10,7 +10,14 @@
 export PATH="$HOME/.cargo/bin:$PATH"
 ```
 
-## F1. `tessellate` 对 construct 生成的 topology-complete Brep 自适应细分失控（真 bug 候选）
+## F1. `tessellate` 对 construct 生成的 topology-complete Brep 自适应细分失控（已修复，K3）
+
+> **K3 更新（已修复）**：根因在 geom-mesh 的接缝/折线处理（闭合折线漏闭合段、
+> 周期面接缝排列识别不全、折点不在 dyadic 参数上），construct 的 pcurve 与
+> `Extrusion/Revolution` 参数化一致。修复后圆柱 6π、棱柱 52、整周/半周旋转体
+> 与圆锥均 <1e-3 面积误差、三角形数 10³ 量级；新增算例见
+> `tests/corpus/cases/tessellation/*`。详见 `docs/k3-construct-tessellation.md`。
+> 下文保留修复前记录。
 
 **现象**：`geom_ops::extrude_solid` / `extrude_surface` / `revolve_solid` 生成
 的 `topology_complete=true` Brep，在 `geom_mesh::tessellate` 里
@@ -39,6 +46,9 @@ export PATH="$HOME/.cargo/bin:$PATH"
 pcurve 下为何不收敛。
 
 ## F2. `trim_face` / `add_hole` 在闭合实体面上返回 `flags.closed-mismatch`
+
+> **K3 核查**：与 F1 不同源（F1 是三角化接缝，F2 是面编辑后的 flags/shells
+> 未同步），K3 未修改。详见 `docs/k3-construct-tessellation.md` §7。
 
 对 `PlanarSolid::to_brep()` 的闭合盒子取一个面做 `trim_face`，返回错误：
 
