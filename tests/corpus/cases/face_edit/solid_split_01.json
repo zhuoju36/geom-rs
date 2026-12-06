@@ -1,0 +1,48 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "face_edit.solid_split_01",
+ "feature": "face_edit",
+ "op": "split_face",
+ "params": {
+  "solid": {
+   "kind": "box",
+   "min": [
+    0,
+    0,
+    0
+   ],
+   "max": [
+    1,
+    1,
+    1
+   ]
+  },
+  "face": 1,
+  "direction": "u",
+  "parameter": 0.5
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "area_a": 0.5,
+   "area_b": 0.5,
+   "face_count": 7,
+   "shares_edge": true,
+   "closed": false,
+   "solid": false,
+   "shells_closed": false,
+   "naked_edges@min": 1,
+   "valid": true,
+   "flags_match_shells": true
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "闭合盒子实体面 split：新面必须并入原 shell（不能 shell.face-uncovered），结果显式开放。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case face_edit.solid_split_01"
+}

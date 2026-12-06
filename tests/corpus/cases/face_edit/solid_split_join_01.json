@@ -1,0 +1,47 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "face_edit.solid_split_join_01",
+ "feature": "face_edit",
+ "op": "join_faces",
+ "params": {
+  "solid": {
+   "kind": "box",
+   "min": [
+    0,
+    0,
+    0
+   ],
+   "max": [
+    1,
+    1,
+    1
+   ]
+  },
+  "face": 1,
+  "direction": "u",
+  "parameter": 0.5
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "area_before": 1.0,
+   "area_after": 1.0,
+   "face_count": 6,
+   "closed": false,
+   "solid": false,
+   "shells_closed": false,
+   "naked_edges@min": 1,
+   "valid": true,
+   "flags_match_shells": true
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "实体面 split→join 往返：面积恢复、shell 面列表同步，结果仍显式开放（不重缝合）。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case face_edit.solid_split_join_01"
+}

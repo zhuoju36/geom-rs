@@ -1,0 +1,58 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "face_edit.solid_trim_01",
+ "feature": "face_edit",
+ "op": "trim_face",
+ "params": {
+  "solid": {
+   "kind": "box",
+   "min": [
+    0,
+    0,
+    0
+   ],
+   "max": [
+    1,
+    1,
+    1
+   ]
+  },
+  "face": 1,
+  "curve": {
+   "kind": "line",
+   "start": [
+    0.5,
+    0,
+    1
+   ],
+   "end": [
+    0.5,
+    1,
+    1
+   ]
+  },
+  "side": "right"
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "area": 0.5,
+   "face_count": 6,
+   "closed": false,
+   "solid": false,
+   "shells_closed": false,
+   "naked_edges@min": 1,
+   "valid": true,
+   "flags_match_shells": true
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "PlanarSolid 闭合盒子的实体面 trim：结果必须 validate 通过，且显式开放（flags/shells 都是 false），不能返回 flags.closed-mismatch。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case face_edit.solid_trim_01"
+}

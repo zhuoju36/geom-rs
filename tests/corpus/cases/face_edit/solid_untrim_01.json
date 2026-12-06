@@ -1,0 +1,60 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "face_edit.solid_untrim_01",
+ "feature": "face_edit",
+ "op": "untrim_face",
+ "params": {
+  "solid": {
+   "kind": "box",
+   "min": [
+    0,
+    0,
+    0
+   ],
+   "max": [
+    1,
+    1,
+    1
+   ]
+  },
+  "face": 1,
+  "curve": {
+   "kind": "line",
+   "start": [
+    0.5,
+    0,
+    1
+   ],
+   "end": [
+    0.5,
+    1,
+    1
+   ]
+  },
+  "side": "right"
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "area_before": 0.5,
+   "area_after": 1.0,
+   "restored_from_history": true,
+   "face_count": 6,
+   "closed": true,
+   "solid": true,
+   "shells_closed": true,
+   "naked_edges": 0,
+   "valid": true,
+   "flags_match_shells": true
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "实体面 trim 后 untrim 精确恢复历史原环：壳重新闭合，flags/shells 都回到 true。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case face_edit.solid_untrim_01"
+}

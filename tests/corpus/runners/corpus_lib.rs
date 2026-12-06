@@ -1951,6 +1951,33 @@ fn trim_options(params: &Value) -> TrimOptions {
     }
 }
 
+/// 面编辑结果的拓扑契约指标（K4 F2）。
+///
+/// 硬校验 `Brep::validate()`：任何面编辑返回矛盾拓扑都算算例失败，而不是
+/// 只比较几个指标。随后输出 flags/shells 一致性指标供算例引用。
+fn face_edit_topology_metrics(map: &mut Metrics, brep: &Brep) -> Result<(), CaseFailure> {
+    brep.validate()
+        .map_err(|errors| CaseFailure::new("topology.invalid", format!("{errors}")))?;
+    let shells_closed = !brep.shells.is_empty() && brep.shells.iter().all(|shell| shell.closed);
+    let expected_closed = if brep.shells.is_empty() {
+        false
+    } else {
+        shells_closed
+    };
+    metric_bool(map, "valid", true);
+    metric_bool(map, "closed", brep.flags.closed);
+    metric_bool(map, "solid", brep.flags.solid);
+    metric_bool(map, "shells_closed", shells_closed);
+    metric_bool(
+        map,
+        "flags_match_shells",
+        brep.flags.closed == expected_closed && brep.flags.solid == brep.flags.closed,
+    );
+    metric_int(map, "naked_edges", naked_edges(brep).len() as i64);
+    metric_int(map, "face_count", brep.faces.len() as i64);
+    Ok(())
+}
+
 fn eval_face_edit(case: &Case) -> Result<Metrics, CaseFailure> {
     let params = &case.params;
     let mut metrics = Metrics::new();
@@ -1977,7 +2004,7 @@ fn eval_face_edit(case: &Case) -> Result<Metrics, CaseFailure> {
                 "area",
                 face_area(&result, face, 1e-9).map_err(ops_error)?,
             );
-            metric_int(&mut metrics, "face_count", result.faces.len() as i64);
+            face_edit_topology_metrics(&mut metrics, &result)?;
         }
         "untrim_face" => {
             let brep = parse_solid(
@@ -2004,6 +2031,7 @@ fn eval_face_edit(case: &Case) -> Result<Metrics, CaseFailure> {
                 "restored_from_history",
                 report.restored_from_history,
             );
+            face_edit_topology_metrics(&mut metrics, &report.brep)?;
         }
         "add_circle_hole" => {
             let brep = parse_solid(
@@ -2046,6 +2074,7 @@ fn eval_face_edit(case: &Case) -> Result<Metrics, CaseFailure> {
                 "face_loop_count",
                 result.faces[face].loops.len() as i64,
             );
+            face_edit_topology_metrics(&mut metrics, &result)?;
         }
         "add_hole" => {
             let brep = parse_solid(
@@ -2069,6 +2098,7 @@ fn eval_face_edit(case: &Case) -> Result<Metrics, CaseFailure> {
                 "face_loop_count",
                 result.faces[face].loops.len() as i64,
             );
+            face_edit_topology_metrics(&mut metrics, &result)?;
         }
         "split_face" => {
             let brep = parse_solid(
@@ -2113,6 +2143,7 @@ fn eval_face_edit(case: &Case) -> Result<Metrics, CaseFailure> {
                     .count()
                     == 2,
             );
+            face_edit_topology_metrics(&mut metrics, &report.brep)?;
         }
         "join_faces" => {
             let brep = parse_solid(
@@ -2139,7 +2170,7 @@ fn eval_face_edit(case: &Case) -> Result<Metrics, CaseFailure> {
                 join_faces(&split.brep, split.face_a, split.face_b, 1e-7).map_err(ops_error)?;
             metric_num(&mut metrics, "area_before", report.area_before);
             metric_num(&mut metrics, "area_after", report.area_after);
-            metric_int(&mut metrics, "face_count", report.brep.faces.len() as i64);
+            face_edit_topology_metrics(&mut metrics, &report.brep)?;
         }
         "explode" => {
             let brep = parse_solid(
@@ -2158,6 +2189,14 @@ fn eval_face_edit(case: &Case) -> Result<Metrics, CaseFailure> {
                 "all_single_face",
                 parts.iter().all(|part| part.faces.len() == 1),
             );
+            let all_valid = parts.iter().all(|part| part.validate().is_ok());
+            let all_open = parts.iter().all(|part| {
+                !part.flags.closed
+                    && !part.flags.solid
+                    && part.shells.iter().all(|shell| !shell.closed)
+            });
+            metric_bool(&mut metrics, "all_valid", all_valid);
+            metric_bool(&mut metrics, "all_open", all_open);
         }
         other => {
             return Err(CaseFailure::new(

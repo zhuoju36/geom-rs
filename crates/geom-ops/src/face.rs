@@ -7,7 +7,12 @@
 //! - 生成的外环在 UV 内逆时针、内环顺时针；`face.reversed` 原样保留；
 //! - trim/split/hole 会重建边的拓扑（新 curve/edge/vertex/trim），split 的切割
 //!   边由两张面**共享**（同一 edge，两张 trim 方向相反）；
-//! - 每个算子结束前调用 `Brep::validate`：拓扑不合法就报错，不返回伪造拓扑；
+//! - 每个算子结束前按活跃拓扑重建 `shells` 并重算 `flags.closed/solid`，再调用
+//!   `Brep::validate`：拓扑不合法就报错，不返回伪造拓扑，也不允许 flags 与
+//!   shells 矛盾；
+//! - 面编辑不重铺相邻面：trim/开孔/split/join 重建出的新边界会成为裸边，结果
+//!   显式开放（flags 与 `shells[].closed` 同步为 false）；`untrim` 精确恢复
+//!   trim 历史里的原环时壳重新闭合；
 //! - 限制：UV 环不能跨周期 seam；trim 会丢弃原内环（孔请用 [`add_hole`]）；
 //!   join 要求共享边逐段一致（split 往返、同源面满足）。
 
@@ -204,9 +209,134 @@ fn validate_result(brep: &Brep, operation: &'static str) -> OpsResult<()> {
     })
 }
 
-fn mark_surface_edit(brep: &mut Brep) {
-    brep.flags.solid = false;
-    brep.flags.closed = false;
+/// 面编辑后的拓扑同步：按**活跃拓扑**重建 shells，并重算 flags。
+///
+/// 面编辑（trim/untrim/split/join/hole）只改目标面的 loop/trim/edge，不会重铺
+/// 相邻面；因此结果可能变开放（新边界/孔边界/旧边界只被一侧使用）。本函数
+/// 不做缝合，只保证拓扑自洽、不伪造闭合：
+///
+/// - 活跃引用只走 `faces → loops → trims → edges`；trim 历史里的孤儿
+///   loop/trim/edge 不参与，否则 trim→untrim 恢复原环后会误判开放；
+/// - 面按共享 edge 的连通分量归入 shell（同一 shell 的既有面仍归在一起）；
+/// - `shell.closed` = 壳内每个面都有活跃 edge，且每条活跃 edge 恰好被 2 条
+///   活跃 trim 使用（水密）；
+/// - `flags.closed` = 所有 shell 都 closed（没有 shell 时为 false）；
+/// - `flags.solid` = `flags.closed`：面编辑的输入是实体/闭合壳，全壳闭合即
+///   实体（`validate` 只要求 solid ⇒ closed，这里给出更强的一致结果）。
+fn synchronize_face_edit_topology(brep: &mut Brep) {
+    if brep.shells.is_empty() {
+        // 旧式单面 Brep（topology_complete=false）没有 shell：面编辑结果只能
+        // 是开放曲面，保持 flags 一致地置 false，不凭空造壳。
+        brep.flags.closed = false;
+        brep.flags.solid = false;
+        return;
+    }
+    let face_count = brep.faces.len();
+    if face_count == 0 {
+        brep.shells.clear();
+        brep.flags.closed = false;
+        brep.flags.solid = false;
+        return;
+    }
+
+    // 活跃 edge 使用次数 + 每张面的活跃 edge 列表。
+    let mut edge_uses = vec![0usize; brep.edges.len()];
+    let mut face_edges: Vec<Vec<usize>> = vec![Vec::new(); face_count];
+    for (face_index, face) in brep.faces.iter().enumerate() {
+        for loop_index in &face.loops {
+            let Some(loop_) = brep.loops.get(*loop_index) else {
+                continue;
+            };
+            for trim_index in &loop_.trims {
+                let Some(trim) = brep.trims.get(*trim_index) else {
+                    continue;
+                };
+                let Some(edge) = trim.edge else {
+                    continue;
+                };
+                if let Some(slot) = edge_uses.get_mut(edge) {
+                    *slot += 1;
+                    face_edges[face_index].push(edge);
+                }
+            }
+        }
+    }
+
+    let mut parent: Vec<usize> = (0..face_count).collect();
+    fn find(parent: &mut [usize], mut index: usize) -> usize {
+        while parent[index] != index {
+            parent[index] = parent[parent[index]];
+            index = parent[index];
+        }
+        index
+    }
+    fn union(parent: &mut [usize], a: usize, b: usize) {
+        let root_a = find(parent, a);
+        let root_b = find(parent, b);
+        if root_a != root_b {
+            parent[root_b] = root_a;
+        }
+    }
+
+    // 原有的 shell 分组先并起来：既有 shell 里的面仍应属于同一个壳。
+    for shell in &brep.shells {
+        let mut first = None;
+        for face in &shell.faces {
+            if *face >= face_count {
+                continue;
+            }
+            match first {
+                Some(root) => union(&mut parent, root, *face),
+                None => first = Some(*face),
+            }
+        }
+    }
+    // 共享 edge 的面属于同一个壳（split 追加的新面靠这条规则并入原壳）。
+    let mut edge_owner: HashMap<usize, usize> = HashMap::new();
+    for (face_index, edges) in face_edges.iter().enumerate() {
+        for edge in edges {
+            if let Some(owner) = edge_owner.get(edge) {
+                union(&mut parent, *owner, face_index);
+            } else {
+                edge_owner.insert(*edge, face_index);
+            }
+        }
+    }
+
+    let mut shell_of_root: HashMap<usize, usize> = HashMap::new();
+    let mut shells: Vec<Shell> = Vec::new();
+    for face_index in 0..face_count {
+        let root = find(&mut parent, face_index);
+        let shell_index = *shell_of_root.entry(root).or_insert_with(|| {
+            shells.push(Shell {
+                faces: Vec::new(),
+                closed: false,
+            });
+            shells.len() - 1
+        });
+        shells[shell_index].faces.push(face_index);
+    }
+    for shell in &mut shells {
+        let mut closed = true;
+        let mut active_edge_total = 0usize;
+        for face in &shell.faces {
+            if face_edges[*face].is_empty() {
+                // 面没有任何活跃 edge：无法证明它参与了闭合壳。
+                closed = false;
+            }
+            for edge in &face_edges[*face] {
+                active_edge_total += 1;
+                if edge_uses[*edge] != 2 {
+                    closed = false;
+                }
+            }
+        }
+        shell.closed = closed && active_edge_total > 0;
+    }
+    let all_closed = !shells.is_empty() && shells.iter().all(|shell| shell.closed);
+    brep.shells = shells;
+    brep.flags.closed = all_closed;
+    brep.flags.solid = all_closed;
 }
 
 /// 记录面的自然域与 trim 历史。
@@ -963,7 +1093,7 @@ pub fn trim_face(
             }
         }
         record_face_attributes(&mut brep, face_index, natural, Some(original_loops));
-        mark_surface_edit(&mut brep);
+        synchronize_face_edit_topology(&mut brep);
         validate_result(&brep, "trim")?;
         return Ok(brep);
     }
@@ -987,7 +1117,7 @@ pub fn trim_face(
     )?;
     brep.faces[face_index].loops = vec![new_loop];
     record_face_attributes(&mut brep, face_index, natural, Some(original_loops));
-    mark_surface_edit(&mut brep);
+    synchronize_face_edit_topology(&mut brep);
     validate_result(&brep, "trim")?;
     Ok(brep)
 }
@@ -1060,7 +1190,7 @@ pub fn untrim_face(brep: &Brep, face_index: usize, tolerance: f64) -> OpsResult<
     brep.faces[face_index].reversed = reversed;
     brep.faces[face_index].surface = surface_index;
     set_natural_domain(&mut brep, face_index, natural);
-    mark_surface_edit(&mut brep);
+    synchronize_face_edit_topology(&mut brep);
     validate_result(&brep, "untrim")?;
     let area_after = face_area(&brep, face_index, tolerance)?;
     Ok(UntrimReport {
@@ -1180,7 +1310,7 @@ pub fn split_face(
         natural_domain: Some(domain_right),
         trim_history: None,
     };
-    mark_surface_edit(&mut brep);
+    synchronize_face_edit_topology(&mut brep);
     validate_result(&brep, "split")?;
     Ok(SplitReport {
         brep,
@@ -1317,7 +1447,7 @@ pub fn join_faces(brep: &Brep, a: usize, b: usize, tolerance: f64) -> OpsResult<
     brep.faces[keep].reversed = reversed;
     remove_face(&mut brep, remove)?;
     set_natural_domain(&mut brep, keep, merged_domain);
-    mark_surface_edit(&mut brep);
+    synchronize_face_edit_topology(&mut brep);
     validate_result(&brep, "join")?;
     let area_after = face_area(&brep, keep, tolerance)?;
     Ok(JoinReport {
@@ -1783,7 +1913,7 @@ pub fn add_hole(
         attributes.natural_domain = Some(natural);
     }
     brep.face_attributes[face_index] = attributes;
-    mark_surface_edit(&mut brep);
+    synchronize_face_edit_topology(&mut brep);
     validate_result(&brep, "hole")?;
     Ok(brep)
 }

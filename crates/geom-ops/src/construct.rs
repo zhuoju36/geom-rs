@@ -1590,25 +1590,42 @@ fn build_loft(sections: &[Curve], options: &LoftOptions, solid: bool) -> OpsResu
 
 /* ───────────────────────── 拓扑/质量属性 ───────────────────────── */
 
-/// 每条 edge 被多少条 trim 使用（下标与 `edges` 平行）。
+/// 每条 edge 被多少条**活跃** trim 使用（下标与 `edges` 平行）。
+///
+/// 只统计 `faces → loops → trims` 可达的 trim；面编辑（trim/untrim）为支持
+/// 历史恢复会把旧 loop/trim 留在表里，它们不再属于当前拓扑，不能计入使用次数。
 pub fn edge_trim_counts(brep: &Brep) -> Vec<usize> {
     let mut counts = vec![0usize; brep.edges.len()];
-    for trim in &brep.trims {
-        if let Some(edge) = trim.edge {
-            if let Some(slot) = counts.get_mut(edge) {
-                *slot += 1;
+    for face in &brep.faces {
+        for loop_index in &face.loops {
+            let Some(loop_) = brep.loops.get(*loop_index) else {
+                continue;
+            };
+            for trim_index in &loop_.trims {
+                let Some(trim) = brep.trims.get(*trim_index) else {
+                    continue;
+                };
+                if let Some(edge) = trim.edge {
+                    if let Some(slot) = counts.get_mut(edge) {
+                        *slot += 1;
+                    }
+                }
             }
         }
     }
     counts
 }
 
-/// 裸边：使用次数不等于 2 的 edge（水密实体应为空）。
+/// 裸边：活跃使用次数不等于 2 的 edge（水密实体应为空）。
+///
+/// 孤立的旧 loop/trim/edge（面编辑为 untrim 保留的历史）不算裸边：活跃使用
+/// 次数为 0 的 edge 已不属于当前拓扑；被使用的 edge 只有恰好 2 条 trim 才是
+/// 流形内部边。
 pub fn naked_edges(brep: &Brep) -> Vec<usize> {
     edge_trim_counts(brep)
         .into_iter()
         .enumerate()
-        .filter(|(_, count)| *count != 2)
+        .filter(|(_, count)| *count != 0 && *count != 2)
         .map(|(index, _)| index)
         .collect()
 }
