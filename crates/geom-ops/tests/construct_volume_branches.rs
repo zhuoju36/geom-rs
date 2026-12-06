@@ -9,7 +9,7 @@ use geom_core::brep::{Brep, Face, Loop, LoopKind, Shell, Trim};
 use geom_core::curve::{
     ArcCurve, Curve, EllipseCurve, LineCurve, NurbsCurve, PolyCurve, PolylineCurve,
 };
-use geom_core::surface::{ExtrusionSurface, PlaneSurface, SphereSurface};
+use geom_core::surface::{ExtrusionSurface, PlaneSurface};
 use geom_core::{Point3, Surface, Vec3};
 
 use geom_ops::{
@@ -474,61 +474,6 @@ fn xy_plane() -> Surface {
     })
 }
 
-/// 手工构造：平面 + 拉伸曲面（u 无界），一个面记录自然域、一个没有。
-fn manual_closed_brep(surfaces: Vec<Surface>, set_plane_domain: bool) -> Brep {
-    let mut brep = Brep::new(1e-9);
-    brep.flags.closed = true;
-    brep.flags.solid = true;
-    for surface in surfaces {
-        brep.surfaces.push(surface);
-    }
-    for surface_index in 0..brep.surfaces.len() {
-        let mut trims = Vec::new();
-        for (start, end) in [
-            ([0.0, 0.0], [1.0, 0.0]),
-            ([1.0, 0.0], [1.0, 1.0]),
-            ([1.0, 1.0], [0.0, 1.0]),
-            ([0.0, 1.0], [0.0, 0.0]),
-        ] {
-            let curve_index = brep.curves.len();
-            brep.curves.push(Curve::Line(LineCurve {
-                reversed: false,
-                start: Point3::new(start[0], start[1], 0.0),
-                end: Point3::new(end[0], end[1], 0.0),
-            }));
-            let trim_index = brep.trims.len();
-            brep.trims.push(Trim {
-                curve_2d: Some(curve_index),
-                curve_3d: None,
-                edge: None,
-                reversed: false,
-                tolerance: 1e-9,
-                start: None,
-                end: None,
-            });
-            trims.push(trim_index);
-        }
-        let loop_index = brep.loops.len();
-        brep.loops.push(Loop {
-            kind: LoopKind::Outer,
-            trims,
-        });
-        brep.faces.push(Face {
-            surface: surface_index,
-            loops: vec![loop_index],
-            reversed: false,
-        });
-    }
-    if set_plane_domain {
-        brep.ensure_face_attributes();
-        brep.face_attributes[0] = geom_core::brep::FaceAttributes {
-            natural_domain: Some(geom_core::brep::NaturalDomain::new([0.0, 1.0], [0.0, 1.0])),
-            trim_history: None,
-        };
-    }
-    brep
-}
-
 #[test]
 fn solid_volume_without_shell_table_falls_back_to_shared_edges() {
     let box_ = extrude_solid(&rect_xy(2.0, 3.0, 0.0), Vec3::new(0.0, 0.0, 4.0)).unwrap();
@@ -588,14 +533,44 @@ fn solid_volume_validation_errors() {
 
 #[test]
 fn solid_volume_surface_specific_errors() {
-    // 参考点无法采样（平面面无记录自然域、无其它可采样面）。
-    let reference_failure = manual_closed_brep(vec![xy_plane()], false);
+    // 参考点无法采样（平面面没有记录自然域、外环又退化，无法确定积分域）。
+    let mut reference_failure = Brep::new(1e-9);
+    reference_failure.flags.closed = true;
+    reference_failure.surfaces.push(xy_plane());
+    reference_failure.curves.push(Curve::Line(LineCurve {
+        reversed: false,
+        start: Point3::ORIGIN,
+        end: Point3::ORIGIN,
+    }));
+    reference_failure.trims.push(Trim {
+        curve_2d: Some(0),
+        curve_3d: None,
+        edge: None,
+        reversed: false,
+        tolerance: 1e-9,
+        start: None,
+        end: None,
+    });
+    reference_failure.loops.push(Loop {
+        kind: LoopKind::Outer,
+        trims: vec![0],
+    });
+    reference_failure.faces.push(Face {
+        surface: 0,
+        loops: vec![0],
+        reversed: false,
+    });
     assert_eq!(
         solid_volume(&reference_failure, 1e-9).unwrap_err().code,
         "volume.reference"
     );
+}
 
-    // 拉伸曲面无记录域：u 方向无界 → volume.domain。
+#[test]
+fn solid_volume_without_domain_or_trim_bbox_is_explicit() {
+    // 参考点必须仍能采样：face 0 是带记录自然域的平面。
+    // face 1 是无界拉伸曲面，且外环退化成零长度 pcurve——既没有记录域，
+    // 也无法由外环包围盒推出有限域，必须显式报 `volume.domain`，不能猜。
     let extrusion = Surface::Extrusion(ExtrusionSurface {
         profile: Curve::Line(LineCurve {
             reversed: false,
@@ -606,27 +581,85 @@ fn solid_volume_surface_specific_errors() {
         u_domain: None,
         v_domain: None,
     });
-    let domain_failure = manual_closed_brep(vec![xy_plane(), extrusion], true);
-    assert_eq!(
-        solid_volume(&domain_failure, 1e-9).unwrap_err().code,
-        "volume.domain"
-    );
-
-    // 球面：体积积分不支持该曲面类型。
-    let unsupported = manual_closed_brep(
-        vec![
-            xy_plane(),
-            Surface::Sphere(SphereSurface {
-                center: Point3::ORIGIN,
-                radius: 1.0,
-            }),
-        ],
-        true,
-    );
-    assert_eq!(
-        solid_volume(&unsupported, 1e-9).unwrap_err().code,
-        "volume.unsupported"
-    );
+    let mut brep = Brep::new(1e-9);
+    brep.flags.closed = true;
+    brep.flags.solid = true;
+    brep.surfaces.push(xy_plane());
+    brep.surfaces.push(extrusion);
+    // face 0：合法单位方形环。
+    let mut square_trims = Vec::new();
+    for (start, end) in [
+        ([0.0, 0.0], [1.0, 0.0]),
+        ([1.0, 0.0], [1.0, 1.0]),
+        ([1.0, 1.0], [0.0, 1.0]),
+        ([0.0, 1.0], [0.0, 0.0]),
+    ] {
+        let curve_index = brep.curves.len();
+        brep.curves.push(Curve::Line(LineCurve {
+            reversed: false,
+            start: Point3::new(start[0], start[1], 0.0),
+            end: Point3::new(end[0], end[1], 0.0),
+        }));
+        let trim_index = brep.trims.len();
+        brep.trims.push(Trim {
+            curve_2d: Some(curve_index),
+            curve_3d: None,
+            edge: None,
+            reversed: false,
+            tolerance: 1e-9,
+            start: None,
+            end: None,
+        });
+        square_trims.push(trim_index);
+    }
+    let square_loop = brep.loops.len();
+    brep.loops.push(Loop {
+        kind: LoopKind::Outer,
+        trims: square_trims,
+    });
+    brep.faces.push(Face {
+        surface: 0,
+        loops: vec![square_loop],
+        reversed: false,
+    });
+    // face 1：零长度 pcurve 环。
+    let degenerate_curve = brep.curves.len();
+    brep.curves.push(Curve::Line(LineCurve {
+        reversed: false,
+        start: Point3::ORIGIN,
+        end: Point3::ORIGIN,
+    }));
+    let degenerate_trim = brep.trims.len();
+    brep.trims.push(Trim {
+        curve_2d: Some(degenerate_curve),
+        curve_3d: None,
+        edge: None,
+        reversed: false,
+        tolerance: 1e-9,
+        start: None,
+        end: None,
+    });
+    let degenerate_loop = brep.loops.len();
+    brep.loops.push(Loop {
+        kind: LoopKind::Outer,
+        trims: vec![degenerate_trim],
+    });
+    brep.faces.push(Face {
+        surface: 1,
+        loops: vec![degenerate_loop],
+        reversed: false,
+    });
+    brep.ensure_face_attributes();
+    brep.face_attributes[0] = geom_core::brep::FaceAttributes {
+        natural_domain: Some(geom_core::brep::NaturalDomain::new([0.0, 1.0], [0.0, 1.0])),
+        trim_history: None,
+    };
+    brep.shells.push(Shell {
+        faces: vec![0, 1],
+        closed: true,
+    });
+    let error = solid_volume(&brep, 1e-9).unwrap_err();
+    assert_eq!(error.code, "volume.domain", "{error}");
 }
 
 #[test]

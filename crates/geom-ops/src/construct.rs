@@ -25,9 +25,13 @@
 //! - [`solid_volume`] 用散度定理 + 平面/解析曲面分片 Gauss 积分。每张面的外法向
 //!   由**环方向**（UV 环的有符号面积）确定，不依赖内部参考点/星形假设：凹体、
 //!   多壳、空腔（抽壳/包含差集）、带孔实体都成立（M4.5 修复 F1；见
-//!   `docs/m4.5-benchmark.md` §8）。
+//!   `docs/m4.5-benchmark.md` §8）；
+//! - K2 起体积/面积支持全部 `Surface` 变体（plane/cylinder/cone/sphere/torus/
+//!   nurbs/revolution/extrusion）：非平面面片按参数域分片做 8×8→16×16 自适应
+//!   Gauss，解析闭合面片的接缝环面积由自然域矩形公式兜底；算法、精度与错误码
+//!   见 `docs/k2-volume-correctness.md`。
 
-use std::f64::consts::TAU;
+use std::f64::consts::{FRAC_PI_2, TAU};
 
 use geom_core::brep::{
     Brep, Edge, Face, FaceAttributes, Loop, LoopKind, NaturalDomain, Shell, Trim, Vertex,
@@ -39,8 +43,8 @@ use geom_core::math::{Point3, Vec3};
 use geom_core::surface::{ExtrusionSurface, NurbsSurface, PlaneSurface, RevolutionSurface};
 use geom_core::Surface;
 use geom_nurbs::{
-    adaptive_polyline, any_domain, evaluate_any, evaluate_surface, surface_derivatives,
-    surface_domain, to_nurbs, PolylineOptions,
+    adaptive_polyline, any_domain, evaluate_any, evaluate_surface, surface_derivatives, to_nurbs,
+    PolylineOptions,
 };
 
 use crate::error::{OpsError, OpsResult};
@@ -1610,12 +1614,106 @@ pub fn naked_edges(brep: &Brep) -> Vec<usize> {
 }
 
 /// 实体表面积：所有面 `face_area` 之和。
+///
+/// 对解析闭合面片补一层兜底：ON_Brep/构造器里的整圆柱、半球、圆环有时只在
+/// 面上记录**接缝环**（UV 环面积退化为 0），此时 `face_area` 只能给出 0；
+/// 这类面片有显式自然域矩形，直接用解析公式在矩形上积分（见
+/// [`analytic_rectangle_area`]）。**平面与自由曲面不兜底**，避免把裁剪区域
+/// 误当成整块曲面而虚增面积。
 pub fn solid_area(brep: &Brep, tolerance: f64) -> OpsResult<f64> {
     let mut total = 0.0;
     for face in 0..brep.faces.len() {
-        total += crate::surface_edit::face_area(brep, face, tolerance)?;
+        let direct = crate::surface_edit::face_area(brep, face, tolerance);
+        let area = match direct {
+            Ok(area) if area.is_finite() && area > 0.0 => area,
+            Ok(area) => analytic_seam_area(brep, face).unwrap_or(area),
+            Err(error) => match analytic_seam_area(brep, face) {
+                Some(fallback) => fallback,
+                None => return Err(error),
+            },
+        };
+        total += area;
     }
     Ok(total)
+}
+
+/// 解析曲面「接缝环」面片的自然域面积兜底。
+///
+/// 只接受**有显式自然域**的解析面（cylinder/cone/sphere/torus）：这类面在
+/// `geom-adv` 的抽壳/圆角/布尔输出中经常用一条闭合接缝边表示整块参数矩形，
+/// UV 环退化但自然域矩形就是面片本身。自由曲面/平面不在此列。
+fn analytic_seam_area(brep: &Brep, face: usize) -> Option<f64> {
+    let face_object = brep.faces.get(face)?;
+    let surface = brep.surfaces.get(face_object.surface)?;
+    if matches!(
+        surface,
+        Surface::Plane(_) | Surface::Nurbs(_) | Surface::Revolution(_) | Surface::Extrusion(_)
+    ) {
+        return None;
+    }
+    let domain = brep.face_natural_domain(face)?;
+    if !domain.is_valid() {
+        return None;
+    }
+    analytic_rectangle_area(surface, domain.u, domain.v)
+}
+
+/// 解析参数矩形上的精确面积。
+///
+/// 公式与 `geom-nurbs` 的解析参数化同口径：
+/// - 圆柱：`|S_u × S_v| = R`；
+/// - 球：`|S_u × S_v| = r² cos v`；
+/// - 圆锥：`|S_u × S_v| = |v| tanα / cosα`；
+/// - 圆环：`|S_u × S_v| = r (R + r cos v)`。
+///
+/// 返回 `None` 表示参数区间不在该参数化的有效范围（球超出 ±π/2、圆锥半顶角
+/// 非法、圆环环线穿轴等），调用方必须退回 UV 环数值积分，不能猜。
+fn analytic_rectangle_area(surface: &Surface, u: [f64; 2], v: [f64; 2]) -> Option<f64> {
+    if !u[0].is_finite()
+        || !u[1].is_finite()
+        || !v[0].is_finite()
+        || !v[1].is_finite()
+        || u[1] <= u[0]
+        || v[1] <= v[0]
+    {
+        return None;
+    }
+    let du = u[1] - u[0];
+    let dv = v[1] - v[0];
+    let area = match surface {
+        Surface::Cylinder(cylinder) => cylinder.radius * du * dv,
+        Surface::Sphere(sphere) => {
+            if v[0] < -FRAC_PI_2 - 1e-12 || v[1] > FRAC_PI_2 + 1e-12 {
+                return None;
+            }
+            sphere.radius * sphere.radius * du * (v[1].sin() - v[0].sin())
+        }
+        Surface::Cone(cone) => {
+            let half_angle = cone.half_angle;
+            if !(half_angle > 0.0 && half_angle < FRAC_PI_2) {
+                return None;
+            }
+            // ∫|v| dv：圆锥参数 v 可以取负（顶点另一侧），必须取绝对值。
+            let integral_v = if v[0] >= 0.0 {
+                0.5 * (v[1] * v[1] - v[0] * v[0])
+            } else if v[1] <= 0.0 {
+                0.5 * (v[0] * v[0] - v[1] * v[1])
+            } else {
+                0.5 * (v[1] * v[1] + v[0] * v[0])
+            };
+            du * half_angle.tan() / half_angle.cos() * integral_v
+        }
+        Surface::Torus(torus) => {
+            // 环线半径 R + r·cos v 必须非负（标准圆环）；自交环退数值。
+            if torus.minor_radius <= 0.0 || torus.major_radius - torus.minor_radius < -1e-12 {
+                return None;
+            }
+            du * torus.minor_radius
+                * (torus.major_radius * dv + torus.minor_radius * (v[1].sin() - v[0].sin()))
+        }
+        _ => return None,
+    };
+    (area.is_finite() && area > 0.0).then_some(area)
 }
 
 /* ───────────────────────── 体积 ───────────────────────── */
@@ -1678,34 +1776,79 @@ pub(crate) fn gauss8() -> [GaussNode; 8] {
     nodes
 }
 
-/// 面的参数域：优先 `faceAttributes.naturalDomain`，否则用曲面自然域/环包围盒。
-fn face_parameter_domain(brep: &Brep, face: usize) -> OpsResult<([f64; 2], [f64; 2])> {
+/// 16 点 Gauss-Legendre（公开标准节点/权重），体积自适应求积的细档。
+pub(crate) fn gauss16() -> [GaussNode; 16] {
+    const NODES: [f64; 8] = [
+        0.095_012_509_837_637_44,
+        0.281_603_550_779_258_9,
+        0.458_016_777_657_227_4,
+        0.617_876_244_402_643_8,
+        0.755_404_408_355_003,
+        0.865_631_202_387_831_8,
+        0.944_575_023_073_232_6,
+        0.989_400_934_991_649_9,
+    ];
+    const WEIGHTS: [f64; 8] = [
+        0.189_450_610_455_068_5,
+        0.182_603_415_044_923_6,
+        0.169_156_519_395_002_5,
+        0.149_595_988_816_576_7,
+        0.124_628_971_255_533_9,
+        0.095_158_511_682_492_8,
+        0.062_253_523_938_647_9,
+        0.027_152_459_411_754_1,
+    ];
+    let mut nodes = [GaussNode {
+        x: 0.0,
+        weight: 0.0,
+    }; 16];
+    for index in 0..8 {
+        nodes[index * 2] = GaussNode {
+            x: -NODES[index],
+            weight: WEIGHTS[index],
+        };
+        nodes[index * 2 + 1] = GaussNode {
+            x: NODES[index],
+            weight: WEIGHTS[index],
+        };
+    }
+    nodes
+}
+
+/// 面的参数积分域：优先 `faceAttributes.naturalDomain`；缺失时交给
+/// [`crate::surface_edit::face_natural_domain`]——有限方向取曲面自然域，无界
+/// 方向取外环 UV 包围盒（圆柱 v、拉伸 u 等）。
+///
+/// 只有两条路都推不出有限域时才报 `volume.domain`（不猜域、不伪造体积）。
+fn face_parameter_domain(
+    brep: &Brep,
+    face: usize,
+    tolerance: f64,
+) -> OpsResult<([f64; 2], [f64; 2])> {
     if let Some(domain) = brep.face_natural_domain(face) {
         if domain.is_valid() {
             return Ok((domain.u, domain.v));
         }
-    }
-    let face_object = brep
-        .faces
-        .get(face)
-        .ok_or_else(|| OpsError::new("volume.face", format!("面索引 {face} 越界")))?;
-    let surface = brep
-        .surfaces
-        .get(face_object.surface)
-        .ok_or_else(|| OpsError::new("volume.surface", format!("面 {face} 的曲面索引越界")))?;
-    let (u, v) = surface_domain(surface).ok_or_else(|| {
-        OpsError::new(
-            "volume.domain",
-            format!("曲面 {} 没有有限参数域，无法做质量属性积分", surface.kind()),
-        )
-    })?;
-    if !u[0].is_finite() || !u[1].is_finite() || !v[0].is_finite() || !v[1].is_finite() {
         return Err(OpsError::new(
             "volume.domain",
-            format!("曲面 {} 参数域无界，无法积分", surface.kind()),
+            format!(
+                "面 {face} 记录的自然域非法：u={:?}, v={:?}",
+                domain.u, domain.v
+            ),
         ));
     }
-    Ok((u, v))
+    let chord_tolerance = (tolerance * 1e-3).max(1e-6);
+    crate::surface_edit::face_natural_domain(brep, face, chord_tolerance)
+        .map(|domain| (domain.u, domain.v))
+        .map_err(|error| {
+            OpsError::new(
+                "volume.domain",
+                format!(
+                    "面 {face} 的参数域无法确定（曲面域无界且外环包围盒不可用）：{}",
+                    error.message
+                ),
+            )
+        })
 }
 
 fn knot_edges(breaks: Vec<f64>, domain: [f64; 2]) -> Vec<f64> {
@@ -1721,7 +1864,7 @@ fn knot_edges(breaks: Vec<f64>, domain: [f64; 2]) -> Vec<f64> {
 /// 参考点只用于减小大坐标下的消减误差——散度定理给出的体积与参考点无关。
 /// **不再**用「法向背离参考点」定号（M4.5 之前的做法：参考点落进空腔时会把
 /// 内壳翻成正贡献，单位盒 0.1 抽壳得到 1.512 而不是 0.488）。
-fn volume_reference_point(brep: &Brep) -> OpsResult<Point3> {
+fn volume_reference_point(brep: &Brep, tolerance: f64) -> OpsResult<Point3> {
     let mut sum = Vec3::ZERO;
     let mut count = 0usize;
     for face in 0..brep.faces.len() {
@@ -1729,7 +1872,7 @@ fn volume_reference_point(brep: &Brep) -> OpsResult<Point3> {
             .surfaces
             .get(brep.faces[face].surface)
             .ok_or_else(|| OpsError::new("volume.surface", "面曲面索引越界"))?;
-        let Ok((u, v)) = face_parameter_domain(brep, face) else {
+        let Ok((u, v)) = face_parameter_domain(brep, face, tolerance) else {
             continue;
         };
         let samples = 5;
@@ -1796,11 +1939,25 @@ fn face_orientation_sign(brep: &Brep, face: usize, tolerance: f64) -> OpsResult<
         signed += signed_area;
         magnitude += signed_area.abs();
     }
-    if !signed.is_finite() || !magnitude.is_finite() || magnitude <= 0.0 {
+    if !signed.is_finite() || !magnitude.is_finite() {
         return Err(OpsError::new(
             "volume.orientation",
-            format!("面 {face} 的 UV 环面积退化，无法由环方向确定外法向"),
+            format!("面 {face} 的 UV 环面积非有限（signed={signed}, magnitude={magnitude}）"),
         ));
+    }
+    if magnitude <= 0.0 {
+        // 闭合周期面片（整圆柱/半球/圆环）在 Brep 里可能只用一条接缝边表示，
+        // 它的 UV 环面积必然退化为 0。此时环方向没有信息，退回到面参数法向
+        // `S_u × S_v` + `Face.reversed`（与 M5.2 的 `solid_volume_analytic`
+        // 同一兜底口径）。平面面片不接受兜底：平面必须由环方向定号，否则是
+        // 输入拓扑错误（既有回归依赖这个显式失败）。
+        if matches!(surface, Surface::Plane(_)) {
+            return Err(OpsError::new(
+                "volume.orientation",
+                format!("面 {face} 的 UV 环面积退化，无法由环方向确定外法向"),
+            ));
+        }
+        return Ok(if face_object.reversed { -1.0 } else { 1.0 });
     }
     if signed.abs() <= magnitude * 1e-12 {
         return Err(OpsError::new(
@@ -1834,22 +1991,115 @@ fn planar_volume_contribution(
     Ok(orientation * area * height / 3.0)
 }
 
+/// 自适应体积求积的最大递归深度（4 等分，5 层已远超双精度）。
+const VOLUME_MAX_DEPTH: usize = 5;
+
+/// 一个参数矩形上的张量 Gauss 体积积分：
+/// `∫∫ (S − ref)·(S_u × S_v) du dv`（未乘面定向符号与 1/3）。
+fn rectangle_volume_integral(
+    surface: &Surface,
+    reference: Point3,
+    u_range: [f64; 2],
+    v_range: [f64; 2],
+    nodes: &[GaussNode],
+) -> OpsResult<f64> {
+    if u_range[1] <= u_range[0] || v_range[1] <= v_range[0] {
+        return Ok(0.0);
+    }
+    let u_middle = 0.5 * (u_range[0] + u_range[1]);
+    let u_half = 0.5 * (u_range[1] - u_range[0]);
+    let v_middle = 0.5 * (v_range[0] + v_range[1]);
+    let v_half = 0.5 * (v_range[1] - v_range[0]);
+    let mut total = 0.0;
+    for node_u in nodes {
+        let u = u_middle + u_half * node_u.x;
+        for node_v in nodes {
+            let v = v_middle + v_half * node_v.x;
+            let partials = surface_derivatives(surface, u, v)?;
+            let normal = partials.du.cross(partials.dv);
+            // 极点/退化参数处 `S_u × S_v = 0`，贡献本来就是 0（球极点、圆锥顶点）。
+            if normal.length() <= 1e-300 {
+                continue;
+            }
+            total += (partials.point - reference).dot(normal) * node_u.weight * node_v.weight;
+        }
+    }
+    Ok(0.25 * (u_range[1] - u_range[0]) * (v_range[1] - v_range[0]) * total)
+}
+
+/// 单个参数矩形的自适应体积积分：8×8 粗档、16×16 细档，差超限则 4 等分递归。
+///
+/// 低阶解析被积函数（球/锥/环/圆柱）在 4×4 与 8×8 上已一致到机器精度，
+/// 直接返回 8×8；只有 NURBS/高曲率面片才会走到 16×16 与更深细分。
+fn adaptive_rectangle_volume(
+    surface: &Surface,
+    reference: Point3,
+    u_range: [f64; 2],
+    v_range: [f64; 2],
+    tolerance: f64,
+    depth: usize,
+) -> OpsResult<f64> {
+    let coarse = rectangle_volume_integral(surface, reference, u_range, v_range, &gauss8())?;
+    if !coarse.is_finite() {
+        return Err(OpsError::new(
+            "volume.non-finite",
+            format!("非平面面片的 8×8 体积积分非有限（{coarse}）"),
+        ));
+    }
+    let cheap4 = rectangle_volume_integral(surface, reference, u_range, v_range, &gauss4())?;
+    if cheap4.is_finite() && (coarse - cheap4).abs() <= 1e-13 * (1.0 + coarse.abs()) {
+        return Ok(coarse);
+    }
+    let fine = rectangle_volume_integral(surface, reference, u_range, v_range, &gauss16())?;
+    if !fine.is_finite() {
+        return Err(OpsError::new(
+            "volume.non-finite",
+            format!("非平面面片的 16×16 体积积分非有限（{fine}）"),
+        ));
+    }
+    let error_tolerance = (tolerance * (1.0 + fine.abs())).max(1e-14 * (1.0 + fine.abs()));
+    if (fine - coarse).abs() <= error_tolerance || depth >= VOLUME_MAX_DEPTH {
+        return Ok(fine);
+    }
+    let u_middle = 0.5 * (u_range[0] + u_range[1]);
+    let v_middle = 0.5 * (v_range[0] + v_range[1]);
+    let children = [
+        ([u_range[0], u_middle], [v_range[0], v_middle]),
+        ([u_middle, u_range[1]], [v_range[0], v_middle]),
+        ([u_range[0], u_middle], [v_middle, v_range[1]]),
+        ([u_middle, u_range[1]], [v_middle, v_range[1]]),
+    ];
+    let mut total = 0.0;
+    for (child_u, child_v) in children {
+        total += adaptive_rectangle_volume(
+            surface,
+            reference,
+            child_u,
+            child_v,
+            tolerance * 0.25,
+            depth + 1,
+        )?;
+    }
+    Ok(total)
+}
+
 /// 非平面面片的分片 Gauss 体积贡献。
 ///
 /// 曲面参数化的法向（`S_u × S_v`）在同一张面上方向一致，但可能整体朝内；用
 /// [`face_orientation_sign`] 把面翻到“环方向定义的外法向”后积分。积分按曲线
-/// 结点/折线分段，因此多段线轮廓不会跨折角积分。
+/// 结点/折线分段，因此多段线轮廓不会跨折角积分；每个参数矩形再用 8×8→16×16
+/// 的自适应 Gauss 控制高曲率误差。
 fn curved_volume_contribution(
     brep: &Brep,
     face: usize,
     surface: &Surface,
     orientation: f64,
     reference: Point3,
+    tolerance: f64,
 ) -> OpsResult<f64> {
-    let (u_domain, v_domain) = face_parameter_domain(brep, face)?;
+    let (u_domain, v_domain) = face_parameter_domain(brep, face, tolerance)?;
     let u_edges = knot_edges(surface_breaks_u(surface, u_domain), u_domain);
     let v_edges = knot_edges(surface_breaks_v(surface, v_domain), v_domain);
-    let nodes = gauss8();
     let mut total = 0.0;
     for u_pair in u_edges.windows(2) {
         let (u0, u1) = (u_pair[0], u_pair[1]);
@@ -1861,22 +2111,8 @@ fn curved_volume_contribution(
             if v1 <= v0 {
                 continue;
             }
-            let scale = (u1 - u0) * (v1 - v0) / 4.0;
-            for node_u in &nodes {
-                let u = 0.5 * (u0 + u1) + 0.5 * (u1 - u0) * node_u.x;
-                for node_v in &nodes {
-                    let v = 0.5 * (v0 + v1) + 0.5 * (v1 - v0) * node_v.x;
-                    let partials = surface_derivatives(surface, u, v)?;
-                    let normal = partials.du.cross(partials.dv);
-                    if normal.length() <= 1e-300 {
-                        continue;
-                    }
-                    total += (partials.point - reference).dot(normal)
-                        * node_u.weight
-                        * node_v.weight
-                        * scale;
-                }
-            }
+            total +=
+                adaptive_rectangle_volume(surface, reference, [u0, u1], [v0, v1], tolerance, 0)?;
         }
     }
     Ok(orientation * total / 3.0)
@@ -1972,13 +2208,17 @@ fn union_faces(parent: &mut [usize], first: usize, second: usize) {
 /// 闭合实体体积（散度定理）。
 ///
 /// 说明：
-/// - 平面面片用 `face_area` 的精确 Green 积分；旋转/拉伸/NURBS 侧面在参数域的
-///   分片 8×8 Gauss 上积分 `(S − ref)·(S_u × S_v) / 3`，断点取曲线结点/折线分段；
+/// - 平面面片用 `face_area` 的精确 Green 积分；所有非平面面片
+///   （cylinder/cone/sphere/torus/nurbs/revolution/extrusion）在参数域的分片
+///   矩形上做 8×8→16×16 自适应 Gauss 积分
+///   `(S − ref)·(S_u × S_v) / 3`，断点取曲面结点/曲线结点/折线分段；
 /// - 每张面先由**环方向**确定外法向（[`face_orientation_sign`]），再统一积分。
 ///   这是“每张面的外法向指向实体外部”的定向规则：不依赖内部参考点，空腔壁的
 ///   贡献为负，因此多壳/空腔/抽壳/带孔实体都正确；
 /// - 最终取绝对值只是为了兼容“整体法向朝内”的输入；外层壳与空腔壳的相对符号
 ///   由各自的环方向决定，不会被整体取绝对值破坏。
+///
+/// 精度/错误码细节见 `docs/k2-volume-correctness.md`。
 pub fn solid_volume(brep: &Brep, tolerance: f64) -> OpsResult<f64> {
     if !tolerance.is_finite() || tolerance <= 0.0 {
         return Err(OpsError::new(
@@ -2005,7 +2245,7 @@ pub fn solid_volume(brep: &Brep, tolerance: f64) -> OpsResult<f64> {
             "实体存在裸边（edge 使用次数 != 2），无法计算体积",
         ));
     }
-    let reference = volume_reference_point(brep)?;
+    let reference = volume_reference_point(brep, tolerance)?;
     let groups = shell_face_groups(brep);
     let mut total = 0.0;
     for faces in &groups {
@@ -2028,21 +2268,25 @@ pub fn solid_volume(brep: &Brep, tolerance: f64) -> OpsResult<f64> {
                         tolerance,
                     )?;
                 }
-                Surface::Extrusion(_)
+                // 所有参数曲面统一走分片自适应 Gauss：plane 走上面的精确
+                // Green 面积路径，其余解析曲面/NURBS/旋转/拉伸都用
+                // `S_u × S_v` 的散度定理积分。当前 `Surface` 的所有变体都已
+                // 支持，不再对 sphere/cone/torus 报 `volume.unsupported`。
+                Surface::Cylinder(_)
+                | Surface::Cone(_)
+                | Surface::Sphere(_)
+                | Surface::Torus(_)
+                | Surface::Nurbs(_)
                 | Surface::Revolution(_)
-                | Surface::Cylinder(_)
-                | Surface::Nurbs(_) => {
-                    shell_total +=
-                        curved_volume_contribution(brep, *face, &surface, orientation, reference)?;
-                }
-                other => {
-                    return Err(OpsError::new(
-                        "volume.unsupported",
-                        format!(
-                            "M4.2 体积积分暂不支持曲面类型 {}（仅 plane/extrusion/revolution/nurbs）",
-                            other.kind()
-                        ),
-                    ));
+                | Surface::Extrusion(_) => {
+                    shell_total += curved_volume_contribution(
+                        brep,
+                        *face,
+                        &surface,
+                        orientation,
+                        reference,
+                        tolerance,
+                    )?;
                 }
             }
         }
