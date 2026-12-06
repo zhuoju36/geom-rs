@@ -1517,7 +1517,9 @@ fn extract_face_uses_shared_edge_samples_and_projects_mismatched_pcurves() {
     assert_eq!(plan.triangles.len(), 2);
     assert_eq!(plan.boundary_3d.len(), 4);
     assert!(plan.boundary_3d.iter().all(Option::is_some));
-    assert!(!plan.boundary_locked);
+    // 非周期四边面（4 条不同拓扑边、参数域矩形）现在走规则网格（K5），
+    // 四条边界都是规范采样，细分时锁定边界；不再是耳切 + 可细分边界。
+    assert!(plan.boundary_locked);
     assert!(plan.repairs.is_empty());
     assert!(close(param_triangle_area(&plan), 1.0, 1e-12));
 

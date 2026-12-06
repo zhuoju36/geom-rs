@@ -18,6 +18,14 @@ export PATH="$HOME/.cargo/bin:$PATH"
 > 与圆锥均 <1e-3 面积误差、三角形数 10³ 量级；新增算例见
 > `tests/corpus/cases/tessellation/*`。详见 `docs/k3-construct-tessellation.md`。
 > 下文保留修复前记录。
+>
+> **K5 更新（已修复 F1 的开放轮廓残留）**：`extrude_surface` + 开放轮廓
+> （半圆弧）不共享接缝，走的是“非周期四边面”而不是接缝路径；旧代码耳切生成
+> 跨整条弧长的长对角线，deflection=0.01 时面积 +5.2%（6.610 vs 2π）、17,294
+> 个三角形。geom-mesh 现在对单 outer 环、4 条不同拓扑边的矩形参数域建规则
+> 网格（边界用规范 3D 采样、内部按曲面求值），面积误差 1.6e-6、1,024 个三角形；
+> 算例 `tessellation.extrude_open_arc_01`。详见
+> `docs/k5-open-extrude-tessellation.md`。
 
 **现象**：`geom_ops::extrude_solid` / `extrude_surface` / `revolve_solid` 生成
 的 `topology_complete=true` Brep，在 `geom_mesh::tessellate` 里

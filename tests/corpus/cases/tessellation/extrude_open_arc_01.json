@@ -1,0 +1,57 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "tessellation.extrude_open_arc_01",
+ "feature": "tessellation",
+ "op": "tessellation",
+ "params": {
+  "solid": {
+   "kind": "extrude_surface",
+   "profile": {
+    "kind": "arc",
+    "center": [
+     0,
+     0,
+     0
+    ],
+    "radius": 1.0,
+    "normal": [
+     0,
+     0,
+     1
+    ],
+    "x_axis": [
+     1,
+     0,
+     0
+    ],
+    "start_angle": 0.0,
+    "end_angle": 3.141592653589793
+   },
+   "vector": [
+    0,
+    0,
+    2
+   ]
+  },
+  "deflection": 0.01,
+  "angle": 0.35
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "area": 6.283185307179586,
+   "boundary_edges@min": 1,
+   "complete": true,
+   "non_manifold_edges": 0
+  }
+ },
+ "tolerance": {
+  "relative": 0.001,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "构造曲面：extrude_surface 半圆弧（r=1，开放轮廓、无共享接缝）× 高 2。半圆柱侧面面积 πr·h=2π；修复前面积 6.610（+5.2%）、约 17k 三角形，走通用耳切路径。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case tessellation.extrude_open_arc_01"
+}

@@ -133,6 +133,37 @@ fn extrude_surface_cylinder_area() {
     assert_close(area, 4.0 * PI, 1e-3, "extrude 圆柱侧面积");
 }
 
+/// 开放半圆弧轮廓（无共享接缝，非周期面）：K5 修复前走通用耳切，
+/// 三角化面积 +5.2%（6.610 vs 2π）、17,294 个三角形；现在按四条边界轨迹
+/// 建规则网格，面积误差 1.6e-6、1,024 个三角形。
+#[test]
+fn extrude_surface_open_arc_area_and_boundary() {
+    let profile = Curve::Arc(ArcCurve {
+        reversed: false,
+        center: Point3::ORIGIN,
+        radius: 1.0,
+        normal: Vec3::Z,
+        x_axis: Vec3::X,
+        start_angle: 0.0,
+        end_angle: PI,
+    });
+    let brep = extrude_surface(&profile, Vec3::new(0.0, 0.0, 2.0)).expect("半圆弧拉伸曲面");
+    let result = tessellate(&brep, options());
+    assert!(result.is_complete(), "{:?}", result.warnings);
+    let area = result.mesh.area();
+    // 半圆柱侧面：弧长 π × 高 2 = 2π。
+    assert_close(area, 2.0 * PI, 1e-3, "半圆弧拉伸面积");
+    let triangles = result.mesh.triangle_count();
+    assert!(triangles > 0, "半圆弧拉伸网格为空");
+    assert!(triangles < 10_000, "半圆弧拉伸三角形数异常：{triangles}");
+    let check = check_mesh(&result.mesh);
+    assert_eq!(check.degenerate_triangles, 0, "退化三角形");
+    assert_eq!(check.flipped_triangles, 0, "绕向不一致");
+    assert_eq!(check.non_manifold_edges, 0, "非流形边");
+    // 开放曲面（单面、无壳）：必须有边界，且边界不是空的。
+    assert!(check.boundary_edges > 0, "开放曲面应有边界边");
+}
+
 #[test]
 fn extrude_solid_prism_area_is_exact() {
     let brep = extrude_solid(&rect_xy(2.0, 3.0), Vec3::new(0.0, 0.0, 4.0)).expect("拉伸长方体");

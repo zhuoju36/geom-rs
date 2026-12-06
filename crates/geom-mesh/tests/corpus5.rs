@@ -180,8 +180,11 @@ fn five_real_breps_are_watertight_and_match_occt() {
         "brep 2 体积回归：{volume}"
     );
     let triangles = repaired.mesh.triangle_count();
+    // K5：face[1] 修复后的参数环是矩形四边面，走规则网格（52 三角）而不是
+    // 耳切 + 自适应细分（130 三角）；面积/体积仍在上面 1e-5/1e-4 的锁定内。
+    // 区间只用于防止 10^5 量级的细分失控，不锁定具体三角化方式。
     assert!(
-        (120..=140).contains(&triangles),
+        (40..=140).contains(&triangles),
         "brep 2 三角形数回归：{triangles}"
     );
 }

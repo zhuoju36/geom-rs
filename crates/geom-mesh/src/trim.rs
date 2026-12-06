@@ -364,6 +364,42 @@ fn seam_quad(brep: &Brep, face: &geom_core::Face) -> Option<[usize; 4]> {
     None
 }
 
+/// 非周期“四边面”拓扑：单 outer 环 + 4 条 trim + 四条**不同**的拓扑边。
+///
+/// 开放轮廓 extrude（半圆弧等）的侧面就是这种结构：参数域仍是矩形，但两条
+/// 轮廓边不是同一条接缝（没有共用边），所以 [`seam_quad`] 认不出来，旧代码
+/// 退回耳切。耳切会在矩形上生成跨越整条弧长的长对角线，开放半圆弧
+/// `extrude_surface` 的三角化面积因此系统性偏大（K5 修复前 +5.2%）。
+///
+/// 返回 loop 顺序的 4 个 trim 下标；对边共享同一条边的周期接缝交给
+/// [`seam_quad`]，这里显式拒绝。
+fn open_quad(brep: &Brep, face: &geom_core::Face) -> Option<[usize; 4]> {
+    if face.loops.len() != 1 {
+        return None;
+    }
+    let loop_ = brep.loops.get(*face.loops.first()?)?;
+    if loop_.kind != LoopKind::Outer || loop_.trims.len() != 4 {
+        return None;
+    }
+    let edges: Vec<Option<usize>> = loop_
+        .trims
+        .iter()
+        .map(|trim| brep.trims.get(*trim).and_then(|trim| trim.edge))
+        .collect();
+    let edges: Vec<usize> = edges.into_iter().collect::<Option<Vec<_>>>()?;
+    // 任一对边共享同一条拓扑边都是周期接缝（含两个方向都闭的情况），
+    // 不属于本路径；未共享才说明这是普通的开放四边面。
+    if edges[0] == edges[2] || edges[1] == edges[3] {
+        return None;
+    }
+    Some([
+        loop_.trims[0],
+        loop_.trims[1],
+        loop_.trims[2],
+        loop_.trims[3],
+    ])
+}
+
 /* ───────────────────────── 面提取 ───────────────────────── */
 
 /// 从 Brep 提取一张面的参数域三角化计划；不可处理时返回可读原因。
@@ -404,6 +440,21 @@ pub(crate) fn extract_face(
         ) {
             return Ok(plan);
         }
+    }
+    // 非周期四边面（开放轮廓 extrude / 放样侧面）：四条 trim 是不同拓扑边，
+    // 参数域仍然是矩形。耳切会生成横跨整条弧长的对角线，弦高不随局部细分
+    // 正常收敛、面积系统性偏大；这里按四条边界轨迹直接建规则网格，边界逐点
+    // 用规范 3D 采样，内部按曲面求值。条件不成立（斜边、对边采样不匹配）时
+    // 返回 None，保持原有耳切行为。
+    if let Some(plan) = extract_quad_face(
+        brep,
+        face_index,
+        &surface,
+        edge_samples,
+        scale,
+        chord_tolerance,
+    ) {
+        return Ok(plan);
     }
     // 含闭合边的面锁定边界采样；闭合边两侧必须共用同一批规范点。
     let boundary_locked = face.loops.iter().any(|loop_index| {
@@ -1951,6 +2002,228 @@ fn extract_seam_face(
         triangles,
         boundary_3d,
         boundary_segments,
+        boundary_locked: true,
+        base_max_edge,
+        repairs,
+    })
+}
+
+/// 非周期四边面的规则网格提取：`[s 边 a, t 边 a, s 边 b, t 边 b]`。
+///
+/// 与 [`extract_seam_face`] 的区别只在拓扑来源：接缝面的两条 s 边是**同一条**
+/// 曲线（参数域首末重合），这里的四条边是四条不同曲线（开放轮廓 extrude 的
+/// 两条轮廓边、两条纵向直边；放样曲面的两条截面边、两条侧边）。参数域仍是
+/// 矩形，因此可以按两条 s 轨迹的采样列 × 两条 t 轨迹的采样行建张量网格：
+///
+/// - 四条边界用各自拓扑边的规范 3D 采样，逐点与相邻面一致；
+/// - 内部顶点按曲面求值（不是弦中点），避免网格单元内部偏离曲面；
+/// - 网格三角形不再跨整条弧长，面积误差由边界采样（面积收敛）和内部弦高
+///   （自适应细分）共同控制。
+///
+/// 只在对边采样一一对应时启用：两条 s 轨迹的参数值必须逐点相同，两条 t 轨迹
+/// 同理。开放轮廓 extrude 的 profile 与平移曲线、放样的同拓扑截面满足这个
+/// 条件；不满足（例如方-圆放样）时返回 `None`，回退耳切，行为不变。
+fn extract_quad_face(
+    brep: &Brep,
+    face_index: usize,
+    surface: &Surface,
+    edge_samples: &[Option<EdgeSamples>],
+    scale: f64,
+    chord_tolerance: f64,
+) -> Option<ParamFace> {
+    let face = brep.faces.get(face_index)?;
+    let quad = open_quad(brep, face)?;
+    let mut repairs: Vec<String> = Vec::new();
+    let mut sampled: Vec<(Vec<Point2>, Vec<Point3>)> = Vec::with_capacity(4);
+    for (position, trim_index) in quad.iter().enumerate() {
+        let trim = brep.trims.get(*trim_index)?;
+        let edge = trim.edge?;
+        let samples = edge_samples.get(edge)?.as_ref()?;
+        let (uvs, points, repair) =
+            sample_trim_from_edge(brep, surface, *trim_index, samples, scale, chord_tolerance)
+                .ok()?;
+        if let Some(reason) = repair {
+            repairs.push(format!(
+                "face[{face_index}] loop[0] trim[{position}]：{reason}"
+            ));
+        }
+        if uvs.len() < 2 || points.len() != uvs.len() {
+            return None;
+        }
+        sampled.push((uvs, points));
+    }
+
+    let tolerance_uv = 1e-6 * scale.max(1.0);
+    let tolerance_3d = 1e-6 * scale.max(1.0);
+    // 对边必须沿同一坐标轴变化、且是矩形的两条对边：s 边（0/2）沿 s 轴，
+    // t 边（1/3）沿正交轴。斜边/一般裁剪多边形在这里失败，回退耳切。
+    let (s_axis, mut s_values_a, s_const_a) = uv_track(&sampled[0].0, tolerance_uv)?;
+    let (s_axis_b, mut s_values_b, s_const_b) = uv_track(&sampled[2].0, tolerance_uv)?;
+    if s_axis != s_axis_b {
+        return None;
+    }
+    let t_axis = 1 - s_axis;
+    let (t_axis_a, mut t_values_a, t_const_a) = uv_track(&sampled[1].0, tolerance_uv)?;
+    let (t_axis_b, mut t_values_b, t_const_b) = uv_track(&sampled[3].0, tolerance_uv)?;
+    if t_axis_a != t_axis || t_axis_b != t_axis {
+        return None;
+    }
+
+    // 统一成“变化坐标递增”，UV 点/3D 点同步反向。
+    let (mut s_uv_a, mut s_pts_a) = sampled[0].clone();
+    let (mut s_uv_b, mut s_pts_b) = sampled[2].clone();
+    let (mut t_uv_a, mut t_pts_a) = sampled[1].clone();
+    let (mut t_uv_b, mut t_pts_b) = sampled[3].clone();
+    ensure_increasing(&mut s_values_a, &mut s_uv_a, &mut s_pts_a)?;
+    ensure_increasing(&mut s_values_b, &mut s_uv_b, &mut s_pts_b)?;
+    ensure_increasing(&mut t_values_a, &mut t_uv_a, &mut t_pts_a)?;
+    ensure_increasing(&mut t_values_b, &mut t_uv_b, &mut t_pts_b)?;
+    if s_values_a.len() != s_values_b.len() || t_values_a.len() != t_values_b.len() {
+        return None;
+    }
+    let s_span = track_span(&s_values_a);
+    let t_span = track_span(&t_values_a);
+    if s_span <= tolerance_uv || t_span <= tolerance_uv {
+        return None;
+    }
+
+    // 对边采样必须一一对应（参数值逐点相同）：否则无法共用列/行，落回耳切。
+    let same_values = |left: &[f64], right: &[f64]| {
+        left.len() == right.len()
+            && left
+                .iter()
+                .zip(right)
+                .all(|(a, b)| (a - b).abs() <= tolerance_uv)
+    };
+    if !same_values(&s_values_a, &s_values_b) || !same_values(&t_values_a, &t_values_b) {
+        return None;
+    }
+
+    // 哪条 s 边落在 t 的哪一端（决定规则网格的行），哪条 t 边落在 s 的哪一端
+    // （决定列）。对边分别落在两端才构成矩形。
+    let (t_start, t_end) = (*t_values_a.first()?, *t_values_a.last()?);
+    let (s_start, s_end) = (*s_values_a.first()?, *s_values_a.last()?);
+    let close = |left: f64, right: f64| (left - right).abs() <= tolerance_uv;
+    let row_a_at_start = close(s_const_a, t_start) && close(s_const_b, t_end);
+    let row_a_at_end = close(s_const_a, t_end) && close(s_const_b, t_start);
+    if !row_a_at_start && !row_a_at_end {
+        return None;
+    }
+    let col_a_at_start = close(t_const_a, s_start) && close(t_const_b, s_end);
+    let col_a_at_end = close(t_const_a, s_end) && close(t_const_b, s_start);
+    if !col_a_at_start && !col_a_at_end {
+        return None;
+    }
+    let (row_start, row_end) = if row_a_at_start {
+        (&s_pts_a, &s_pts_b)
+    } else {
+        (&s_pts_b, &s_pts_a)
+    };
+    let (col_start, col_end) = if col_a_at_start {
+        (&t_pts_a, &t_pts_b)
+    } else {
+        (&t_pts_b, &t_pts_a)
+    };
+
+    // 四角必须成对重合（同一拓扑顶点的不同表达）。
+    let corners = [
+        (row_start.first()?, col_start.first()?),
+        (row_start.last()?, col_end.first()?),
+        (row_end.first()?, col_start.last()?),
+        (row_end.last()?, col_end.last()?),
+    ];
+    for (left, right) in corners {
+        if left.distance_to(*right) > tolerance_3d {
+            return None;
+        }
+    }
+
+    let ni = s_values_a.len().checked_sub(1)?;
+    let nj = t_values_a.len().checked_sub(1)?;
+    if ni == 0 || nj == 0 {
+        return None;
+    }
+    let loop_sign = loop_uv_orientation(brep, face).unwrap_or(1.0);
+    let orientation = loop_sign * if face.reversed { -1.0 } else { 1.0 };
+    // 顶点按 [i][j] 展开：i 沿 s（两条 s 边行的方向），j 沿 t。
+    let width = nj + 1;
+    let mut vertices = Vec::with_capacity((ni + 1) * width);
+    let mut boundary_3d: Vec<Option<Point3>> = Vec::with_capacity((ni + 1) * width);
+    for (i, s_value) in s_values_a.iter().enumerate() {
+        for (j, t_value) in t_values_a.iter().enumerate() {
+            let uv = if s_axis == 0 {
+                Point2::new(*s_value, *t_value)
+            } else {
+                Point2::new(*t_value, *s_value)
+            };
+            vertices.push(uv);
+            // 四条边界优先用规范 3D 采样（与相邻面逐点一致）；角点取行侧，
+            // 上面的角点校验保证列侧完全相同。内部顶点按曲面求值。
+            let canonical = if j == 0 {
+                row_start.get(i).copied()
+            } else if j == nj {
+                row_end.get(i).copied()
+            } else if i == 0 {
+                col_start.get(j).copied()
+            } else if i == ni {
+                col_end.get(j).copied()
+            } else {
+                None
+            };
+            match canonical {
+                Some(point) => boundary_3d.push(Some(point)),
+                None => {
+                    let point = evaluate_surface(surface, uv.x, uv.y).ok()?;
+                    boundary_3d.push(Some(point));
+                }
+            }
+        }
+    }
+    let index = |i: usize, j: usize| i * width + j;
+    let mut triangles = Vec::with_capacity(2 * ni * nj);
+    for i in 0..ni {
+        for j in 0..nj {
+            let a = index(i, j);
+            let b = index(i + 1, j);
+            let c = index(i + 1, j + 1);
+            let d = index(i, j + 1);
+            triangles.push([a, b, c]);
+            triangles.push([a, c, d]);
+        }
+    }
+    let mut boundary_segments = HashSet::with_capacity(2 * (ni + nj));
+    for i in 0..ni {
+        for j in [0, nj] {
+            let a = index(i, j);
+            let b = index(i + 1, j);
+            boundary_segments.insert((a.min(b), a.max(b)));
+        }
+    }
+    for j in 0..nj {
+        for i in [0, ni] {
+            let a = index(i, j);
+            let b = index(i, j + 1);
+            boundary_segments.insert((a.min(b), a.max(b)));
+        }
+    }
+    let base_max_edge = triangles
+        .iter()
+        .map(|triangle| {
+            distance2(vertices[triangle[0]], vertices[triangle[1]])
+                .max(distance2(vertices[triangle[1]], vertices[triangle[2]]))
+                .max(distance2(vertices[triangle[2]], vertices[triangle[0]]))
+        })
+        .fold(0.0_f64, f64::max);
+    Some(ParamFace {
+        surface: surface.clone(),
+        reversed: face.reversed,
+        orientation,
+        vertices,
+        triangles,
+        boundary_3d,
+        boundary_segments,
+        // 四条边界都是规范采样（共享边/开放边一致），细分时锁定边界，
+        // 内部只按弦高细化；与接缝网格同一约定。
         boundary_locked: true,
         base_max_edge,
         repairs,
