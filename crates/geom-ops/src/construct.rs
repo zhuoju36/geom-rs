@@ -32,7 +32,9 @@ use std::f64::consts::TAU;
 use geom_core::brep::{
     Brep, Edge, Face, FaceAttributes, Loop, LoopKind, NaturalDomain, Shell, Trim, Vertex,
 };
-use geom_core::curve::{ArcCurve, Curve, LineCurve, NurbsCurve, PolylineCurve};
+use geom_core::curve::{
+    ArcCurve, Curve, EllipseCurve, LineCurve, NurbsCurve, PolyCurve, PolylineCurve,
+};
 use geom_core::math::{Point3, Vec3};
 use geom_core::surface::{ExtrusionSurface, NurbsSurface, PlaneSurface, RevolutionSurface};
 use geom_core::Surface;
@@ -236,6 +238,10 @@ fn translate_curve(curve: &Curve, offset: Vec3) -> Curve {
             center: arc.center + offset,
             ..arc.clone()
         }),
+        Curve::Ellipse(ellipse) => Curve::Ellipse(EllipseCurve {
+            center: ellipse.center + offset,
+            ..ellipse.clone()
+        }),
         Curve::Polyline(polyline) => Curve::Polyline(PolylineCurve {
             reversed: polyline.reversed,
             points: polyline
@@ -244,6 +250,14 @@ fn translate_curve(curve: &Curve, offset: Vec3) -> Curve {
                 .map(|point| *point + offset)
                 .collect(),
             closed: polyline.closed,
+        }),
+        Curve::PolyCurve(polycurve) => Curve::PolyCurve(PolyCurve {
+            segments: polycurve
+                .segments
+                .iter()
+                .map(|segment| translate_curve(segment, offset))
+                .collect(),
+            ..polycurve.clone()
         }),
         Curve::Nurbs(nurbs) => Curve::Nurbs(NurbsCurve {
             control_points: nurbs
@@ -283,10 +297,28 @@ fn rotate_curve(curve: &Curve, origin: Point3, axis: Vec3, angle: f64) -> Curve 
             start_angle: arc.start_angle,
             end_angle: arc.end_angle,
         }),
+        Curve::Ellipse(ellipse) => Curve::Ellipse(EllipseCurve {
+            reversed: ellipse.reversed,
+            center: point(ellipse.center),
+            normal: vector(ellipse.normal),
+            x_axis: vector(ellipse.x_axis),
+            major_radius: ellipse.major_radius,
+            minor_radius: ellipse.minor_radius,
+            start_angle: ellipse.start_angle,
+            end_angle: ellipse.end_angle,
+        }),
         Curve::Polyline(polyline) => Curve::Polyline(PolylineCurve {
             reversed: polyline.reversed,
             points: polyline.points.iter().map(|value| point(*value)).collect(),
             closed: polyline.closed,
+        }),
+        Curve::PolyCurve(polycurve) => Curve::PolyCurve(PolyCurve {
+            segments: polycurve
+                .segments
+                .iter()
+                .map(|segment| rotate_curve(segment, origin, axis, angle))
+                .collect(),
+            ..polycurve.clone()
         }),
         Curve::Nurbs(nurbs) => Curve::Nurbs(NurbsCurve {
             control_points: nurbs

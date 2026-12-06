@@ -22,10 +22,13 @@ pub use brep::{
     Brep, BrepFlags, Edge, Face, FaceAttributes, Loop, LoopKind, NaturalDomain, Shell, Trim,
     TrimHistory, Vertex,
 };
-pub use curve::{ArcCurve, Curve, LineCurve, NurbsCurve, PolylineCurve};
+pub use curve::{
+    ArcCurve, Curve, EllipseCurve, LineCurve, NurbsCurve, PolyCurve, PolyCurveContinuity,
+    PolylineCurve,
+};
 pub use document::{BrepDocument, FORMAT, VERSION};
 pub use error::{DocumentError, ValidationError, ValidationErrors};
-pub use math::{Box3, Point2, Point3, Transform, Vec3};
+pub use math::{plane_basis, Box3, Point2, Point3, Transform, Vec3};
 pub use surface::{
     ConeSurface, CylinderSurface, ExtrusionSurface, NurbsSurface, PlaneSurface, RevolutionSurface,
     SphereSurface, Surface, TorusSurface,

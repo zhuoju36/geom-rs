@@ -691,7 +691,8 @@ fn polyline_points(polyline: &PolylineCurve) -> Vec<Point3> {
     points
 }
 
-/// 曲线的自然参数域：Line/Polyline 为 `[0,1]`，Arc 为角度区间，NURBS 为结点域。
+/// 曲线的自然参数域：Line/Polyline 为 `[0,1]`，Arc/Ellipse 为角度区间，
+/// PolyCurve 为总参数域，NURBS 为结点域。
 ///
 /// 返回 `None` 表示曲线结构非法（例如结点数不足）；需要错误信息时用
 /// [`to_nurbs`] 或 [`crate::curve::curve_domain`]。
@@ -699,12 +700,15 @@ pub fn any_domain(curve: &Curve) -> Option<[f64; 2]> {
     match curve {
         Curve::Line(_) => Some([0.0, 1.0]),
         Curve::Arc(arc) => Some([arc.start_angle, arc.end_angle]),
+        Curve::Ellipse(ellipse) => Some([ellipse.start_angle, ellipse.end_angle]),
         Curve::Polyline(_) => Some([0.0, 1.0]),
+        Curve::PolyCurve(polycurve) => crate::polycurve::domain(polycurve).ok(),
         Curve::Nurbs(nurbs) => curve_domain(nurbs).ok(),
     }
 }
 
-/// 任意曲线求值。Line/Polyline 参数夹到 `[0,1]`，Arc 按角度直接求值。
+/// 任意曲线求值。Line/Polyline 参数夹到 `[0,1]`，Arc/Ellipse 按角度直接求值，
+/// PolyCurve 按段映射。
 pub fn evaluate_any(curve: &Curve, parameter: f64) -> NurbsResult<Point3> {
     if !parameter.is_finite() {
         return Err(NurbsError::new("curve.parameter", "参数必须是有限数"));
@@ -715,6 +719,7 @@ pub fn evaluate_any(curve: &Curve, parameter: f64) -> NurbsResult<Point3> {
             Ok(line.start.lerp(line.end, t))
         }
         Curve::Arc(arc) => Ok(arc.point_at(parameter)),
+        Curve::Ellipse(ellipse) => crate::ellipse::evaluate(ellipse, parameter),
         Curve::Polyline(polyline) => {
             let points = polyline_points(polyline);
             match points.len() {
@@ -729,27 +734,93 @@ pub fn evaluate_any(curve: &Curve, parameter: f64) -> NurbsResult<Point3> {
                 }
             }
         }
+        Curve::PolyCurve(polycurve) => crate::polycurve::evaluate(polycurve, parameter),
         Curve::Nurbs(nurbs) => evaluate(nurbs, parameter),
     }
 }
 
 /// 任意曲线的一阶切向量（未单位化）。
 pub fn tangent_any(curve: &Curve, parameter: f64) -> NurbsResult<Vec3> {
+    Ok(derivatives_any(curve, parameter, 1)?[1])
+}
+
+/// 任意曲线 0..=`order` 阶导数（解析曲线走解析式，NURBS 走 de Boor）。
+pub fn derivatives_any(curve: &Curve, parameter: f64, order: usize) -> NurbsResult<Vec<Vec3>> {
+    if !parameter.is_finite() {
+        return Err(NurbsError::new("curve.parameter", "参数必须是有限数"));
+    }
     match curve {
-        Curve::Line(line) => Ok(line.end - line.start),
-        Curve::Arc(arc) => Ok(arc.x_axis * (-arc.radius * parameter.sin())
-            + arc.normal.cross(arc.x_axis) * (arc.radius * parameter.cos())),
+        Curve::Line(line) => {
+            let mut result = vec![Vec3::ZERO; order + 1];
+            let t = parameter.clamp(0.0, 1.0);
+            result[0] =
+                Vec3::new(line.start.x, line.start.y, line.start.z) + (line.end - line.start) * t;
+            if order >= 1 {
+                result[1] = line.end - line.start;
+            }
+            Ok(result)
+        }
+        Curve::Arc(arc) => {
+            let y_axis = arc.normal.cross(arc.x_axis);
+            let (sine, cosine) = parameter.sin_cos();
+            let mut result = Vec::with_capacity(order + 1);
+            for k in 0..=order {
+                let value = match k % 4 {
+                    0 => arc.x_axis * (arc.radius * cosine) + y_axis * (arc.radius * sine),
+                    1 => arc.x_axis * (-arc.radius * sine) + y_axis * (arc.radius * cosine),
+                    2 => arc.x_axis * (-arc.radius * cosine) + y_axis * (-arc.radius * sine),
+                    _ => arc.x_axis * (arc.radius * sine) + y_axis * (-arc.radius * cosine),
+                };
+                if k == 0 {
+                    result.push(Vec3::new(arc.center.x, arc.center.y, arc.center.z) + value);
+                } else {
+                    result.push(value);
+                }
+            }
+            Ok(result)
+        }
+        Curve::Ellipse(ellipse) => crate::ellipse::derivatives(ellipse, parameter, order),
         Curve::Polyline(polyline) => {
             let points = polyline_points(polyline);
-            if points.len() < 2 {
-                return Ok(Vec3::ZERO);
+            let mut result = vec![Vec3::ZERO; order + 1];
+            if points.is_empty() {
+                return Err(NurbsError::new("curve.empty", "折线没有点"));
+            }
+            if points.len() == 1 {
+                result[0] = points[0].to_vec3();
+                return Ok(result);
             }
             let segments = points.len() - 1;
             let scaled = parameter.clamp(0.0, 1.0) * segments as f64;
             let index = (scaled.floor() as usize).min(segments - 1);
-            Ok((points[index + 1] - points[index]) * segments as f64)
+            let local = scaled - index as f64;
+            let point = points[index].lerp(points[index + 1], local);
+            result[0] = Vec3::new(point.x, point.y, point.z);
+            if order >= 1 {
+                result[1] = (points[index + 1] - points[index]) * segments as f64;
+            }
+            Ok(result)
         }
-        Curve::Nurbs(nurbs) => Ok(derivatives(nurbs, parameter, 1)?[1]),
+        Curve::PolyCurve(polycurve) => crate::polycurve::derivatives(polycurve, parameter, order),
+        Curve::Nurbs(nurbs) => derivatives(nurbs, parameter, order),
+    }
+}
+
+/// 任意曲线的弧长。
+pub fn arc_length_any(curve: &Curve, tolerance: f64) -> NurbsResult<f64> {
+    match curve {
+        Curve::Line(line) => Ok(line.start.distance_to(line.end)),
+        Curve::Arc(arc) => Ok(arc.radius * (arc.end_angle - arc.start_angle).abs()),
+        Curve::Ellipse(ellipse) => crate::ellipse::arc_length(ellipse, tolerance),
+        Curve::Polyline(polyline) => {
+            let points = polyline_points(polyline);
+            Ok(points
+                .windows(2)
+                .map(|pair| pair[0].distance_to(pair[1]))
+                .sum())
+        }
+        Curve::PolyCurve(polycurve) => crate::polycurve::arc_length(polycurve, tolerance),
+        Curve::Nurbs(nurbs) => arc_length(nurbs, tolerance),
     }
 }
 
@@ -757,15 +828,19 @@ pub fn tangent_any(curve: &Curve, parameter: f64) -> NurbsResult<Vec3> {
 /// - `Line`/`Polyline` → 一次 NURBS（结点域均为 `[0,1]`，折线闭合时补闭合点）；
 /// - `Arc` → 有理二次 NURBS，按 ≤ 90° 分段（每段是精确圆弧，
 ///   `P1 = P0 + P'(θ0)·tan(Δ/2)`、权重 `cos(Δ/2)`）；
+/// - `Ellipse` → 同 `Arc` 的仿射版本（有理二次精确）；
+/// - `PolyCurve` → 逐段升次后拼成单条 clamped NURBS（段边界 C0，参数域保持）；
 /// - `Nurbs` → 校验后原样返回。
 ///
-/// 圆弧转换假设 `x_axis`/`normal` 单位正交（OpenNURBS 语义）；若轴被缩放，
+/// 圆弧/椭圆转换假设 `x_axis`/`normal` 单位正交（OpenNURBS 语义）；若轴被缩放，
 /// 结果仍按 `point_at` 的解析轨迹构造，但不再是有理精确表示。
 pub fn to_nurbs(curve: &Curve) -> NurbsResult<NurbsCurve> {
     match curve {
         Curve::Line(line) => line_to_nurbs(line),
         Curve::Arc(arc) => arc_to_nurbs(arc),
+        Curve::Ellipse(ellipse) => crate::ellipse::to_nurbs(ellipse),
         Curve::Polyline(polyline) => polyline_to_nurbs(polyline),
+        Curve::PolyCurve(polycurve) => crate::polycurve::to_nurbs(polycurve),
         Curve::Nurbs(nurbs) => {
             curve_domain(nurbs)?;
             Ok(nurbs.clone())

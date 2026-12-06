@@ -457,6 +457,20 @@ impl Box3 {
     }
 }
 
+/// 由平面法向构造平面内正交基 `(u, v)`，满足 `v = n × u`。
+///
+/// 参考轴选取是确定的：法向 `y` 分量绝对值 < 0.9 时用 `+Y`，否则用 `+X`，
+/// 再取 `u = normalize(reference × n)`。这是常见的 arbitrary-axis 约定
+/// （DXF/graphics Gems），保证同一法向总得到同一组基——椭圆转角、3dm 平面
+/// 往返都依赖这一确定性。`normal` 退化（长度 0 / 非有限）时返回 `None`。
+pub fn plane_basis(normal: Vec3) -> Option<(Vec3, Vec3)> {
+    let n = normal.normalized()?;
+    let reference = if n.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
+    let u = reference.cross(n).normalized()?;
+    let v = n.cross(u);
+    Some((u, v))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -173,10 +173,38 @@ M1-A 相对 M0 的变化（**加法式**，旧 JSON 仍可解析）：
 |---|---|---|
 | `line` | `LineCurve` | `start`, `end` |
 | `arc` | `ArcCurve` | `center`, `radius`, `normal`, `xAxis`, `startAngle`, `endAngle`（弧度） |
+| `ellipse` | `EllipseCurve` | `center`, `normal`, `xAxis`（长轴方向）、`majorRadius`, `minorRadius`, `startAngle`, `endAngle`（弧度） |
 | `polyline` | `PolylineCurve` | `points[]`, `closed` |
+| `polycurve` | `PolyCurve` | `segments[]`、`segmentDomains[]`、`continuity[]`、`closed` |
 | `nurbs` | `NurbsCurve` | `degree`（次数 p）、`knots`、`controlPoints`、`weights?`、`rational`、`closed`、`periodic` |
 
 所有曲线都有 `reversed: bool`（使用方向与几何自然方向相反）。
+
+### 3.1 类型化曲线（R1）
+
+曲线**按几何类型存储**，不再统一压成 NURBS + `primitive` 提示；类型本身是
+编辑 / trim / join / offset / 3dm 往返的语义载体。
+
+- **自然参数域**：`line`/`polyline` 为 `[0,1]`；`arc`/`ellipse` 为角度区间
+  `[startAngle, endAngle]`（绕 `normal` 逆时针为正，要求递增；整圆/整椭圆为
+  `[0, 2π)`）；`nurbs` 为结点域；`polycurve` 为各段区间首尾相接累加。
+- **`EllipseCurve`**：参数化
+  `P(θ) = center + a·cosθ·xAxis + b·sinθ·(normal × xAxis)`。`xAxis` 是长轴方向
+  （单位向量），即“绕 `normal` 的 rotation”；`rotation()` / `from_plane_rotation()`
+  按 `plane_basis` 的确定约定与角度互转。`majorRadius >= minorRadius`。
+  Rhino 的 `ON_Ellipse` 只有整椭圆；本类型额外允许角度区间，用来让
+  trim/split 保型（3dm 导出时整椭圆 → `ON_Ellipse`，椭圆弧 → NURBS）。
+- **`PolyCurve`**：`segments[]` 每段保持自身类型；`segmentDomains[i]` 是段在总
+  参数域中的区间（首尾相接、严格递增）。新建时区间长度 = 段自然域长度；
+  trim/split 出的子段允许比例缩放，求值按比例映射到段内参数。
+  `continuity[]` 记录相邻接点 G0/G1（长度 = 段数 - 1；空 = 全部按 G0）。
+  周期 NURBS 不能作为段（`to_nurbs` 显式报错）。
+- **`geom_nurbs::to_nurbs`**：`ellipse` 走有理二次精确转换；`polycurve` 逐段
+  拆 Bézier → 齐次升次 → 拼接成单条 clamped NURBS（几何精确，段边界参数保持，
+  接点 C0）。
+- **`geom_nurbs::typed_from_nurbs(curve, tol)`**：结构 + 容差验证的**精确**
+  识别，只认规范 knot 结构（一次曲线 / 每段独立有理二次 Bézier），认不出
+  （自由 NURBS、一般二次 B 样条、抛物线/双曲线）返回 `None`，不拟合、不硬转。
 
 `NurbsCurve` 的 `knots` 是**完整结点向量**：
 
@@ -239,7 +267,15 @@ loop.not-closed at faces[2].loops[0].trims[3]: trim 3 终点与下一条 trim 4 
 | `vector.zero-length` | 平面法向/轴/旋转轴/拉伸向量不能为零 |
 | `curve.degenerate` | 直线起点终点不能重合 |
 | `curve.control-points` | 折线至少 2 点；NURBS 控制点不能为空 |
-| `radius.non-positive` | 圆/弧/圆柱/球/圆环半径必须是有限正数 |
+| `radius.non-positive` | 圆/弧/椭圆/圆柱/球/圆环半径必须是有限正数 |
+| `ellipse.radius-order` | `majorRadius >= minorRadius`（`xAxis` 指向长轴） |
+| `ellipse.sweep` | 椭圆扫角不得超过一圈（`2π`） |
+| `polycurve.empty` | 复合曲线至少 1 段 |
+| `polycurve.domains` | `segmentDomains` 长度必须等于段数 |
+| `polycurve.continuity` | `continuity` 长度必须为 0 或段数 - 1 |
+| `polycurve.domain` | 段参数域有限且严格递增 |
+| `polycurve.domain-gap` | 相邻段参数域必须首尾相接 |
+| `polycurve.segment-domain` | 段自然参数域长度必须为正 |
 | `angle.out-of-range` | 圆锥半顶角必须在 `(0, π/2)` |
 | `nurbs.degree` | 曲线/曲面次数 >= 1，控制点数 >= degree + 1 |
 | `nurbs.knot-count` | `len(knots) = n + p + 1`（曲线 u/v 各自） |
@@ -299,6 +335,12 @@ loop.not-closed at faces[2].loops[0].trims[3]: trim 3 终点与下一条 trim 4 
 `[U[p], U[n+1]]` 内的递增子区间（edge 可能只用曲线的一段）；中性层参数域仍由
 结点推导。结点压缩形式按 OCCT 口径（端点重数已 +1）展开后
 `len = 控制点数 + degree + 1`。
+
+**R1 说明**：当前 3dm 导入路径仍把曲线统一写成 `Nurbs`；`ellipse`/`polycurve`
+是中性文档与编辑算子的类型化表示。要在 3dm 往返里保留类型，调用方在导入后用
+`geom_nurbs::typed_from_nurbs(nurbs, tol)` 识别（识别失败保留 `Nurbs`，显式
+不硬转）；3dm 中性写回目前只接受 `Nurbs`，非 NURBS 类型会显式报
+`UnsupportedCurve`（由 R2 的 sidecar 类型化曲线通道补齐）。
 
 ### 6.3 旧行：嵌套 faces（无 `topology`）
 

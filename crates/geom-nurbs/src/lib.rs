@@ -26,24 +26,31 @@
 //!   连续交线；部分重合/极端相切跳过并计入 warning，不伪造交点；
 //! - 曲线-曲线求交只保证横截相交；相切/重合交线不保证能枚举；
 //! - 面积只对张量积参数域做积分，裁剪区域由调用方给参数矩形；
-//! - `cone` 的参数化沿用 OpenNURBS 的 `(u, v)` 约定，未在真实 3dm 上验证。
+//! - `cone` 的参数化沿用 OpenNURBS 的 `(u, v)` 约定，未在真实 3dm 上验证；
+//! - R1 类型化曲线：`Ellipse` 解析求值/导数/弧长/最近点/精确 NURBS 转换；
+//!   `PolyCurve` 段映射、G0/G1 检查、逐段弧长/最近点、升次拼接单 NURBS；
+//!   `typed_from_nurbs` 只做**结构 + 容差验证**的精确类型识别，自由 NURBS
+//!   返回 `None`（不拟合、不硬转）。
 
 #![forbid(unsafe_code)]
 
 pub mod basis;
 pub mod curve;
 pub mod curve_surface;
+pub mod ellipse;
 pub mod error;
 pub mod gauss;
 pub mod intersect;
 pub mod knot;
+pub mod polycurve;
 pub mod surface;
 pub mod surface_surface;
+pub mod typed;
 
 pub use curve::{
-    adaptive_polyline, any_domain, arc_length, arc_length_between, closest_point, curve_domain,
-    derivatives, evaluate, evaluate_any, tangent_any, to_nurbs, CurvePolyline, CurveProjection,
-    PolylineOptions, ProjectionOptions,
+    adaptive_polyline, any_domain, arc_length, arc_length_any, arc_length_between, closest_point,
+    curve_domain, derivatives, derivatives_any, evaluate, evaluate_any, tangent_any, to_nurbs,
+    CurvePolyline, CurveProjection, PolylineOptions, ProjectionOptions,
 };
 pub use curve_surface::{
     intersect_curve_surface, intersect_curve_surface_report, CurveSurfaceHit, IntersectError,
@@ -59,3 +66,4 @@ pub use surface_surface::{
     intersect_surface_surface, supports_surface_surface, IntersectionCurve, SsAnalytic,
     SsCurveKind, SsOptions, SsResult, SsSample,
 };
+pub use typed::typed_from_nurbs;

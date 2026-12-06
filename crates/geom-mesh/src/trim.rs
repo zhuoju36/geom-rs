@@ -1133,7 +1133,9 @@ fn curve_domain_any(curve: &Curve) -> Option<[f64; 2]> {
     match curve {
         Curve::Line(_) => Some([0.0, 1.0]),
         Curve::Arc(arc) => Some([arc.start_angle, arc.end_angle]),
+        Curve::Ellipse(ellipse) => Some([ellipse.start_angle, ellipse.end_angle]),
         Curve::Polyline(_) => Some([0.0, 1.0]),
+        Curve::PolyCurve(polycurve) => polycurve.domain(),
         Curve::Nurbs(nurbs) => geom_nurbs::curve_domain(nurbs).ok(),
     }
 }
@@ -1161,6 +1163,11 @@ fn curve_point_2d(curve: &Curve, parameter: f64) -> Result<Point2, String> {
             let index = (scaled.floor() as usize).min(segments - 1);
             let local = scaled - index as f64;
             let point = polyline.points[index].lerp(polyline.points[index + 1], local);
+            Ok(Point2::new(point.x, point.y))
+        }
+        Curve::Ellipse(_) | Curve::PolyCurve(_) => {
+            let point = geom_nurbs::evaluate_any(curve, parameter)
+                .map_err(|error| format!("2D pcurve 求值失败：{error}"))?;
             Ok(Point2::new(point.x, point.y))
         }
         Curve::Nurbs(nurbs) => {
@@ -1191,6 +1198,8 @@ fn curve_point_3d(curve: &Curve, parameter: f64) -> Result<Point3, String> {
             let local = scaled - index as f64;
             Ok(polyline.points[index].lerp(polyline.points[index + 1], local))
         }
+        Curve::Ellipse(_) | Curve::PolyCurve(_) => geom_nurbs::evaluate_any(curve, parameter)
+            .map_err(|error| format!("3D 边曲线求值失败：{error}")),
         Curve::Nurbs(nurbs) => geom_nurbs::evaluate(nurbs, parameter)
             .map_err(|error| format!("3D 边曲线求值失败：{error}")),
     }

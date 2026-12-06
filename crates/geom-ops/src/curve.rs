@@ -1,26 +1,30 @@
-//! 曲线编辑基础（M4.0）：split / trim / join / extend / reverse。
+//! 曲线编辑基础：split / trim / join / extend / reverse（R1 类型化曲线）。
 //!
 //! 设计约定：
-//! - 参数一律用曲线**自然参数域**：Line/Polyline 为 `[0,1]`，Arc 为角度
-//!   `[startAngle, endAngle]`（要求递增），Nurbs 为结点域；
+//! - 参数一律用曲线**自然参数域**：Line/Polyline 为 `[0,1]`，Arc/Ellipse 为
+//!   角度 `[startAngle, endAngle]`（要求递增），PolyCurve 为段参数域累加，
+//!   Nurbs 为结点域；
 //! - `reversed` 只表示使用方向，不影响几何参数化；编辑算子按自然方向工作，
 //!   `reverse` 只翻转该标志（几何/参数化不变，`directedStart/End` 互换）；
-//! - 曲线类型尽量保持：Line/Arc/Polyline 的 split/trim 返回同类型，NURBS
-//!   走结点插入 + 控制点切分（有理曲线在齐次空间，几何不变）；
-//! - `join` 要求两条曲线**端点相接（G0）**、次数相同、clamped 非周期；
-//!   返回 NURBS（接点处 C0，接点重数 = degree）；
+//! - 曲线类型尽量保持：Line/Arc/Ellipse/Polyline/PolyCurve 的 split/trim 返回
+//!   同类型（PolyCurve 按段映射并保留各段类型），NURBS 走结点插入 + 控制点
+//!   切分（有理曲线在齐次空间，几何不变）；
+//! - `join` 要求两条曲线**端点相接（G0）**且非周期，返回 **PolyCurve**（保留
+//!   两段各自类型与参数化），而不是强行拼成一条 NURBS；接点 G0/G1 由几何检查
+//!   记录（`PolyCurve::continuity`）；
 //! - `extend` 分切线延伸与曲率延伸：切线延伸精确沿端点切向（G1）；曲率延伸
 //!   用端点密切圆采样构造同次数 Bezier 段，端点 G0 精确、G1 由首个控制点
-//!   保证，曲率是近似（一次曲线退化为切线延伸，文档标明）。
+//!   保证，曲率是近似（一次曲线退化为切线延伸，文档标明）。`extend` 的输出
+//!   是 NURBS（延伸段需要新的参数化）。
 //!
 //! 不实现：untrim（恢复被裁掉的原曲线）、2D pcurve 编辑、曲面编辑。
 
-use geom_core::curve::{ArcCurve, Curve, LineCurve, PolylineCurve};
+use geom_core::curve::{ArcCurve, Curve, EllipseCurve, LineCurve, PolyCurve, PolylineCurve};
 use geom_core::math::{Point3, Vec3};
 use geom_core::NurbsCurve;
 use geom_nurbs::{
-    any_domain, curve_domain as nurbs_domain, derivatives, evaluate, evaluate_any, split,
-    tangent_any, to_nurbs,
+    any_domain, curve_domain as nurbs_domain, derivatives, evaluate_any,
+    polycurve as polycurve_ops, split, tangent_any, to_nurbs,
 };
 
 use crate::error::{OpsError, OpsResult};
@@ -71,13 +75,56 @@ pub fn curve_domain(curve: &Curve) -> OpsResult<[f64; 2]> {
             }
             Ok([arc.start_angle, arc.end_angle])
         }
+        Curve::Ellipse(ellipse) => {
+            if !ellipse.start_angle.is_finite() || !ellipse.end_angle.is_finite() {
+                return Err(OpsError::new(
+                    "curve.ellipse-angle",
+                    "椭圆起止角必须是有限数",
+                ));
+            }
+            if ellipse.end_angle <= ellipse.start_angle {
+                return Err(OpsError::new(
+                    "curve.ellipse-domain",
+                    format!(
+                        "椭圆参数域要求 endAngle > startAngle，实际 [{}, {}]",
+                        ellipse.start_angle, ellipse.end_angle
+                    ),
+                ));
+            }
+            Ok([ellipse.start_angle, ellipse.end_angle])
+        }
+        Curve::PolyCurve(polycurve) => polycurve_ops::domain(polycurve).map_err(Into::into),
         Curve::Nurbs(nurbs) => nurbs_domain(nurbs).map_err(Into::into),
     }
 }
 
-/// 曲线是否周期（只有周期 NURBS；闭合但不周期的曲线返回 `false`）。
+/// 曲线是否周期。
+///
+/// 周期 NURBS 与**整圆/整椭圆**（角度参数天然按 2π 回绕）返回 `true`；闭合
+/// 但不周期（例如矩形 PolyCurve）返回 `false`。PolyCurve 只要任一段周期性
+/// 即视为周期。
 pub fn curve_is_periodic(curve: &Curve) -> bool {
-    matches!(curve, Curve::Nurbs(nurbs) if nurbs.periodic)
+    match curve {
+        Curve::Line(_) | Curve::Polyline(_) => false,
+        Curve::Arc(arc) => (arc.end_angle - arc.start_angle).abs() >= std::f64::consts::TAU - 1e-12,
+        Curve::Ellipse(ellipse) => {
+            (ellipse.end_angle - ellipse.start_angle).abs() >= std::f64::consts::TAU - 1e-12
+        }
+        Curve::PolyCurve(polycurve) => polycurve.segments.iter().any(curve_is_periodic),
+        Curve::Nurbs(nurbs) => nurbs.periodic,
+    }
+}
+
+/// 曲线（含 PolyCurve 的所有段）是否含**周期 NURBS 段**；`join` 用。
+///
+/// 整圆/整椭圆虽然参数按 2π 回绕，但它们是 clamped 的解析类型，可作为
+/// PolyCurve 的一段；真正不能进复合曲线的是周期 NURBS（无法映射为单张量域）。
+fn curve_has_periodic_nurbs(curve: &Curve) -> bool {
+    match curve {
+        Curve::Nurbs(nurbs) => nurbs.periodic,
+        Curve::PolyCurve(polycurve) => polycurve.segments.iter().any(curve_has_periodic_nurbs),
+        _ => false,
+    }
 }
 
 /// 曲线求值（自然方向）。
@@ -154,12 +201,132 @@ pub fn split_curve(curve: &Curve, parameter: f64) -> OpsResult<(Curve, Curve)> {
             });
             Ok((left, right))
         }
+        Curve::Ellipse(ellipse) => {
+            let left = Curve::Ellipse(EllipseCurve {
+                start_angle: ellipse.start_angle,
+                end_angle: parameter,
+                ..ellipse.clone()
+            });
+            let right = Curve::Ellipse(EllipseCurve {
+                start_angle: parameter,
+                end_angle: ellipse.end_angle,
+                ..ellipse.clone()
+            });
+            Ok((left, right))
+        }
         Curve::Polyline(polyline) => split_polyline(polyline, parameter),
+        Curve::PolyCurve(polycurve) => split_polycurve(polycurve, parameter),
         Curve::Nurbs(nurbs) => {
             let (left, right) = split(nurbs, parameter)?;
             Ok((Curve::Nurbs(left), Curve::Nurbs(right)))
         }
     }
+}
+
+/* ───────────────────── PolyCurve 子曲线构造 ───────────────────── */
+
+/// 由“段 + 全局参数域”重建复合曲线：重新检查接点连续性并判定闭合。
+///
+/// trim/split 出来的子段自然参数域可能与父曲线不同（例如直线子段仍是
+/// `[0,1]`），所以全局参数域保留原值、段内映射按比例缩放——几何不受影响，
+/// 而且分割点/区间端点在总参数域中的位置保持不变。
+fn rebuild_polycurve(segments: Vec<Curve>, segment_domains: Vec<[f64; 2]>) -> OpsResult<Curve> {
+    if segments.is_empty() {
+        return Err(OpsError::new("polycurve.empty", "复合曲线至少需要 1 段"));
+    }
+    let mut polycurve =
+        PolyCurve::from_segments_with_domains(segments, segment_domains, Vec::new(), false)
+            .ok_or_else(|| {
+                OpsError::new(
+                    "polycurve.construct",
+                    "复合曲线子曲线构造失败（段参数域非法或长度不匹配）",
+                )
+            })?;
+    let scale = crate::construct::curve_scale(&Curve::PolyCurve(polycurve.clone()))
+        .unwrap_or(1.0)
+        .max(1.0);
+    let tolerance = 1e-9 * scale;
+    polycurve.continuity = polycurve_ops::polycurve_continuity(&polycurve, tolerance)?;
+    let start = polycurve_ops::evaluate(&polycurve, polycurve.domain().unwrap()[0])?;
+    let end = polycurve_ops::evaluate(&polycurve, polycurve.domain().unwrap()[1])?;
+    polycurve.closed = start.distance_to(end) <= tolerance;
+    Ok(Curve::PolyCurve(polycurve))
+}
+
+/// 分裂复合曲线。段边界处直接分段；段内部按段类型分裂，左侧/右侧各自成为
+/// 复合曲线（参数域保留原值，分割点成为右侧总参数域起点）。
+fn split_polycurve(polycurve: &PolyCurve, parameter: f64) -> OpsResult<(Curve, Curve)> {
+    polycurve_ops::domain(polycurve)?;
+    let index = polycurve
+        .segment_index(parameter)
+        .ok_or_else(|| OpsError::new("split.domain", "分裂参数超出复合曲线参数域"))?;
+    let segment_domain = polycurve.segment_domains[index];
+    let local = polycurve
+        .segment_local_parameter(index, parameter)
+        .ok_or_else(|| OpsError::new("split.domain", "复合曲线段内参数映射失败"))?;
+    let segment = &polycurve.segments[index];
+    let natural = any_domain(segment)
+        .ok_or_else(|| OpsError::new("split.domain", "复合曲线段自然参数域非法"))?;
+    let local_tolerance = 1e-12 * (natural[1] - natural[0]).abs().max(1.0);
+
+    // 恰在段起点：整段分到右侧。
+    if (local - natural[0]).abs() <= local_tolerance {
+        let left_segments = polycurve.segments[..index].to_vec();
+        let left_domains = polycurve.segment_domains[..index].to_vec();
+        let right_segments = polycurve.segments[index..].to_vec();
+        let right_domains = polycurve.segment_domains[index..].to_vec();
+        if left_segments.is_empty() {
+            // 参数在总参数域起点，不构成内部裂点。
+            return Err(OpsError::new(
+                "split.domain",
+                "分裂参数必须严格位于复合曲线参数域内部",
+            ));
+        }
+        let right = rebuild_polycurve(right_segments, right_domains)?;
+        let left = rebuild_polycurve(left_segments, left_domains)?;
+        return Ok((left, right));
+    }
+
+    let (left_piece, right_piece) = split_curve(segment, local)?;
+    let mut left_segments = polycurve.segments[..index].to_vec();
+    left_segments.push(left_piece);
+    let mut left_domains = polycurve.segment_domains[..index].to_vec();
+    left_domains.push([segment_domain[0], parameter]);
+
+    let mut right_segments = vec![right_piece];
+    right_segments.extend_from_slice(&polycurve.segments[index + 1..]);
+    let mut right_domains = vec![[parameter, segment_domain[1]]];
+    right_domains.extend_from_slice(&polycurve.segment_domains[index + 1..]);
+
+    let left = rebuild_polycurve(left_segments, left_domains)?;
+    let right = rebuild_polycurve(right_segments, right_domains)?;
+    Ok((left, right))
+}
+
+/// 复合曲线取参数子区间 `[a, b]`。
+fn sub_polycurve(polycurve: &PolyCurve, a: f64, b: f64) -> OpsResult<Curve> {
+    let domain = polycurve_ops::domain(polycurve)?;
+    let span = (domain[1] - domain[0]).abs();
+    let tolerance = 1e-12 * span.max(1.0);
+    if a <= domain[0] + tolerance && b >= domain[1] - tolerance {
+        return Ok(Curve::PolyCurve(polycurve.clone()));
+    }
+    let mut current = polycurve.clone();
+    if a > domain[0] + tolerance {
+        let (_, right) = split_polycurve(&current, a)?;
+        let Curve::PolyCurve(right) = right else {
+            return Err(OpsError::new(
+                "trim.polycurve",
+                "复合曲线分裂结果不是 PolyCurve",
+            ));
+        };
+        current = right;
+    }
+    if b < domain[1] - tolerance {
+        let (middle, _) = split_polycurve(&current, b)?;
+        return Ok(middle);
+    }
+    Ok(Curve::PolyCurve(current))
 }
 
 fn split_polyline(polyline: &PolylineCurve, parameter: f64) -> OpsResult<(Curve, Curve)> {
@@ -309,7 +476,13 @@ fn sub_curve(curve: &Curve, a: f64, b: f64) -> OpsResult<Curve> {
             end_angle: b,
             ..arc.clone()
         })),
+        Curve::Ellipse(ellipse) => Ok(Curve::Ellipse(EllipseCurve {
+            start_angle: a,
+            end_angle: b,
+            ..ellipse.clone()
+        })),
         Curve::Polyline(polyline) => sub_polyline(polyline, a, b),
+        Curve::PolyCurve(polycurve) => sub_polycurve(polycurve, a, b),
         Curve::Nurbs(nurbs) => {
             if a <= domain[0] + tolerance {
                 Ok(Curve::Nurbs(split(nurbs, b)?.0))
@@ -368,10 +541,11 @@ fn sub_polyline(polyline: &PolylineCurve, a: f64, b: f64) -> OpsResult<Curve> {
 
 /* ───────────────────────────── join ───────────────────────────── */
 
-/// 端点相接（G0）的两条曲线合并成一条 NURBS。
+/// 端点相接（G0）的两条曲线合并成一条 **PolyCurve**（保留段类型）。
 ///
-/// 要求：两条曲线都 clamped 且非周期、次数相同、接点距离 ≤ `tolerance`。
-/// 接点处结点重数取 `degree`（C0）；有理曲线会统一权重尺度，保持几何不变。
+/// 要求：两条曲线非周期、接点距离 ≤ `tolerance`。结果保留两段各自类型与
+/// 参数化，接点连续性按几何检查记录为 G0/G1；不再强行拼成一条 NURBS。
+/// 需要单一 NURBS 时再调用 `geom_nurbs::to_nurbs`（逐段升次拼接，几何精确）。
 pub fn join_curves(first: &Curve, second: &Curve, tolerance: f64) -> OpsResult<Curve> {
     if !tolerance.is_finite() || tolerance < 0.0 {
         return Err(OpsError::new(
@@ -379,33 +553,16 @@ pub fn join_curves(first: &Curve, second: &Curve, tolerance: f64) -> OpsResult<C
             format!("join 容差必须是非负有限数，实际为 {tolerance}"),
         ));
     }
-    let first_nurbs = to_nurbs(first)?;
-    let second_nurbs = to_nurbs(second)?;
-    if first_nurbs.periodic || second_nurbs.periodic {
+    if curve_has_periodic_nurbs(first) || curve_has_periodic_nurbs(second) {
         return Err(OpsError::new(
             "join.periodic",
             "join 不支持周期曲线（请先 split 成非周期段）",
         ));
     }
-    if !first_nurbs.is_clamped() || !second_nurbs.is_clamped() {
-        return Err(OpsError::new(
-            "join.clamped",
-            "join 要求两条曲线都是 clamped（首末结点重数 = degree + 1）",
-        ));
-    }
-    if first_nurbs.degree != second_nurbs.degree {
-        return Err(OpsError::new(
-            "join.degree",
-            format!(
-                "join 要求次数相同：第一条 degree={}，第二条 degree={}",
-                first_nurbs.degree, second_nurbs.degree
-            ),
-        ));
-    }
-    let first_domain = nurbs_domain(&first_nurbs)?;
-    let second_domain = nurbs_domain(&second_nurbs)?;
-    let first_end = evaluate(&first_nurbs, first_domain[1])?;
-    let second_start = evaluate(&second_nurbs, second_domain[0])?;
+    let first_domain = curve_domain(first)?;
+    let second_domain = curve_domain(second)?;
+    let first_end = curve_evaluate(first, first_domain[1])?;
+    let second_start = curve_evaluate(second, second_domain[0])?;
     let gap = first_end.distance_to(second_start);
     if gap > tolerance {
         return Err(OpsError::new(
@@ -415,65 +572,14 @@ pub fn join_curves(first: &Curve, second: &Curve, tolerance: f64) -> OpsResult<C
             ),
         ));
     }
-
-    let degree = first_nurbs.degree;
-    let rational = first_nurbs.rational || second_nurbs.rational;
-    let first_weights = if first_nurbs.rational {
-        first_nurbs.weights.clone()
-    } else {
-        vec![1.0; first_nurbs.control_points.len()]
-    };
-    let mut second_weights = if second_nurbs.rational {
-        second_nurbs.weights.clone()
-    } else {
-        vec![1.0; second_nurbs.control_points.len()]
-    };
-    let scale = if rational {
-        let first_weight = *first_weights.last().unwrap_or(&1.0);
-        let second_weight = *second_weights.first().unwrap_or(&1.0);
-        if !first_weight.is_finite()
-            || first_weight <= 0.0
-            || !second_weight.is_finite()
-            || second_weight <= 0.0
-        {
-            return Err(OpsError::new("join.weights", "join 接点权重必须是有限正数"));
-        }
-        // 有理 NURBS 在“所有权重乘同一正数”下几何不变：用它对齐接点权重。
-        first_weight / second_weight
-    } else {
-        1.0
-    };
-    for weight in &mut second_weights {
-        *weight *= scale;
+    let polycurve = polycurve_ops::make_polycurve(vec![first.clone(), second.clone()], tolerance)?;
+    let mut result = Curve::PolyCurve(polycurve);
+    if let Curve::PolyCurve(polycurve) = &mut result {
+        let first_closed = curve_is_closed(first, tolerance)?;
+        let second_closed = curve_is_closed(second, tolerance)?;
+        polycurve.closed = first_closed && second_closed;
     }
-
-    let shift = first_domain[1] - second_domain[0];
-    let mut knots = first_nurbs.knots[..first_nurbs.knots.len() - 1].to_vec();
-    knots.extend(
-        second_nurbs.knots[degree + 1..]
-            .iter()
-            .map(|knot| knot + shift),
-    );
-    let mut control_points = first_nurbs.control_points.clone();
-    control_points.extend_from_slice(&second_nurbs.control_points[1..]);
-    let weights = if rational {
-        let mut weights = first_weights;
-        weights.extend_from_slice(&second_weights[1..]);
-        weights
-    } else {
-        Vec::new()
-    };
-
-    Ok(Curve::Nurbs(NurbsCurve {
-        reversed: first_nurbs.reversed,
-        degree,
-        knots,
-        control_points,
-        weights,
-        rational,
-        closed: false,
-        periodic: false,
-    }))
+    Ok(result)
 }
 
 /* ───────────────────────────── extend ───────────────────────────── */
@@ -630,7 +736,9 @@ pub fn reverse_curve(curve: &Curve) -> OpsResult<Curve> {
     match &mut result {
         Curve::Line(line) => line.reversed = !line.reversed,
         Curve::Arc(arc) => arc.reversed = !arc.reversed,
+        Curve::Ellipse(ellipse) => ellipse.reversed = !ellipse.reversed,
         Curve::Polyline(polyline) => polyline.reversed = !polyline.reversed,
+        Curve::PolyCurve(polycurve) => polycurve.reversed = !polycurve.reversed,
         Curve::Nurbs(nurbs) => nurbs.reversed = !nurbs.reversed,
     }
     Ok(result)

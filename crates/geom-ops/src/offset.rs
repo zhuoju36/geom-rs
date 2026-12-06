@@ -6,7 +6,11 @@
 //! - `Left` / `Right` 以平面法向 `n` 为观察方向：左法向 = `n × tangent`；
 //!   `Line` 的平面不唯一，调用方可显式给 [`OffsetOptions::plane_normal`]；
 //! - **解析曲线保持类型**：Line/Polyline 用线段偏移 + 斜接（miter）交点；
-//!   Arc 用半径增减（左偏半径减小、右偏半径增大）；
+//!   Arc 用半径增减（左偏半径减小、右偏半径增大）；**Ellipse 只有圆（长短轴
+//!   相等）能解析保型**，非圆椭圆的平行曲线不是椭圆，退回采样 + 拟合并在
+//!   `warnings` 显式说明；
+//! - **PolyCurve 逐段偏移**（每段走各自的解析/拟合路径），偏移后重新检查
+//!   接点 G0/G1 并记录；G1 退化会给出 warning，接点不接则显式报错；
 //! - **NURBS 采样 + 拟合**：按弦长参数化做全局三次 B 样条插值，返回一次
 //!   `Nurbs`，并在 [`OffsetReport::max_error`] 报告采样/拟合最大偏差估计；
 //! - **自交不静默**：偏移结果在平面内自交（或闭合曲线面积符号翻转）时返回
@@ -14,9 +18,12 @@
 //! - 报告同时给出偏移前后的长度与（闭合曲线的）围成面积（解析曲线精确，
 //!   NURBS 面积由采样折线估计，`is_approximate = true`）。
 
-use geom_core::curve::{ArcCurve, Curve, LineCurve, PolylineCurve};
+use geom_core::curve::{ArcCurve, Curve, EllipseCurve, LineCurve, PolyCurve, PolylineCurve};
 use geom_core::math::{Point3, Vec3};
-use geom_nurbs::{any_domain, arc_length, evaluate_any, tangent_any};
+use geom_nurbs::{
+    any_domain, arc_length, ellipse as ellipse_ops, evaluate_any, polycurve as polycurve_ops,
+    tangent_any,
+};
 
 use crate::construct::{curve_scale, fit_plane, polyline_self_intersects, sample_curve_points};
 use crate::error::{OpsError, OpsResult};
@@ -129,9 +136,21 @@ pub fn offset_curve_with_options(
             let curve = offset_arc(arc, side, distance, &plane)?;
             (curve, false, 0.0)
         }
+        Curve::Ellipse(ellipse) => {
+            let (curve, approximate, error, mut notes) =
+                offset_ellipse(ellipse, side, distance, options, &plane)?;
+            warnings.append(&mut notes);
+            (curve, approximate, error)
+        }
         Curve::Polyline(polyline) => {
             let curve = offset_polyline(polyline, side, distance, &plane, scale)?;
             (curve, false, 0.0)
+        }
+        Curve::PolyCurve(polycurve) => {
+            let (curve, approximate, error, mut notes) =
+                offset_polycurve(polycurve, side, distance, options, &plane)?;
+            warnings.append(&mut notes);
+            (curve, approximate, error)
         }
         Curve::Nurbs(_) => {
             let (curve, error) = offset_nurbs(curve, side, distance, options, &plane)?;
@@ -242,6 +261,14 @@ fn analyze_plane(curve: &Curve, options: &OffsetOptions) -> OpsResult<PlaneBasis
             let hint = arc.x_axis.normalized().unwrap_or(Vec3::X);
             (arc.center, normal, hint)
         }
+        (None, Curve::Ellipse(ellipse)) => {
+            let normal = ellipse
+                .normal
+                .normalized()
+                .ok_or_else(|| OpsError::new("offset.plane", "椭圆法向退化（零向量）"))?;
+            let hint = ellipse.x_axis.normalized().unwrap_or(Vec3::X);
+            (ellipse.center, normal, hint)
+        }
         (None, _) => {
             let (origin, fitted, _) = fit_plane(&samples)?;
             // 闭合曲线用 Newell 法向，保证「左/右」与曲线走向一致。
@@ -343,6 +370,197 @@ fn offset_arc(
         start_angle: arc.start_angle,
         end_angle: arc.end_angle,
     }))
+}
+
+/// 椭圆偏移。
+///
+/// - **圆（长短轴相等）**：平行曲线仍是圆，解析保型（半径 ± 距离）；
+/// - **非圆椭圆**：平行曲线一般**不是椭圆**（数学上不是有理二次曲线），
+///   退回“解析采样 + B 样条拟合”，返回 `Nurbs` 并显式标记近似/给 warning，
+///   不伪造一个“椭圆”结果。
+fn offset_ellipse(
+    ellipse: &EllipseCurve,
+    side: OffsetSide,
+    distance: f64,
+    options: &OffsetOptions,
+    plane: &PlaneBasis,
+) -> OpsResult<(Curve, bool, f64, Vec<String>)> {
+    ellipse_ops::validate(ellipse)?;
+    let ellipse_normal = ellipse
+        .normal
+        .normalized()
+        .ok_or_else(|| OpsError::new("offset.plane", "椭圆法向退化（零向量）"))?;
+    // 平面法向与椭圆法向相反时，左右关系互换。
+    let effective = if plane.normal.dot(ellipse_normal) >= 0.0 {
+        side
+    } else {
+        side.flipped()
+    };
+    let symmetric =
+        (ellipse.major_radius - ellipse.minor_radius).abs() <= ellipse.major_radius * 1e-9;
+    if symmetric {
+        let radius = ellipse.major_radius;
+        let radius = match effective {
+            OffsetSide::Left => radius - distance,
+            OffsetSide::Right => radius + distance,
+        };
+        if !radius.is_finite() || radius <= 0.0 {
+            return Err(OpsError::new(
+                "offset.radius",
+                format!(
+                    "椭圆（圆）偏移后半径非正（原半径 {}，偏移 {}，方向 {:?}），会退化为自交/反转",
+                    ellipse.major_radius, distance, effective
+                ),
+            ));
+        }
+        return Ok((
+            Curve::Ellipse(EllipseCurve {
+                reversed: ellipse.reversed,
+                center: ellipse.center,
+                normal: ellipse.normal,
+                x_axis: ellipse.x_axis,
+                major_radius: radius,
+                minor_radius: radius,
+                start_angle: ellipse.start_angle,
+                end_angle: ellipse.end_angle,
+            }),
+            false,
+            0.0,
+            Vec::new(),
+        ));
+    }
+    // 非圆椭圆：解析采样（evaluate_any/tangent_any 走椭圆解析式）+ 拟合。
+    let (curve, error) = offset_nurbs(
+        &Curve::Ellipse(ellipse.clone()),
+        side,
+        distance,
+        options,
+        plane,
+    )?;
+    let notes = vec![format!(
+        "非圆椭圆的平行曲线一般不是椭圆，已按解析采样 + {degree} 次 B 样条插值近似（最大偏差估计 {error}）",
+        degree = options.fit_degree.clamp(1, 8),
+    )];
+    Ok((curve, true, error, notes))
+}
+
+/// 复合曲线逐段偏移：每段保持自己的解析/拟合策略，再检查接点 G0/G1。
+fn offset_polycurve(
+    polycurve: &PolyCurve,
+    side: OffsetSide,
+    distance: f64,
+    options: &OffsetOptions,
+    plane: &PlaneBasis,
+) -> OpsResult<(Curve, bool, f64, Vec<String>)> {
+    polycurve_ops::validate(polycurve)?;
+    let mut segments = Vec::with_capacity(polycurve.segments.len());
+    let mut approximate = false;
+    let mut max_error = 0.0_f64;
+    let mut warnings = Vec::new();
+    for (index, segment) in polycurve.segments.iter().enumerate() {
+        let (curve, segment_approximate, segment_error, mut notes) =
+            offset_segment(segment, side, distance, options, plane)?;
+        approximate |= segment_approximate;
+        max_error = max_error.max(segment_error);
+        for note in &mut notes {
+            *note = format!("第 {index} 段：{note}");
+        }
+        warnings.append(&mut notes);
+        segments.push(curve);
+    }
+
+    // 接点检查：G0 不接 → 显式报错；G1 退化 → warning（保留 G0）。
+    let tolerance = options.tolerance.max(plane.scale * 1e-9);
+    let mut continuity = Vec::with_capacity(segments.len().saturating_sub(1));
+    for index in 0..segments.len().saturating_sub(1) {
+        let joint = geom_nurbs::polycurve::junction_continuity(
+            &segments[index],
+            &segments[index + 1],
+            tolerance,
+        )
+        .map_err(|error| {
+            OpsError::new(
+                "offset.polycurve-gap",
+                format!("第 {index} 段偏移后与下一段接不上：{}", error.message),
+            )
+        })?;
+        if !joint.is_g1() {
+            let original = polycurve
+                .continuity
+                .get(index)
+                .copied()
+                .unwrap_or(geom_core::PolyCurveContinuity::G0);
+            if original.is_g1() {
+                warnings.push(format!(
+                    "第 {index} 接点偏移后由 G1 退化为 G0（相邻段偏移方向不同）"
+                ));
+            }
+        }
+        continuity.push(joint);
+    }
+
+    let mut result = PolyCurve::new(segments, continuity).ok_or_else(|| {
+        OpsError::new(
+            "offset.polycurve",
+            "复合曲线偏移结果构造失败（段参数域非法）",
+        )
+    })?;
+    result.closed = polycurve.closed;
+    let offset = Curve::PolyCurve(result);
+    // 自交检查（与原折线偏移同口径：平面投影 + 线段相交）。
+    let dense = sample_curve_points(&offset, (plane.scale * 1e-4).max(1e-9))?;
+    let uv: Vec<Uv> = dense.iter().map(|point| plane.project(*point)).collect();
+    if polyline_self_intersects(&uv, plane.closed || polycurve.closed, plane.scale * 1e-9) {
+        return Err(OpsError::new(
+            "offset.self-intersection",
+            "复合曲线偏移结果在平面内自交（偏移距离可能过大），不实现自交裁剪",
+        ));
+    }
+    Ok((offset, approximate, max_error, warnings))
+}
+
+/// 逐段偏移分派。
+fn offset_segment(
+    segment: &Curve,
+    side: OffsetSide,
+    distance: f64,
+    options: &OffsetOptions,
+    plane: &PlaneBasis,
+) -> OpsResult<(Curve, bool, f64, Vec<String>)> {
+    match segment {
+        Curve::Line(line) => Ok((
+            offset_line(line, side, distance, plane)?,
+            false,
+            0.0,
+            Vec::new(),
+        )),
+        Curve::Arc(arc) => Ok((
+            offset_arc(arc, side, distance, plane)?,
+            false,
+            0.0,
+            Vec::new(),
+        )),
+        Curve::Ellipse(ellipse) => offset_ellipse(ellipse, side, distance, options, plane),
+        Curve::Polyline(polyline) => Ok((
+            offset_polyline(polyline, side, distance, plane, plane.scale)?,
+            false,
+            0.0,
+            Vec::new(),
+        )),
+        Curve::PolyCurve(polycurve) => offset_polycurve(polycurve, side, distance, options, plane),
+        Curve::Nurbs(_) => {
+            let (curve, error) = offset_nurbs(segment, side, distance, options, plane)?;
+            Ok((
+                curve,
+                true,
+                error,
+                vec![format!(
+                    "NURBS 偏移为采样 + {degree} 次 B 样条插值近似，最大偏差估计 {error}",
+                    degree = options.fit_degree.clamp(1, 8),
+                )],
+            ))
+        }
+    }
 }
 
 fn offset_polyline(
@@ -782,6 +1000,7 @@ fn curve_length(curve: &Curve) -> OpsResult<f64> {
             let sweep = (arc.end_angle - arc.start_angle).abs();
             Ok(arc.radius * sweep)
         }
+        Curve::Ellipse(ellipse) => Ok(ellipse_ops::arc_length(ellipse, 1e-10)?),
         Curve::Polyline(polyline) => {
             let points = crate::construct::polyline_points(polyline);
             Ok(points
@@ -789,6 +1008,7 @@ fn curve_length(curve: &Curve) -> OpsResult<f64> {
                 .map(|pair| pair[0].distance_to(pair[1]))
                 .sum())
         }
+        Curve::PolyCurve(polycurve) => Ok(polycurve_ops::arc_length(polycurve, 1e-10)?),
         Curve::Nurbs(nurbs) => Ok(arc_length(nurbs, 1e-10)?),
     }
 }
@@ -805,12 +1025,31 @@ fn enclosed_area(curve: &Curve, plane: &PlaneBasis) -> Option<f64> {
                 None
             }
         }
+        Curve::Ellipse(ellipse) => {
+            let sweep = (ellipse.end_angle - ellipse.start_angle).abs();
+            if (sweep - std::f64::consts::TAU).abs() <= 1e-9 {
+                Some(std::f64::consts::PI * ellipse.major_radius * ellipse.minor_radius)
+            } else {
+                None
+            }
+        }
         Curve::Polyline(polyline) => {
             if !polyline.closed {
                 return None;
             }
             let points = crate::construct::polyline_points(polyline);
             let uv: Vec<Uv> = points.iter().map(|point| plane.project(*point)).collect();
+            Some(crate::uv::signed_area(&uv).abs())
+        }
+        Curve::PolyCurve(polycurve) => {
+            if !polycurve.closed {
+                return None;
+            }
+            let samples = sample_curve_points(curve, (plane.scale * 1e-5).max(1e-10)).ok()?;
+            if samples.len() < 3 {
+                return None;
+            }
+            let uv: Vec<Uv> = samples.iter().map(|point| plane.project(*point)).collect();
             Some(crate::uv::signed_area(&uv).abs())
         }
         Curve::Nurbs(_) => {

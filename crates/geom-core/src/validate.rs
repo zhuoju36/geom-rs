@@ -350,7 +350,155 @@ fn validate_curve(curve: &Curve, path: &str, errors: &mut Vec<ValidationError>) 
                 validate_finite_point(*point, &format!("{path}.points[{index}]"), "折线点", errors);
             }
         }
+        Curve::Ellipse(ellipse) => {
+            validate_finite_point(
+                ellipse.center,
+                &format!("{path}.center"),
+                "椭圆中心",
+                errors,
+            );
+            if !is_positive_finite(ellipse.major_radius) {
+                push(
+                    errors,
+                    "radius.non-positive",
+                    format!("{path}.majorRadius"),
+                    format!("椭圆长半轴必须是有限正数，实际为 {}", ellipse.major_radius),
+                );
+            }
+            if !is_positive_finite(ellipse.minor_radius) {
+                push(
+                    errors,
+                    "radius.non-positive",
+                    format!("{path}.minorRadius"),
+                    format!("椭圆短半轴必须是有限正数，实际为 {}", ellipse.minor_radius),
+                );
+            }
+            if is_positive_finite(ellipse.major_radius)
+                && is_positive_finite(ellipse.minor_radius)
+                && ellipse.major_radius < ellipse.minor_radius
+            {
+                push(
+                    errors,
+                    "ellipse.radius-order",
+                    path,
+                    format!(
+                        "椭圆长半轴 {} 小于短半轴 {}（xAxis 应指向长轴）",
+                        ellipse.major_radius, ellipse.minor_radius
+                    ),
+                );
+            }
+            validate_nonzero_vector(
+                ellipse.normal,
+                &format!("{path}.normal"),
+                "椭圆法向",
+                errors,
+            );
+            validate_nonzero_vector(ellipse.x_axis, &format!("{path}.xAxis"), "椭圆长轴", errors);
+            if !ellipse.start_angle.is_finite() || !ellipse.end_angle.is_finite() {
+                push(
+                    errors,
+                    "value.non-finite",
+                    format!("{path}.startAngle"),
+                    "椭圆角度必须是有限数",
+                );
+            } else {
+                let sweep = (ellipse.end_angle - ellipse.start_angle).abs();
+                if sweep > std::f64::consts::TAU + 1e-9 {
+                    push(
+                        errors,
+                        "ellipse.sweep",
+                        path,
+                        format!("椭圆扫角 {sweep} 超过一圈（2π），参数区间有歧义"),
+                    );
+                }
+            }
+        }
+        Curve::PolyCurve(polycurve) => validate_polycurve(polycurve, path, errors),
         Curve::Nurbs(nurbs) => validate_nurbs_curve(nurbs, path, errors),
+    }
+}
+
+/// 复合曲线：段/参数域/连续性长度与参数化不变量。
+fn validate_polycurve(
+    polycurve: &crate::curve::PolyCurve,
+    path: &str,
+    errors: &mut Vec<ValidationError>,
+) {
+    let count = polycurve.segments.len();
+    if count == 0 {
+        push(errors, "polycurve.empty", path, "复合曲线至少需要 1 段");
+        return;
+    }
+    if polycurve.segment_domains.len() != count {
+        push(
+            errors,
+            "polycurve.domains",
+            format!("{path}.segmentDomains"),
+            format!(
+                "段数 {count} 与参数域数 {} 不一致",
+                polycurve.segment_domains.len()
+            ),
+        );
+        return;
+    }
+    if !polycurve.continuity.is_empty() && polycurve.continuity.len() != count - 1 {
+        push(
+            errors,
+            "polycurve.continuity",
+            format!("{path}.continuity"),
+            format!(
+                "接点数应为 {} 个，实际 {} 个",
+                count - 1,
+                polycurve.continuity.len()
+            ),
+        );
+    }
+    let scale = polycurve
+        .segment_domains
+        .iter()
+        .flat_map(|domain| [domain[0].abs(), domain[1].abs()])
+        .fold(1.0_f64, f64::max);
+    for (index, (segment, domain)) in polycurve
+        .segments
+        .iter()
+        .zip(polycurve.segment_domains.iter())
+        .enumerate()
+    {
+        validate_curve(segment, &format!("{path}.segments[{index}]"), errors);
+        if !domain[0].is_finite() || !domain[1].is_finite() || domain[1] <= domain[0] {
+            push(
+                errors,
+                "polycurve.domain",
+                format!("{path}.segmentDomains[{index}]"),
+                format!("段参数域必须有限且递增，实际 {domain:?}"),
+            );
+            continue;
+        }
+        if let Some(natural) = segment.natural_domain() {
+            let natural_span = (natural[1] - natural[0]).abs();
+            if !natural_span.is_finite() || natural_span <= 0.0 {
+                push(
+                    errors,
+                    "polycurve.segment-domain",
+                    format!("{path}.segments[{index}]"),
+                    format!("段自然参数域长度必须为正，实际 {natural:?}"),
+                );
+            }
+        }
+        if index > 0 {
+            let previous = polycurve.segment_domains[index - 1];
+            if (domain[0] - previous[1]).abs() > 1e-12 * scale {
+                push(
+                    errors,
+                    "polycurve.domain-gap",
+                    format!("{path}.segmentDomains[{index}]"),
+                    format!(
+                        "段参数域不连续：上一段结束 {}，本段开始 {}",
+                        previous[1], domain[0]
+                    ),
+                );
+            }
+        }
     }
 }
 

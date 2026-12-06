@@ -287,17 +287,19 @@ fn join_two_lines_g0() {
 }
 
 #[test]
-fn join_rejects_gap_degree_and_periodic() {
+fn join_rejects_gap_and_periodic() {
     let first = line(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0));
     let gap = line(Point3::new(1.1, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0));
     match join_curves(&first, &gap, 1e-6) {
         Err(OpsError { code, .. }) => assert_eq!(code, "join.gap"),
         other => panic!("期望 join.gap，实际 {other:?}"),
     }
+    // 圆弧起点在 (2,0)，与直线端点 (1,0) 有 1 单位间隙：R1 起 join 先查
+    // 端点相接（G0），不再有“次数相同”这一前置门槛。
     let circular = arc(Point3::new(1.0, 0.0, 0.0), 1.0, 0.0, PI);
     match join_curves(&first, &circular, 1e-6) {
-        Err(OpsError { code, .. }) => assert_eq!(code, "join.degree"),
-        other => panic!("期望 join.degree，实际 {other:?}"),
+        Err(OpsError { code, .. }) => assert_eq!(code, "join.gap"),
+        other => panic!("期望 join.gap，实际 {other:?}"),
     }
     let circle = rational_circle(1.0);
     let second_line = line(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0));

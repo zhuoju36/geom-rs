@@ -1154,6 +1154,19 @@ fn green_integral_natural(curve: &Curve) -> OpsResult<f64> {
             }
             Ok(total)
         }
+        Curve::Ellipse(_) => {
+            // 椭圆 pcurve 的 Green 积分没有像圆那样的简单闭式；直接对精确
+            // NURBS 表示做分片 Simpson（几何精确，误差由积分器控制）。
+            let nurbs = to_nurbs(curve)?;
+            integrate_green_nurbs(&nurbs)
+        }
+        Curve::PolyCurve(polycurve) => {
+            let mut total = 0.0;
+            for segment in &polycurve.segments {
+                total += green_integral_usage(segment)?;
+            }
+            Ok(total)
+        }
         Curve::Nurbs(nurbs) => integrate_green_nurbs(nurbs),
     }
 }
@@ -1256,7 +1269,7 @@ pub(crate) fn curve_breaks(curve: &Curve) -> Vec<f64> {
     };
     let mut breaks = vec![domain[0], domain[1]];
     match curve {
-        Curve::Line(_) | Curve::Arc(_) => {}
+        Curve::Line(_) | Curve::Arc(_) | Curve::Ellipse(_) => {}
         Curve::Polyline(polyline) => {
             let points = crate::construct::polyline_points(polyline);
             let segments = points.len().saturating_sub(1);
@@ -1265,6 +1278,11 @@ pub(crate) fn curve_breaks(curve: &Curve) -> Vec<f64> {
                     breaks
                         .push(domain[0] + (domain[1] - domain[0]) * index as f64 / segments as f64);
                 }
+            }
+        }
+        Curve::PolyCurve(polycurve) => {
+            for segment_domain in polycurve.segment_domains.iter().skip(1) {
+                breaks.push(segment_domain[0]);
             }
         }
         Curve::Nurbs(nurbs) => {
@@ -1593,6 +1611,56 @@ fn map_curve_to_plane_uv(curve: &Curve, plane: &geom_core::PlaneSurface) -> OpsR
                 start_angle,
                 end_angle: start_angle + sign * sweep,
             }))
+        }
+        Curve::Ellipse(ellipse) => {
+            let x_axis = ellipse.x_axis;
+            let normal = ellipse.normal;
+            if (x_axis.length() - 1.0).abs() > 1e-9 || (normal.length() - 1.0).abs() > 1e-9 {
+                return sampled_curve_to_uv(curve, &Surface::Plane(plane.clone()));
+            }
+            let plane_normal = plane
+                .normal
+                .normalized()
+                .ok_or_else(|| OpsError::new("project.plane-axes", "平面法向退化，无法映射椭圆"))?;
+            let ellipse_normal = normal
+                .normalized()
+                .ok_or_else(|| OpsError::new("project.ellipse", "椭圆法向退化"))?;
+            // 只有同向（保定向）时参数角才可直接复用；反向/镜像退回采样。
+            if ellipse_normal.dot(plane_normal) < 0.0 {
+                return sampled_curve_to_uv(curve, &Surface::Plane(plane.clone()));
+            }
+            let center = plane_point_uv(plane, ellipse.center);
+            let tip = plane_point_uv(plane, ellipse.center + x_axis);
+            let radial = crate::uv::sub(tip, center);
+            let length = crate::uv::norm(radial);
+            if length <= 1e-15 {
+                return sampled_curve_to_uv(curve, &Surface::Plane(plane.clone()));
+            }
+            Ok(Curve::Ellipse(geom_core::EllipseCurve {
+                reversed: false,
+                center: uv_to_point3(center),
+                normal: Vec3::Z,
+                x_axis: Vec3::new(radial[0] / length, radial[1] / length, 0.0),
+                major_radius: ellipse.major_radius,
+                minor_radius: ellipse.minor_radius,
+                start_angle: ellipse.start_angle,
+                end_angle: ellipse.end_angle,
+            }))
+        }
+        Curve::PolyCurve(polycurve) => {
+            let mut segments = Vec::with_capacity(polycurve.segments.len());
+            for segment in &polycurve.segments {
+                segments.push(map_curve_to_plane_uv(segment, plane)?);
+            }
+            let mut mapped = geom_core::PolyCurve::new(segments, Vec::new()).ok_or_else(|| {
+                OpsError::new(
+                    "trim.polycurve",
+                    "复合曲线投影到参数域后无法重建（段参数域非法）",
+                )
+            })?;
+            mapped.continuity = geom_nurbs::polycurve::polycurve_continuity(&mapped, 1e-9)?;
+            mapped.closed = polycurve.closed;
+            Ok(Curve::PolyCurve(mapped))
         }
         Curve::Nurbs(nurbs) => {
             let control_points: Vec<Point3> = nurbs
