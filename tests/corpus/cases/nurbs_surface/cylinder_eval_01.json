@@ -1,0 +1,48 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "nurbs_surface.cylinder_eval_01",
+ "feature": "nurbs_surface",
+ "op": "surface_eval",
+ "params": {
+  "surface": {
+   "kind": "cylinder",
+   "origin": [
+    0,
+    0,
+    0
+   ],
+   "axis": [
+    0,
+    0,
+    1
+   ],
+   "x_axis": [
+    1,
+    0,
+    0
+   ],
+   "radius": 2.0
+  },
+  "u": 1.5707963267948966,
+  "v": 5.0
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "point": [
+    0.0,
+    2.0,
+    5.0
+   ]
+  }
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "圆柱参数 (u=π/2, v=5) → (0, R, 5)。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case nurbs_surface.cylinder_eval_01"
+}

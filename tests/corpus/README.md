@@ -1,71 +1,182 @@
-# 真实 Brep 对拍语料（geom-rs vs OCCT）
+# geom-rs 统一内核算例库（tests/corpus）
 
-## 语料来源与抽样
+一个目录集中放**全部内核功能**的算例：每个功能多组固定尺寸/固定几何的输入，
+参考值由**解析公式或成熟库（OCCT / OpenNURBS）预先算出并入库**，统一 runner
+批量执行、逐指标比较、生成可核查报告。
 
-- `230927-951-AJN-SD-3D-ENV.3dm`（1.73 GiB，311 图层）与
-  `221125_Export 3D Model.3dm`（206 MiB，67 图层），均用
-  `bio/tools/3dm-sidecar` 的 `--breps --breps-topology` 导出。
-- 先分别扫描前 5000 / 3000 个 Brep 做多样性统计（面数、曲面类型、内环、
-  开放/闭合、尺度）。两份文件的前若干 Brep 高度同质（多为 3/6/10 面幕墙
-  板），因此 `corpus20.ndjson` 在这 8000 个里按“面数 × 曲面类型 × 开放/闭合
-  × 内环 × 尺度”分层抽 20 个；`manifest.json` 记录来源文件、对象 id、
-  模型 index、面数、曲面类型、内环数与选择理由，以及参考值状态
-  （`referenceStatus`）。
-- 覆盖：单面开放（平面/NURBS、小/大）、3/4/5/6/10/11/12/14 面、纯平面 /
-  纯 NURBS / 混合、2 个内环（孔）的 11/14 面 Brep、跨 378 m 的大面。
-- 第一份文件前 8000 个 Brep 没有 `inner loop` 以外的周期面标志；唯一的内环
-  样本是 11/14 面两个 Brep（`manifest.json` 的 `innerLoops=2`）。
+- 只加测试/基准/脚本/文档，**不修改几何算法**；
+- 参考值不取被测内核自身输出；N/A / 已知限制显式记录，不伪造通过；
+- 运行时（fast/full 对拍）**不依赖 OCCT**：OCCT 参考值只在需要时用 sidecar
+  预计算一次并写回算例 JSON。
 
-## 复现
+## 目录
 
-```bash
-# 1) release 构建 geom sidecar
-cargo build --release -p geom-sidecar
-
-# 2) 跑对拍（默认 deflection=0.01, angle=0.35, maxTriangles=1e6）
-node tests/corpus/compare-occt.mjs
-
-# 环境变量：GEOM_SIDECAR / BIO_OCCT_CLIENT / BIO_OCCT_BIN / RESULTS_FILE
-DEFLECTION=0.05 RESULTS_FILE=results-coarse.json node tests/corpus/compare-occt.mjs
+```
+tests/corpus/
+├── README.md                 # 本文件：总入口/复现/格式/通过标准
+├── findings.md               # 已发现的内核限制/问题（真 bug 优先报告，不修）
+├── mesh20.md                 # mesh 20 例（真实 3dm 抽样）的旧说明，保留口径
+├── cases/<feature>/*.json    # 算例（15 个 feature，见下表）
+├── fixtures/
+│   ├── three_dm/             # 小型真实 3dm sidecar 行（97KB typed Brep、35KB 旧行、2.6KB 有理圆）
+│   └── (mesh 20 例用 corpus20.ndjson)
+├── runners/
+│   ├── corpus_lib.rs         # 统一 runner 实现（被 example/test include）
+│   ├── gen_cases.py          # 生成解析参考算例（独立实现，不用 geom-rs）
+│   ├── gen-occt-references.mjs # 用 OCCT sidecar 预计算并回填参考值
+│   └── run-all.mjs           # 一键入口：gen / occt-refs / run-fast / run-full
+├── reports/
+│   ├── summary.json          # 生成结果（逐算例 actual/mismatch/耗时/最大误差）
+│   └── report.md             # 人读报告（通过率/最大误差/失败明细/最慢算例）
+├── corpus20.ndjson           # mesh 20 例（5.5MB 真实 Brep 语料，见 mesh20.md）
+├── compare-occt.mjs          # mesh 20 例对拍脚本（保留原位，见 mesh20.md）
+├── manifest.json             # mesh 20 例抽样说明
+└── results-*.json            # mesh 20 例历史结果
 ```
 
-脚本输出 20 行表（面数、曲面类型、闭合标志、两侧三角形数、边界边、面积/
-体积/包围盒相对差、耗时、判定）与汇总，明细写 `results*.json`。
+`tests/bench/`（M4.5/M5 差分基准）与 `bench/`（性能基准）是另外两条线：
+`tests/bench/README.md` 自身口径不变，并在开头指向本目录。mesh 20 例的抽样
+来源、参考状态与判定口径见 [`mesh20.md`](mesh20.md) 与 `manifest.json`。
 
-## 判定口径
+## 一键复现
 
-- `closed` 列取 Brep 自身 `topology.flags.closed`（不用 OCCT sidecar 的
-  `closed`：它对单面也会报 closed）。
-- **OCCT 参考网格**：sidecar 的显示网格逐面独立、绕向不一致，直接算体积
-  会错。脚本先按坐标焊接（包围盒对角线 1e-6）再沿共享边统一绕向，得到
-  闭合网格后计算面积/体积；只有两侧都闭合（边界边 0、非流形 0）才比较体积。
-- 闭合 Brep：geom 边界边 = 0、非流形边 = 0；面积相对 OCCT 精确 B-rep 面积
-  < 1e-4；包围盒相对差 < 1e-6；体积相对差 < 5e-4（参考侧是 Float32 顶点，
-  精度约 1e-4；解析 fixture 的严格回归 <1e-12）。
-- 开放 Brep：geom 边界边 > 0 且非流形边 = 0；面积（网格-网格或精确-网格任一）
-  < 1e-4；包围盒 < 1e-6；不比较体积。
-- OCCT 自身失败（重建/三角化异常）或**参考值不可信**单独记为
-  `occt-failed-*` / `reference-*`，只做 geom 自检，不算 geom 失败；
-  不可信原因写在 `manifest.json` 的 `referenceStatus`/`referenceNote`。
+```sh
+cd <geom-rs>
+export PATH="$HOME/.cargo/bin:$PATH"
 
-## 当前结果（2026-12-06，release，M3.5c 第三轮）
+# CI 子集（无 OCCT 依赖，约 5.5s debug；125 例）
+node tests/corpus/runners/run-all.mjs run-fast
 
-- 细档（deflection=0.01）：**17 / 20 对 OCCT 通过，geom 自检 20 / 20**
-  （`summary.geomClean`；0 个 geom 失败）；3 个参考不可用：
-  `#8` OCCT 三角化失败（geom 0 边界边/0 非流形）、`#14` OCCT 拒绝导入
-  （控制点 256 上限；geom 开放网格 8 条边界边，非流形 0）、
-  `#13` OCCT 重建参考失效（geom 0 边界边/0 非流形，面积 22.276 m² 与
-  输入曲面数值积分真值相对差 4e-8）。
-  geom 总 6.08–6.54 s / OCCT 4.5–4.9 s（M3.5b 6.35 s，0.96–1.03×，≤1.2×）。
-- coarse（deflection=0.05）：**17 / 20 对 OCCT 通过，geom 自检 20 / 20**；
-  #3 面积 8.70e-5（M3.5b 1.66e-4，已达标）、#6 8.91e-5；geom 总 2.1 s。
-- 体积：13 个闭合例全部拿到参考（焊接+定向的 OCCT 网格），
-  `volRel` 多为 1e-6~2e-5；#5/#16/#17 的 1.2e-4~2.7e-4 是参考侧 Float32
-  精度（deflection 从 0.01 到 0.0005 差值不变）。解析体积 fixture
-  （`crates/geom-mesh/tests/volume_regression.rs`）<1e-12。
-- 闭合圆边（circle seam）修复见 `docs/watertight-report.md` §10：
-  #13 边界边 272→0、非流形 1→0；#8 边界边 260→0、非流形 1476→0。
-  新增回归 `crates/geom-mesh/tests/seam_corpus.rs`。
-- 已知参考缺口：`#14` OCCT sidecar 拒绝导入（开放网格 8 条边界边，geom
-  明确开放）；`#13` OCCT 重建参考自身失效；`#8` 没有外部面积真值（用
-  输入曲面数值积分量级锁定）。
+# 全量（135 例，约 25~40s debug；写 reports/summary.json + report.md）
+node tests/corpus/runners/run-all.mjs run-full
+
+# 等价 cargo 入口
+cargo run -p geom-adv --example corpus_runner -- --mode fast
+cargo run -p geom-adv --example corpus_runner -- --mode full
+cargo test  -p geom-adv --test corpus_fast
+
+# 过滤
+cargo run -p geom-adv --example corpus_runner -- --case boolean.box_cylinder_union_01
+cargo run -p geom-adv --example corpus_runner -- --feature curve_surface
+
+# 重新生成解析算例（会清空 cases/**/*.json 后重建；OCCT 参考需再回填一次）
+node tests/corpus/runners/run-all.mjs gen
+node tests/corpus/runners/run-all.mjs occt-refs
+```
+
+环境变量：`GEOM_CORPUS_ROOT` 可覆盖语料根目录（默认 `tests/corpus`）；
+`BIO_OCCT_SIDECAR_BIN` / `BIO_OCCT_CLIENT` 用于 OCCT 参考刷新（与
+`tests/bench` 同口径，默认 `/tmp/bio-occt-sidecar-build/bio-occt-sidecar`）。
+
+CI 接入：`crates/geom-adv/tests/corpus_fast.rs` 里的 `#[test]` 跑 fast 子集
+（`cargo test --workspace` 会带上它）；全量手动/CI nightly：
+
+```sh
+cargo run -p geom-adv --example corpus_runner -- --mode full
+```
+
+## 覆盖矩阵（当前 135 例，fast 125 例）
+
+| feature | 算例数 | 覆盖 |
+|---|---|---|
+| `nurbs_curve` | 14 | 求值/一二阶导数/弧长/最近点/有理圆/椭圆/PolyCurve/typed 识别 |
+| `nurbs_surface` | 17 | 求值/偏导/法向/面积（平面/柱/球/环/NURBS）/域/周期 |
+| `curve_surface` | 10 | 直线/圆弧/NURBS(Bezier/有理圆) × 平面/柱/球；横截/相切/无交/重合限制 |
+| `surface_surface` | 9 | 平面-平面/球-平面/柱-平面/球-球/NURBS柱-平面；闭环/开链/相切/重合/无交 |
+| `face_edit` | 8 | trim/untrim/hole(圆/方)/split/join/explode |
+| `construct` | 8 | extrude(盒/柱/开放曲面)/revolve(柱/锥/半周)/loft(方/圆) |
+| `sweep` | 8 | sweep1(直线/闭合圆轨/NURBS 轨)/sweep2(柱/环带)/rail revolve(定/变径向) |
+| `pipe` | 8 | 直线/闭合圆/跑道形复合轨/圆弧/变半径/NURBS 圆轨；折线尖角显式拒绝 |
+| `sew_cap` | 5 | cap_boundaries(拉伸盒/柱/三棱柱/六棱柱)/sew_faces(炸开盒重组) |
+| `boolean` | 9 | 平面体 3 种运算；曲面体 box-cylinder×3 / sphere-box×2 / cyl-cyl，参考=OCCT |
+| `blend` | 10 | 定/变半径圆角、角部球面混合、凹边圆角、单/双倒角、封闭/开口/负厚度抽壳 |
+| `offset_curve` | 8 | 直线/整圆(内/外)/圆弧/矩形(内/外)/开放折线/NURBS 近似 |
+| `tessellation` | 6 | 盒/球(OCCT 面积)、柱/环/平面面片、细/粗 deflection |
+| `parameterization` | 8 | 曲线/曲面域、周期、normalize、reparam、trim 后 UV 域 |
+| `io_3dm` | 6 (+1 N/A) | typed 曲线/Brep 拓扑/document+sidecar 往返/faces-only 回退；块组用户数据 N/A |
+
+## 算例格式
+
+```json
+{
+ "schema": "geom-corpus/v1",
+ "id": "boolean.box_cylinder_union_01",
+ "feature": "boolean",
+ "op": "curved_boolean",
+ "params": { "op": "union", "first": { "…": "…" }, "second": { "…": "…" } },
+ "reference": {
+   "kind": "occt",
+   "values": { "volume": 12.720248898, "area": 33.756479349 },
+   "source": { "library": "OCCT", "version": "7.9.1", "operation": "union" }
+ },
+ "tolerance": { "relative": 5e-4, "absolute": 0.0 },
+ "tags": ["fast"],
+ "notes": "…",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case boolean.box_cylinder_union_01"
+}
+```
+
+约定：
+
+- **固定尺寸/无随机**。需要随机抽样时必须在 `params.seed` 记录 seed 并在
+  `notes` 写生成器；本库当前全部为确定尺寸（mesh 20 例的抽样口径见
+  `manifest.json`）。
+- `reference.kind`：
+  - `analytic`：解析公式/独立高精度积分（`gen_cases.py`，mpmath 40 位）；
+  - `occt`：OCCT `bodyCreate → bodyBoolean → bodyQuery(mass)` 的 B-rep 精确
+    体积/面积，由 `gen-occt-references.mjs` 预计算并写回；
+  - `opennurbs`：3dm/OpenNURBS sidecar 行（当前 IO 用例的 fixture 来源）；
+  - `behavior`：验证**文档化的已知限制**（如重合曲线/切平面只给 warning、
+    折线尖角显式拒绝），不算伪造参考；
+  - `error`：期望内核显式拒绝，`values.error_code` 必须匹配；
+  - `na`：无 geom-rs 侧 API 可对拍，`reason` 写原因，报告里单列不计失败。
+- 指标名与 runner 的 `op` 对应；数值/点按容差比较，布尔/字符串精确比较。
+  单边界参考用 `@min` / `@max` 后缀（如 `"boundary_edges@min": 1`）。
+- 容差：解析 1e-9~1e-12（弧长/面积积分 1e-9）；NURBS 偏移拟合 2e-3；
+  S-S 残差 1e-8（圆周长是采样近似，1e-4）；OCCT 布尔体积/面积 5e-4；
+  三角化网格面积 1e-3（球/环面）。
+- 每个 op 的 `params` 几何 spec（曲线/曲面/实体）见 `gen_cases.py` 顶部
+  构造器与 `corpus_lib.rs` 的 `parse_curve` / `parse_surface` / `parse_solid`；
+  实体支持 `box` / `cylinder` / `sphere(phase)` / `l_prism` / `extrude` /
+  `extrude_surface` / `revolve` / `uv_face` / `plane_rect`。
+
+## 通过标准
+
+- `pass`：参考值全部指标在容差内；`fail`：有指标超差；`error`：算例执行
+  失败（内核错误/几何构造失败，且未在 `error` 期望里声明）；`na`：无参考。
+- 报告 `reports/summary.json` 逐算例记录 `actual`、`mismatches`、`elapsedMs`、
+  `maxRelativeError`；`reports/report.md` 记录总通过率（不含 N/A）、按功能
+  最大相对误差、失败明细、N/A 原因、最慢算例。
+- 当前基线（2026-12-06，debug 构建，本机）：
+  - **full：135 例，pass 134 / fail 0 / error 0 / na 1，通过率 100%，
+    最大相对误差 6.03e-3（`construct.loft_circles_01`，33 站多边形放样），
+    总耗时约 25–40s（debug，同机负载相关）**；
+  - fast：125 例，pass 124 / na 1，通过率 100%，约 5.3s。
+- 已知内核限制/问题见 [`findings.md`](findings.md)（不改算法，先报告）。
+
+## 参考值是怎么来的（可核查）
+
+- 解析算例：`gen_cases.py` 内用闭式公式或 mpmath 自适应积分独立计算；例如
+  椭圆弧长 `mp.quad`、有理圆参数→角度映射、球/柱/环面积、圆角/倒角/抽壳的
+  解析体积面积、S-S 交圆半径/周长、扫掠/管道旋转体体积。
+- OCCT 算例：`reference.kind = "occt"` 且带 `source.version/operation`；
+  回填脚本只改 `reference`，不碰 `params`。当前 OCCT 覆盖：
+  曲面布尔 6 例（体积+面积）、三角化 2 例（盒/球面积）。
+- OpenNURBS/3dm：`io_3dm` 的 fixture 是真实 3dm 经 bio `3dm-sidecar`
+  导出的 NDJSON 行（`--breps --breps-topology --typed-curves`），计数/类型
+  断言对拍 sidecar 输出，不用 geom-rs 反推。
+- mesh 20 例：`corpus20.ndjson` 由两份真实 3dm（1.73GiB/206MiB，**不入库**）
+  分层抽样；参考状态与抽样理由见 `manifest.json`。大文件不下载/不入库；
+  fixture 只保留 ≤100KB 的裁剪行。
+
+## 新增一个算例
+
+1. 在 `tests/corpus/runners/gen_cases.py` 对应 `gen_<feature>()` 里加一个
+   `case(...)`（解析参考）或 `occt_case(...)`（OCCT 参考待回填）；
+2. 跑 `node tests/corpus/runners/run-all.mjs gen`；如含 OCCT 参考，再跑
+   `node tests/corpus/runners/run-all.mjs occt-refs`；
+3. `node tests/corpus/runners/run-all.mjs run-fast` 验证；需要更新
+   `reports/` 时跑 `run-full`。
+
+不要直接长期手改 `cases/**/*.json`（`gen` 会覆盖生成目录）；纯手写算例可放
+`cases/_manual/`（runner 同样会读）。

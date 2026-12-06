@@ -1,0 +1,75 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "nurbs_surface.bilinear_nurbs_area_01",
+ "feature": "nurbs_surface",
+ "op": "surface_area",
+ "params": {
+  "surface": {
+   "kind": "nurbs",
+   "degree_u": 1,
+   "degree_v": 1,
+   "knots_u": [
+    0,
+    0,
+    1,
+    1
+   ],
+   "knots_v": [
+    0,
+    0,
+    1,
+    1
+   ],
+   "control_points": [
+    [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      1,
+      0
+     ]
+    ],
+    [
+     [
+      1,
+      0,
+      0
+     ],
+     [
+      1,
+      1,
+      0
+     ]
+    ]
+   ],
+   "rational": false
+  },
+  "u_range": [
+   0,
+   1
+  ],
+  "v_range": [
+   0,
+   1
+  ]
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "area": 1.0
+  }
+ },
+ "tolerance": {
+  "relative": 1e-11,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "单位双线性面面积 1。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case nurbs_surface.bilinear_nurbs_area_01"
+}

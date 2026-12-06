@@ -1,0 +1,58 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "tessellation.cylinder_01",
+ "feature": "tessellation",
+ "op": "tessellation",
+ "params": {
+  "solid": {
+   "kind": "uv_face",
+   "surface": {
+    "kind": "cylinder",
+    "origin": [
+     0,
+     0,
+     0
+    ],
+    "axis": [
+     0,
+     0,
+     1
+    ],
+    "x_axis": [
+     1,
+     0,
+     0
+    ],
+    "radius": 1.0
+   },
+   "u_range": [
+    0.0,
+    6.283185307179586
+   ],
+   "v_range": [
+    0.0,
+    2.0
+   ]
+  },
+  "deflection": 0.01,
+  "angle": 0.35
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "area": 12.566370614359172,
+   "boundary_edges@min": 1,
+   "non_manifold_edges": 0,
+   "complete": true
+  }
+ },
+ "tolerance": {
+  "relative": 0.001,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "圆柱侧面（r=1,h=2）三角化：侧面积 2πrh=4π，接缝焊接后无内部裸边。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case tessellation.cylinder_01"
+}

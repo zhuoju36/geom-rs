@@ -1,0 +1,36 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "nurbs_curve.line_arc_length_01",
+ "feature": "nurbs_curve",
+ "op": "curve_arc_length",
+ "params": {
+  "curve": {
+   "kind": "line",
+   "start": [
+    1,
+    2,
+    3
+   ],
+   "end": [
+    4,
+    6,
+    3
+   ]
+  }
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "length": 5.0
+  }
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "3-4-5 直线长度。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case nurbs_curve.line_arc_length_01"
+}

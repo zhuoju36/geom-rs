@@ -1,0 +1,2663 @@
+{
+  "cases": [
+    {
+      "actual": {
+        "area": 5.842842712474619,
+        "closed": true,
+        "cylinder_faces": 0,
+        "face_count": 7,
+        "naked_edges": 0,
+        "nurbs_faces": 0,
+        "solid": true,
+        "sphere_faces": 0,
+        "volume": 0.9800000000000001
+      },
+      "elapsedMs": 1.6365539999999998,
+      "error": null,
+      "feature": "blend",
+      "id": "blend.chamfer_single_01",
+      "maxRelativeError": 1.1102230246251565e-16,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 5.685685424949238,
+        "closed": true,
+        "cylinder_faces": 0,
+        "face_count": 8,
+        "naked_edges": 0,
+        "nurbs_faces": 0,
+        "solid": true,
+        "sphere_faces": 0,
+        "volume": 0.96
+      },
+      "elapsedMs": 1.258378,
+      "error": null,
+      "feature": "blend",
+      "id": "blend.chamfer_two_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 13.931327412287184,
+        "closed": true,
+        "cylinder_faces": 1,
+        "face_count": 9,
+        "naked_edges": 0,
+        "nurbs_faces": 0,
+        "solid": true,
+        "sphere_faces": 0,
+        "volume": 3.0085840734641023
+      },
+      "elapsedMs": 1.760996,
+      "error": null,
+      "feature": "blend",
+      "id": "blend.fillet_concave_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 5.711061869541042,
+        "closed": true,
+        "cylinder_faces": 3,
+        "face_count": 10,
+        "naked_edges": 0,
+        "nurbs_faces": 0,
+        "solid": true,
+        "sphere_faces": 1,
+        "volume": 0.9755870138909416
+      },
+      "elapsedMs": 3.54567,
+      "error": null,
+      "feature": "blend",
+      "id": "blend.fillet_corner_01",
+      "maxRelativeError": 3.1103792604211523e-16,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 5.896991118430775,
+        "closed": true,
+        "cylinder_faces": 1,
+        "face_count": 7,
+        "naked_edges": 0,
+        "nurbs_faces": 0,
+        "solid": true,
+        "sphere_faces": 0,
+        "volume": 0.991415926535898
+      },
+      "elapsedMs": 2.014137,
+      "error": null,
+      "feature": "blend",
+      "id": "blend.fillet_single_01",
+      "maxRelativeError": 1.5061552609841388e-16,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 5.793982236861551,
+        "closed": true,
+        "cylinder_faces": 2,
+        "face_count": 8,
+        "naked_edges": 0,
+        "nurbs_faces": 0,
+        "solid": true,
+        "sphere_faces": 0,
+        "volume": 0.9828318530717959
+      },
+      "elapsedMs": 2.900777,
+      "error": null,
+      "feature": "blend",
+      "id": "blend.fillet_two_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 5.893264717006882,
+        "closed": true,
+        "cylinder_faces": 0,
+        "face_count": 7,
+        "naked_edges": 0,
+        "nurbs_faces": 1,
+        "solid": true,
+        "sphere_faces": 0,
+        "volume": 0.990700587080556
+      },
+      "elapsedMs": 10.359198,
+      "error": null,
+      "feature": "blend",
+      "id": "blend.fillet_variable_01",
+      "maxRelativeError": 2.8635044893882077e-15,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 9.840000000000002,
+        "closed": true,
+        "cylinder_faces": 0,
+        "face_count": 12,
+        "naked_edges": 0,
+        "nurbs_faces": 0,
+        "solid": true,
+        "sphere_faces": 0,
+        "volume": 0.4879999999999999
+      },
+      "elapsedMs": 1.581369,
+      "error": null,
+      "feature": "blend",
+      "id": "blend.shell_closed_01",
+      "maxRelativeError": 1.805240690447409e-16,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 14.640000000000004,
+        "closed": true,
+        "cylinder_faces": 0,
+        "face_count": 12,
+        "naked_edges": 0,
+        "nurbs_faces": 0,
+        "solid": true,
+        "sphere_faces": 0,
+        "volume": 0.7280000000000004
+      },
+      "elapsedMs": 1.622585,
+      "error": null,
+      "feature": "blend",
+      "id": "blend.shell_negative_01",
+      "maxRelativeError": 6.661338147750939e-16,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 8.879999999999999,
+        "closed": true,
+        "cylinder_faces": 0,
+        "face_count": 14,
+        "naked_edges": 0,
+        "nurbs_faces": 0,
+        "solid": true,
+        "sphere_faces": 0,
+        "volume": 0.42399999999999993
+      },
+      "elapsedMs": 1.535991,
+      "error": null,
+      "feature": "blend",
+      "id": "blend.shell_open_top_01",
+      "maxRelativeError": 1.1102230246251565e-16,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 36.21793171239776,
+        "face_count": 12,
+        "naked_edges": 0,
+        "volume": 8.196356367380451
+      },
+      "elapsedMs": 359.77833599999997,
+      "error": null,
+      "feature": "boolean",
+      "id": "boolean.box_cylinder_difference_01",
+      "maxRelativeError": 1.0864839698752023e-7,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 14.831124479337635,
+        "face_count": 10,
+        "naked_edges": 0,
+        "volume": 3.803643632619547
+      },
+      "elapsedMs": 318.423582,
+      "error": null,
+      "feature": "boolean",
+      "id": "boolean.box_cylinder_intersection_01",
+      "maxRelativeError": 3.629486610837908e-7,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 33.7564705438605,
+        "face_count": 19,
+        "naked_edges": 0,
+        "volume": 12.720247423923775
+      },
+      "elapsedMs": 341.887302,
+      "error": null,
+      "feature": "boolean",
+      "id": "boolean.box_cylinder_union_01",
+      "maxRelativeError": 2.60833399265061e-7,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 3.999978259120719,
+        "face_count": 3,
+        "naked_edges": 0,
+        "volume": 0.6666630431867865
+      },
+      "elapsedMs": 504.049061,
+      "error": null,
+      "feature": "boolean",
+      "id": "boolean.cyl_cyl_steinmetz_01",
+      "maxRelativeError": 5.433928565135043e-6,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 10.0,
+        "empty": false,
+        "naked_edges": 0,
+        "volume": 2.0
+      },
+      "elapsedMs": 2.885717,
+      "error": null,
+      "feature": "boolean",
+      "id": "boolean.planar_difference_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 10.0,
+        "empty": false,
+        "naked_edges": 0,
+        "volume": 2.0
+      },
+      "elapsedMs": 2.8273610000000002,
+      "error": null,
+      "feature": "boolean",
+      "id": "boolean.planar_intersection_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 22.0,
+        "empty": false,
+        "naked_edges": 0,
+        "volume": 5.999999999999999
+      },
+      "elapsedMs": 3.0290820000000003,
+      "error": null,
+      "feature": "boolean",
+      "id": "boolean.planar_union_01",
+      "maxRelativeError": 1.4802973661668753e-16,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 11.584599556239334,
+        "face_count": 6,
+        "naked_edges": 0,
+        "volume": 3.3542997654096496
+      },
+      "elapsedMs": 695.310638,
+      "error": null,
+      "feature": "boolean",
+      "id": "boolean.sphere_box_intersection_01",
+      "maxRelativeError": 2.015937265322838e-6,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 33.98168626152516,
+        "face_count": 14,
+        "naked_edges": 0,
+        "volume": 12.084462059198454
+      },
+      "elapsedMs": 756.40986,
+      "error": null,
+      "feature": "boolean",
+      "id": "boolean.sphere_box_union_01",
+      "maxRelativeError": 1.9437659335068814e-6,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 51.999999999999986,
+        "closed": true,
+        "face_count": 3,
+        "naked_edges": 0,
+        "solid": true,
+        "volume": 24.00000000000001
+      },
+      "elapsedMs": 1.171883,
+      "error": null,
+      "feature": "construct",
+      "id": "construct.extrude_box_01",
+      "maxRelativeError": 4.440892098500626e-16,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 87.96459430051421,
+        "closed": true,
+        "face_count": 3,
+        "naked_edges": 0,
+        "solid": true,
+        "volume": 62.831853071795855
+      },
+      "elapsedMs": 11.685542,
+      "error": null,
+      "feature": "construct",
+      "id": "construct.extrude_cylinder_01",
+      "maxRelativeError": 1.1308638867425837e-16,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 39.999999999999986,
+        "closed": false,
+        "face_count": 1,
+        "naked_edges": 2,
+        "solid": false
+      },
+      "elapsedMs": 0.520748,
+      "error": null,
+      "feature": "construct",
+      "id": "construct.extrude_open_sheet_01",
+      "maxRelativeError": 3.552713678800501e-16,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 36.63683135463133,
+        "closed": true,
+        "face_count": 3,
+        "naked_edges": 0,
+        "solid": true,
+        "volume": 14.572345815751586
+      },
+      "elapsedMs": 36.206811,
+      "error": null,
+      "feature": "construct",
+      "id": "construct.loft_circles_01",
+      "maxRelativeError": 0.006031056133701604,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 11.708203932499373,
+        "closed": true,
+        "face_count": 3,
+        "naked_edges": 0,
+        "solid": true,
+        "volume": 2.3333333333333335
+      },
+      "elapsedMs": 3.6190860000000002,
+      "error": null,
+      "feature": "construct",
+      "id": "construct.loft_squares_01",
+      "maxRelativeError": 3.034379738585658e-16,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 35.220717412637136,
+        "closed": true,
+        "face_count": 1,
+        "naked_edges": 0,
+        "solid": true,
+        "volume": 12.566370614359174
+      },
+      "elapsedMs": 0.798759,
+      "error": null,
+      "feature": "construct",
+      "id": "construct.revolve_cone_01",
+      "maxRelativeError": 2.0173999508174662e-16,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 87.96459430051422,
+        "closed": true,
+        "face_count": 1,
+        "naked_edges": 0,
+        "solid": true,
+        "volume": 62.83185307179588
+      },
+      "elapsedMs": 1.036049,
+      "error": null,
+      "feature": "construct",
+      "id": "construct.revolve_cylinder_01",
+      "maxRelativeError": 2.2617277734851674e-16,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 63.98229715025711,
+        "closed": true,
+        "face_count": 3,
+        "naked_edges": 0,
+        "solid": true,
+        "volume": 31.415926535897913
+      },
+      "elapsedMs": 1.6962979999999999,
+      "error": null,
+      "feature": "construct",
+      "id": "construct.revolve_half_cylinder_01",
+      "maxRelativeError": 5.654319433712919e-16,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "all_converged": true,
+        "hit_count": 2,
+        "points": [
+          [
+            -0.49999999999999994,
+            1.414213562373095,
+            0.0
+          ],
+          [
+            -0.49999999999999933,
+            -1.4142135623730951,
+            0.0
+          ]
+        ],
+        "residual": 3.3306690738754696e-16,
+        "transverse_first": true,
+        "warnings_nonempty": true
+      },
+      "elapsedMs": 477.903623,
+      "error": null,
+      "feature": "curve_surface",
+      "id": "curve_surface.arc_sphere_two_hits_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "all_converged": false,
+        "hit_count": 1,
+        "points": [
+          [
+            -1.0,
+            0.0,
+            0.0
+          ]
+        ],
+        "residual": 0.0,
+        "transverse_first": true,
+        "warnings_nonempty": false
+      },
+      "elapsedMs": 0.153471,
+      "error": null,
+      "feature": "curve_surface",
+      "id": "curve_surface.bezier_plane_one_hit_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "all_converged": true,
+        "hit_count": 0,
+        "points": [],
+        "residual": 0.0,
+        "transverse_first": false,
+        "warnings_nonempty": false
+      },
+      "elapsedMs": 1.096882,
+      "error": null,
+      "feature": "curve_surface",
+      "id": "curve_surface.line_cylinder_no_hit_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "all_converged": false,
+        "hit_count": 2,
+        "points": [
+          [
+            -1.0,
+            0.0,
+            0.0
+          ],
+          [
+            1.0,
+            0.0,
+            0.0
+          ]
+        ],
+        "residual": 1.2246467991473532e-16,
+        "transverse_first": true,
+        "warnings_nonempty": false
+      },
+      "elapsedMs": 4.750348,
+      "error": null,
+      "feature": "curve_surface",
+      "id": "curve_surface.line_cylinder_two_hits_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "all_converged": true,
+        "hit_count": 0,
+        "points": [],
+        "residual": 0.0,
+        "transverse_first": false,
+        "warnings_nonempty": true
+      },
+      "elapsedMs": 0.04934,
+      "error": null,
+      "feature": "curve_surface",
+      "id": "curve_surface.line_plane_coincident_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "all_converged": true,
+        "hit_count": 0,
+        "points": [],
+        "residual": 0.0,
+        "transverse_first": false,
+        "warnings_nonempty": false
+      },
+      "elapsedMs": 0.025959,
+      "error": null,
+      "feature": "curve_surface",
+      "id": "curve_surface.line_plane_parallel_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "all_converged": false,
+        "hit_count": 1,
+        "points": [
+          [
+            0.0,
+            0.0,
+            0.0
+          ]
+        ],
+        "residual": 0.0,
+        "transverse_first": true,
+        "warnings_nonempty": false
+      },
+      "elapsedMs": 0.101356,
+      "error": null,
+      "feature": "curve_surface",
+      "id": "curve_surface.line_plane_transversal_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "all_converged": true,
+        "hit_count": 1,
+        "points": [
+          [
+            -2.185759118145114e-8,
+            1.0,
+            0.0
+          ]
+        ],
+        "residual": 2.275584467263534e-16,
+        "transverse_first": false,
+        "warnings_nonempty": false
+      },
+      "elapsedMs": 2.762565,
+      "error": null,
+      "feature": "curve_surface",
+      "id": "curve_surface.line_sphere_tangent_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "all_converged": true,
+        "hit_count": 2,
+        "points": [
+          [
+            -1.0,
+            0.0,
+            0.0
+          ],
+          [
+            1.0,
+            0.0,
+            0.0
+          ]
+        ],
+        "residual": 1.2246467991473532e-16,
+        "transverse_first": true,
+        "warnings_nonempty": false
+      },
+      "elapsedMs": 1.43305,
+      "error": null,
+      "feature": "curve_surface",
+      "id": "curve_surface.line_sphere_two_hits_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "all_converged": true,
+        "hit_count": 2,
+        "points": [
+          [
+            1.125,
+            -0.9921567416492215,
+            0.0
+          ],
+          [
+            1.125,
+            0.9921567416492215,
+            0.0
+          ]
+        ],
+        "residual": 2.220446049250313e-16,
+        "transverse_first": true,
+        "warnings_nonempty": false
+      },
+      "elapsedMs": 12.954521,
+      "error": null,
+      "feature": "curve_surface",
+      "id": "curve_surface.rational_circle_cylinder_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 0.8743362938564083,
+        "face_loop_count": 2
+      },
+      "elapsedMs": 9.897697,
+      "error": null,
+      "feature": "face_edit",
+      "id": "face_edit.circle_hole_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "all_single_face": true,
+        "part_count": 6,
+        "total_area": 6.0
+      },
+      "elapsedMs": 0.6004060000000001,
+      "error": null,
+      "feature": "face_edit",
+      "id": "face_edit.explode_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area_after": 1.0,
+        "area_before": 1.0,
+        "face_count": 1
+      },
+      "elapsedMs": 0.444162,
+      "error": null,
+      "feature": "face_edit",
+      "id": "face_edit.join_roundtrip_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area_a": 0.4,
+        "area_b": 0.6,
+        "face_count": 2,
+        "shares_edge": true
+      },
+      "elapsedMs": 0.15466000000000002,
+      "error": null,
+      "feature": "face_edit",
+      "id": "face_edit.split_u_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 0.6399999999999999,
+        "face_loop_count": 2
+      },
+      "elapsedMs": 0.159911,
+      "error": null,
+      "feature": "face_edit",
+      "id": "face_edit.square_hole_01",
+      "maxRelativeError": 1.1102230246251565e-16,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 0.5,
+        "face_count": 1
+      },
+      "elapsedMs": 0.166152,
+      "error": null,
+      "feature": "face_edit",
+      "id": "face_edit.trim_half_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 0.25,
+        "face_count": 1
+      },
+      "elapsedMs": 0.18785000000000002,
+      "error": null,
+      "feature": "face_edit",
+      "id": "face_edit.trim_quarter_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area_after": 1.0,
+        "area_before": 0.5,
+        "restored_from_history": true
+      },
+      "elapsedMs": 0.206378,
+      "error": null,
+      "feature": "face_edit",
+      "id": "face_edit.untrim_roundtrip_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {},
+      "elapsedMs": 0.001288,
+      "error": null,
+      "feature": "io_3dm",
+      "id": "io_3dm.block_group_userdata_na_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "geom-core 的 3dm 适配层只消费 sidecar 的 kind=brep 行：块定义（block-definition）/组（group）/实例引用（instance-reference）和 userData 由 3dm sidecar/上游管理，不在 Rust 中性 Brep 模型里；本算例无 geom-rs 侧 API 可对拍（fixture 里的 userStrings 也被忽略）。",
+      "status": "na"
+    },
+    {
+      "actual": {
+        "edges": 24,
+        "faces": 10,
+        "same_counts": true,
+        "trims": 48
+      },
+      "elapsedMs": 18.710003999999998,
+      "error": null,
+      "feature": "io_3dm",
+      "id": "io_3dm.document_roundtrip_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "curves": 96,
+        "edges": 0,
+        "faces": 10,
+        "gaps": 3,
+        "topology_complete": false
+      },
+      "elapsedMs": 7.971242999999999,
+      "error": null,
+      "feature": "io_3dm",
+      "id": "io_3dm.legacy_faces_only_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "curves": 2,
+        "edges": 1,
+        "faces": 1,
+        "gaps": 0,
+        "topology_complete": true
+      },
+      "elapsedMs": 0.662727,
+      "error": null,
+      "feature": "io_3dm",
+      "id": "io_3dm.rational_circle_brep_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "arc_curves": 0,
+        "ellipse_curves": 0,
+        "line_curves": 72,
+        "nurbs_curves": 0,
+        "polyline_curves": 0,
+        "warnings_nonempty": true
+      },
+      "elapsedMs": 16.548144,
+      "error": null,
+      "feature": "io_3dm",
+      "id": "io_3dm.typed_curves_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "closed": true,
+        "edges": 24,
+        "faces": 10,
+        "gaps_empty": true,
+        "loops": 10,
+        "shells": 1,
+        "solid": true,
+        "topology_complete": true,
+        "trims": 48,
+        "valid": true,
+        "vertices": 16
+      },
+      "elapsedMs": 19.112455,
+      "error": null,
+      "feature": "io_3dm",
+      "id": "io_3dm.typed_line_brep_counts_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "edges": 24,
+        "faces": 10,
+        "same_counts": true,
+        "trims": 48
+      },
+      "elapsedMs": 42.921558999999995,
+      "error": null,
+      "feature": "io_3dm",
+      "id": "io_3dm.writeback_roundtrip_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "d1": [
+          2.0000000000000004,
+          1.6,
+          0.0
+        ],
+        "d2": [
+          0.0,
+          -8.000000000000002,
+          0.0
+        ]
+      },
+      "elapsedMs": 0.07728,
+      "error": null,
+      "feature": "nurbs_curve",
+      "id": "nurbs_curve.bezier_derivatives_01",
+      "maxRelativeError": 2.482534153247273e-16,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "point": [
+          0.6000000000000001,
+          0.8400000000000001,
+          0.0
+        ]
+      },
+      "elapsedMs": 0.013871,
+      "error": null,
+      "feature": "nurbs_curve",
+      "id": "nurbs_curve.bezier_eval_01",
+      "maxRelativeError": 1.5700924586837752e-16,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "length": 2.4221120551369193
+      },
+      "elapsedMs": 0.058455999999999994,
+      "error": null,
+      "feature": "nurbs_curve",
+      "id": "nurbs_curve.ellipse_arc_length_01",
+      "maxRelativeError": 1.8334792104610486e-16,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "distance": 3.0,
+        "parameter": 0.0,
+        "point": [
+          2.0,
+          0.0,
+          0.0
+        ]
+      },
+      "elapsedMs": 0.029327,
+      "error": null,
+      "feature": "nurbs_curve",
+      "id": "nurbs_curve.ellipse_closest_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "length": 5.0
+      },
+      "elapsedMs": 0.004161,
+      "error": null,
+      "feature": "nurbs_curve",
+      "id": "nurbs_curve.line_arc_length_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "d1": [
+          3.0,
+          4.0,
+          0.0
+        ],
+        "d2": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "elapsedMs": 0.0052510000000000005,
+      "error": null,
+      "feature": "nurbs_curve",
+      "id": "nurbs_curve.line_derivatives_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "point": [
+          1.75,
+          3.0,
+          3.0
+        ]
+      },
+      "elapsedMs": 0.00327,
+      "error": null,
+      "feature": "nurbs_curve",
+      "id": "nurbs_curve.line_eval_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "length": 2.5707963267948966
+      },
+      "elapsedMs": 0.021202000000000002,
+      "error": null,
+      "feature": "nurbs_curve",
+      "id": "nurbs_curve.polycurve_arc_length_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "distance": 1.0,
+        "parameter": 0.5,
+        "point": [
+          0.5,
+          0.0,
+          0.0
+        ]
+      },
+      "elapsedMs": 0.050331,
+      "error": null,
+      "feature": "nurbs_curve",
+      "id": "nurbs_curve.polycurve_closest_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "point": [
+          1.7071067811865475,
+          0.7071067811865475,
+          0.0
+        ]
+      },
+      "elapsedMs": 0.009611,
+      "error": null,
+      "feature": "nurbs_curve",
+      "id": "nurbs_curve.polycurve_eval_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "length": 12.566370614359176
+      },
+      "elapsedMs": 1.7475209999999999,
+      "error": null,
+      "feature": "nurbs_curve",
+      "id": "nurbs_curve.rational_circle_arc_length_01",
+      "maxRelativeError": 2.8271597168564594e-16,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "point": [
+          -1.414213562373095,
+          1.414213562373095,
+          0.0
+        ]
+      },
+      "elapsedMs": 0.025562,
+      "error": null,
+      "feature": "nurbs_curve",
+      "id": "nurbs_curve.rational_circle_eval_01",
+      "maxRelativeError": 1.570092458683775e-16,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "typed_kind": "none"
+      },
+      "elapsedMs": 0.013079,
+      "error": null,
+      "feature": "nurbs_curve",
+      "id": "nurbs_curve.typed_free_nurbs_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "typed_kind": "line"
+      },
+      "elapsedMs": 0.006341,
+      "error": null,
+      "feature": "nurbs_curve",
+      "id": "nurbs_curve.typed_line_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 1.0
+      },
+      "elapsedMs": 0.419789,
+      "error": null,
+      "feature": "nurbs_surface",
+      "id": "nurbs_surface.bilinear_nurbs_area_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "point": [
+          0.25,
+          0.5,
+          0.0
+        ]
+      },
+      "elapsedMs": 0.015951999999999997,
+      "error": null,
+      "feature": "nurbs_surface",
+      "id": "nurbs_surface.bilinear_nurbs_eval_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "du": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "dv": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "normal": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "point": [
+          0.25,
+          0.5,
+          0.0
+        ]
+      },
+      "elapsedMs": 0.019517999999999997,
+      "error": null,
+      "feature": "nurbs_surface",
+      "id": "nurbs_surface.bilinear_nurbs_partials_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 50.265482457436704
+      },
+      "elapsedMs": 0.5840590000000001,
+      "error": null,
+      "feature": "nurbs_surface",
+      "id": "nurbs_surface.cylinder_area_01",
+      "maxRelativeError": 2.8271597168564594e-16,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "domain_is_natural": true,
+        "periodic_u": true,
+        "periodic_v": false,
+        "u0": 0.0,
+        "u1": 6.283185307179586
+      },
+      "elapsedMs": 0.009313,
+      "error": null,
+      "feature": "nurbs_surface",
+      "id": "nurbs_surface.cylinder_domain_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "point": [
+          1.2246467991473532e-16,
+          2.0,
+          5.0
+        ]
+      },
+      "elapsedMs": 0.00535,
+      "error": null,
+      "feature": "nurbs_surface",
+      "id": "nurbs_surface.cylinder_eval_01",
+      "maxRelativeError": 2.4492935982947065e-17,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "du": [
+          -2.0,
+          1.2246467991473532e-16,
+          0.0
+        ],
+        "dv": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "normal": [
+          6.123233995736766e-17,
+          1.0,
+          -0.0
+        ],
+        "point": [
+          1.2246467991473532e-16,
+          2.0,
+          5.0
+        ]
+      },
+      "elapsedMs": 0.006241999999999999,
+      "error": null,
+      "feature": "nurbs_surface",
+      "id": "nurbs_surface.cylinder_partials_01",
+      "maxRelativeError": 6.123233995736766e-17,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "domain_is_natural": false,
+        "periodic_u": false,
+        "periodic_v": false,
+        "u0": 2.0,
+        "u1": 5.0,
+        "v0": 0.0,
+        "v1": 1.0
+      },
+      "elapsedMs": 0.033686,
+      "error": null,
+      "feature": "nurbs_surface",
+      "id": "nurbs_surface.nurbs_domain_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 5.999999999999999
+      },
+      "elapsedMs": 0.226193,
+      "error": null,
+      "feature": "nurbs_surface",
+      "id": "nurbs_surface.plane_area_01",
+      "maxRelativeError": 1.4802973661668753e-16,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "domain_is_natural": true,
+        "periodic_u": false,
+        "periodic_v": false
+      },
+      "elapsedMs": 0.0040620000000000005,
+      "error": null,
+      "feature": "nurbs_surface",
+      "id": "nurbs_surface.plane_domain_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "point": [
+          3.0,
+          5.0,
+          3.0
+        ]
+      },
+      "elapsedMs": 0.004458,
+      "error": null,
+      "feature": "nurbs_surface",
+      "id": "nurbs_surface.plane_eval_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 50.2654824574367
+      },
+      "elapsedMs": 11.359677,
+      "error": null,
+      "feature": "nurbs_surface",
+      "id": "nurbs_surface.sphere_area_01",
+      "maxRelativeError": 1.4135798584282297e-16,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "domain_is_natural": true,
+        "periodic_u": true,
+        "periodic_v": false,
+        "u0": 0.0,
+        "u1": 6.283185307179586,
+        "v0": -1.5707963267948966,
+        "v1": 1.5707963267948966
+      },
+      "elapsedMs": 0.016744000000000002,
+      "error": null,
+      "feature": "nurbs_surface",
+      "id": "nurbs_surface.sphere_domain_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "point": [
+          1.0,
+          1.7320508075688774,
+          0.9999999999999999
+        ]
+      },
+      "elapsedMs": 0.005745999999999999,
+      "error": null,
+      "feature": "nurbs_surface",
+      "id": "nurbs_surface.sphere_eval_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "normal": [
+          1.0,
+          0.0,
+          -0.0
+        ]
+      },
+      "elapsedMs": 0.020608,
+      "error": null,
+      "feature": "nurbs_surface",
+      "id": "nurbs_surface.sphere_normal_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 118.43525281307227
+      },
+      "elapsedMs": 61.879453,
+      "error": null,
+      "feature": "nurbs_surface",
+      "id": "nurbs_surface.torus_area_01",
+      "maxRelativeError": 2.3997677005226065e-16,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "point": [
+          2.4492935982947064e-16,
+          4.0,
+          0.0
+        ]
+      },
+      "elapsedMs": 0.017339,
+      "error": null,
+      "feature": "nurbs_surface",
+      "id": "nurbs_surface.torus_eval_01",
+      "maxRelativeError": 6.123233995736766e-17,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area_after": 7.0685834705770345,
+        "area_before": 12.566370614359172,
+        "curve_kind": "arc",
+        "distance_error_max": 3.885780586188048e-16,
+        "is_approximate": false,
+        "length_after": 9.42477796076938,
+        "length_before": 12.566370614359172,
+        "max_error": 0.0
+      },
+      "elapsedMs": 7.944491999999999,
+      "error": null,
+      "feature": "offset_curve",
+      "id": "offset_curve.circle_inward_01",
+      "maxRelativeError": 3.885780586188048e-16,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area_after": 22.902210444669592,
+        "area_before": 12.566370614359172,
+        "curve_kind": "arc",
+        "distance_error_max": 4.440892098500626e-16,
+        "is_approximate": false,
+        "length_after": 16.964600329384883,
+        "length_before": 12.566370614359172,
+        "max_error": 0.0
+      },
+      "elapsedMs": 8.258665,
+      "error": null,
+      "feature": "offset_curve",
+      "id": "offset_curve.circle_outward_01",
+      "maxRelativeError": 4.440892098500626e-16,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "curve_kind": "line",
+        "distance_error_max": 0.0,
+        "is_approximate": false,
+        "length_after": 4.0,
+        "length_before": 4.0,
+        "max_error": 0.0
+      },
+      "elapsedMs": 0.386698,
+      "error": null,
+      "feature": "offset_curve",
+      "id": "offset_curve.line_left_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "curve_kind": "nurbs",
+        "distance_error_max": 3.3306690738754696e-16,
+        "is_approximate": true,
+        "length_after": 3.000000000000001,
+        "length_before": 3.0000000000000004,
+        "max_error": 4.577566798522237e-16
+      },
+      "elapsedMs": 1001.054439,
+      "error": null,
+      "feature": "offset_curve",
+      "id": "offset_curve.nurbs_line_01",
+      "maxRelativeError": 0.001999999999999667,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "curve_kind": "polyline",
+        "distance_error_max": 0.0,
+        "is_approximate": false,
+        "length_after": 5.0,
+        "length_before": 7.0,
+        "max_error": 0.0
+      },
+      "elapsedMs": 0.604965,
+      "error": null,
+      "feature": "offset_curve",
+      "id": "offset_curve.open_polyline_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "curve_kind": "arc",
+        "distance_error_max": 3.885780586188048e-16,
+        "is_approximate": false,
+        "length_after": 2.356194490192345,
+        "length_before": 3.141592653589793,
+        "max_error": 0.0
+      },
+      "elapsedMs": 3.090411,
+      "error": null,
+      "feature": "offset_curve",
+      "id": "offset_curve.quarter_arc_01",
+      "maxRelativeError": 3.885780586188048e-16,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area_after": 2.0000000000000018,
+        "area_before": 6.000000000000001,
+        "curve_kind": "polyline",
+        "distance_error_max": 4.440892098500626e-16,
+        "is_approximate": false,
+        "length_after": 6.000000000000002,
+        "length_before": 10.0,
+        "max_error": 0.0
+      },
+      "elapsedMs": 1.108771,
+      "error": null,
+      "feature": "offset_curve",
+      "id": "offset_curve.rectangle_inward_01",
+      "maxRelativeError": 8.881784197001252e-16,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area_after": 12.000000000000004,
+        "area_before": 6.000000000000001,
+        "curve_kind": "polyline",
+        "distance_error_max": 0.4718253158075507,
+        "is_approximate": false,
+        "length_after": 14.0,
+        "length_before": 10.0,
+        "max_error": 0.0
+      },
+      "elapsedMs": 4.908574,
+      "error": null,
+      "feature": "offset_curve",
+      "id": "offset_curve.rectangle_outward_01",
+      "maxRelativeError": 2.9605947323337506e-16,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "kind": "arc",
+        "periodic": true,
+        "u0": 0.0,
+        "u1": 6.283185307179586
+      },
+      "elapsedMs": 0.012086999999999999,
+      "error": null,
+      "feature": "parameterization",
+      "id": "parameterization.curve_domain_arc_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "kind": "line",
+        "periodic": false,
+        "u0": 0.0,
+        "u1": 1.0
+      },
+      "elapsedMs": 0.0046559999999999995,
+      "error": null,
+      "feature": "parameterization",
+      "id": "parameterization.curve_domain_line_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "kind": "nurbs",
+        "periodic": false,
+        "u0": 2.0,
+        "u1": 5.0
+      },
+      "elapsedMs": 0.019023,
+      "error": null,
+      "feature": "parameterization",
+      "id": "parameterization.curve_domain_nurbs_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "domain_is_natural": false,
+        "point": [
+          0.5,
+          0.0,
+          0.0
+        ],
+        "u0": 0.0,
+        "u1": 1.0
+      },
+      "elapsedMs": 0.020113,
+      "error": null,
+      "feature": "parameterization",
+      "id": "parameterization.normalize_curve_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "point": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "u0": -1.0,
+        "u1": 3.0
+      },
+      "elapsedMs": 0.016249,
+      "error": null,
+      "feature": "parameterization",
+      "id": "parameterization.reparameterize_curve_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "point": [
+          0.5,
+          0.5,
+          0.0
+        ],
+        "u0": 0.0,
+        "u1": 1.0,
+        "v0": 0.0,
+        "v1": 2.0
+      },
+      "elapsedMs": 0.038244,
+      "error": null,
+      "feature": "parameterization",
+      "id": "parameterization.reparameterize_surface_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "domain_is_natural": false,
+        "periodic_u": false,
+        "periodic_v": false,
+        "u0": 2.0,
+        "u1": 5.0,
+        "v0": 0.0,
+        "v1": 1.0
+      },
+      "elapsedMs": 0.044088999999999996,
+      "error": null,
+      "feature": "parameterization",
+      "id": "parameterization.surface_domain_nurbs_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 0.5,
+        "loop_u_max": 1.0,
+        "loop_u_min": 0.0,
+        "loop_v_max": 0.5,
+        "natural_u0": 0.0,
+        "natural_u1": 1.0
+      },
+      "elapsedMs": 0.35964999999999997,
+      "error": null,
+      "feature": "parameterization",
+      "id": "parameterization.trimmed_face_domain_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 11.44040072788426,
+        "closed": true,
+        "face_count": 3,
+        "naked_edges": 0,
+        "solid": true,
+        "volume": 2.4674011002723404
+      },
+      "elapsedMs": 54.696666,
+      "error": null,
+      "feature": "pipe",
+      "id": "pipe.arc_capped_01",
+      "maxRelativeError": 4.658115257459421e-16,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 118.43525281307235,
+        "closed": true,
+        "face_count": 1,
+        "naked_edges": 0,
+        "solid": true,
+        "volume": 59.217626406536134
+      },
+      "elapsedMs": 303.229821,
+      "error": null,
+      "feature": "pipe",
+      "id": "pipe.circle_torus_01",
+      "maxRelativeError": 4.799535401045213e-16,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 25.13274122871834,
+        "closed": true,
+        "face_count": 1,
+        "naked_edges": 0,
+        "solid": true,
+        "volume": 9.424777960769381
+      },
+      "elapsedMs": 1.169505,
+      "error": null,
+      "feature": "pipe",
+      "id": "pipe.line_capped_01",
+      "maxRelativeError": 1.884773144570973e-16,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 18.849555921538755,
+        "closed": false,
+        "face_count": 1,
+        "naked_edges": 2,
+        "solid": false
+      },
+      "elapsedMs": 0.152182,
+      "error": null,
+      "feature": "pipe",
+      "id": "pipe.line_open_01",
+      "maxRelativeError": 1.884773144570973e-16,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 39.47841760435744,
+        "closed": true,
+        "face_count": 1,
+        "naked_edges": 0,
+        "solid": true,
+        "volume": 7.89568352087149
+      },
+      "elapsedMs": 322.590067,
+      "error": null,
+      "feature": "pipe",
+      "id": "pipe.nurbs_circle_torus_01",
+      "maxRelativeError": 3.374673328859915e-16,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "error_code": "pipe.sharp-corner"
+      },
+      "elapsedMs": 0.049539,
+      "error": "pipe.sharp-corner: 折线 rail 存在非共线拐点（G0），圆管需要 miter/圆角；请改用 Arc/NURBS 曲线",
+      "feature": "pipe",
+      "id": "pipe.sharp_corner_rejected_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "期望错误 pipe.sharp-corner，实际 pipe.sharp-corner: 折线 rail 存在非共线拐点（G0），圆管需要 miter/圆角；请改用 Arc/NURBS 曲线",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 78.03855770264161,
+        "closed": true,
+        "face_count": 1,
+        "naked_edges": 0,
+        "solid": true,
+        "volume": 19.50507055675526
+      },
+      "elapsedMs": 10787.841737,
+      "error": null,
+      "feature": "pipe",
+      "id": "pipe.stadium_rail_01",
+      "maxRelativeError": 0.0006007659000265766,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 22.923238102038823,
+        "closed": true,
+        "face_count": 1,
+        "naked_edges": 0,
+        "solid": true,
+        "volume": 7.330382858376187
+      },
+      "elapsedMs": 1.483484,
+      "error": null,
+      "feature": "pipe",
+      "id": "pipe.variable_radius_01",
+      "maxRelativeError": 4.846559514611074e-16,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 51.999999999999986,
+        "closed": true,
+        "face_count": 3,
+        "naked_edges": 0,
+        "solid": true,
+        "volume": 24.00000000000001
+      },
+      "elapsedMs": 1.519728,
+      "error": null,
+      "feature": "sew_cap",
+      "id": "sew_cap.cap_extruded_box_01",
+      "maxRelativeError": 4.440892098500626e-16,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 87.96459430051421,
+        "closed": true,
+        "face_count": 3,
+        "naked_edges": 0,
+        "solid": true,
+        "volume": 62.831853071795855
+      },
+      "elapsedMs": 7420.611033,
+      "error": null,
+      "feature": "sew_cap",
+      "id": "sew_cap.cap_extruded_cylinder_01",
+      "maxRelativeError": 1.1308638867425837e-16,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 17.19615242270663,
+        "closed": true,
+        "face_count": 3,
+        "naked_edges": 0,
+        "solid": true,
+        "volume": 5.196152422706632
+      },
+      "elapsedMs": 1.529009,
+      "error": null,
+      "feature": "sew_cap",
+      "id": "sew_cap.cap_extruded_hexagon_01",
+      "maxRelativeError": 2.0659933637883587e-16,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 40.42220510185596,
+        "closed": true,
+        "face_count": 3,
+        "naked_edges": 0,
+        "solid": true,
+        "volume": 12.000000000000005
+      },
+      "elapsedMs": 0.933661,
+      "error": null,
+      "feature": "sew_cap",
+      "id": "sew_cap.cap_extruded_triangle_01",
+      "maxRelativeError": 4.440892098500626e-16,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 6.0,
+        "closed": true,
+        "face_count": 6,
+        "naked_edges": 0,
+        "solid": true,
+        "volume": 0.9999999999999999
+      },
+      "elapsedMs": 0.970199,
+      "error": null,
+      "feature": "sew_cap",
+      "id": "sew_cap.sew_exploded_box_01",
+      "maxRelativeError": 1.1102230246251565e-16,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "bounded_first": true,
+        "closed_first": true,
+        "curve_count": 1,
+        "kind_first": "circle",
+        "length": 6.283027602288577,
+        "max_distance": 8.95090418262362e-16,
+        "points": [
+          [
+            1.0,
+            0.0,
+            2.0
+          ]
+        ],
+        "supported": true,
+        "warnings_nonempty": false
+      },
+      "elapsedMs": 0.510452,
+      "error": null,
+      "feature": "surface_surface",
+      "id": "surface_surface.cylinder_plane_circle_01",
+      "maxRelativeError": 0.00002509951295389912,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "bounded_first": true,
+        "closed_first": true,
+        "curve_count": 1,
+        "kind_first": "sampled",
+        "length": 6.282136956685484,
+        "max_distance": 2.220446049250313e-15,
+        "points": [
+          [
+            1.0,
+            -2.4492935982947064e-16,
+            1.0000000000000002
+          ]
+        ],
+        "supported": true,
+        "warnings_nonempty": true
+      },
+      "elapsedMs": 32.863098,
+      "error": null,
+      "feature": "surface_surface",
+      "id": "surface_surface.nurbs_cylinder_plane_01",
+      "maxRelativeError": 0.00016685016322918388,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "bounded_first": false,
+        "closed_first": false,
+        "curve_count": 0,
+        "kind_first": "none",
+        "length": 0.0,
+        "max_distance": 0.0,
+        "points": [],
+        "supported": true,
+        "warnings_nonempty": true
+      },
+      "elapsedMs": 0.019049999999999997,
+      "error": null,
+      "feature": "surface_surface",
+      "id": "surface_surface.plane_plane_coincident_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "bounded_first": false,
+        "closed_first": false,
+        "curve_count": 1,
+        "kind_first": "line",
+        "length": 1.0,
+        "max_distance": 0.0,
+        "points": [
+          [
+            0.0,
+            0.0,
+            0.0
+          ]
+        ],
+        "supported": true,
+        "warnings_nonempty": false
+      },
+      "elapsedMs": 0.01866,
+      "error": null,
+      "feature": "surface_surface",
+      "id": "surface_surface.plane_plane_line_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "bounded_first": false,
+        "closed_first": false,
+        "curve_count": 0,
+        "kind_first": "none",
+        "length": 0.0,
+        "max_distance": 0.0,
+        "points": [],
+        "supported": true,
+        "warnings_nonempty": true
+      },
+      "elapsedMs": 0.014654,
+      "error": null,
+      "feature": "surface_surface",
+      "id": "surface_surface.plane_plane_parallel_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "bounded_first": true,
+        "closed_first": true,
+        "curve_count": 1,
+        "kind_first": "circle",
+        "length": 10.88252303252152,
+        "max_distance": 1.6011864169946884e-15,
+        "points": [
+          [
+            1.7320508075688772,
+            0.0,
+            1.0
+          ]
+        ],
+        "supported": true,
+        "warnings_nonempty": false
+      },
+      "elapsedMs": 0.33118200000000003,
+      "error": null,
+      "feature": "surface_surface",
+      "id": "surface_surface.sphere_plane_circle_01",
+      "maxRelativeError": 0.00002509951294979857,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "bounded_first": false,
+        "closed_first": false,
+        "curve_count": 0,
+        "kind_first": "none",
+        "length": 0.0,
+        "max_distance": 0.0,
+        "points": [],
+        "supported": true,
+        "warnings_nonempty": true
+      },
+      "elapsedMs": 0.013091,
+      "error": null,
+      "feature": "surface_surface",
+      "id": "surface_surface.sphere_plane_no_hit_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "bounded_first": false,
+        "closed_first": false,
+        "curve_count": 0,
+        "kind_first": "none",
+        "length": 0.0,
+        "max_distance": 0.0,
+        "points": [],
+        "supported": true,
+        "warnings_nonempty": true
+      },
+      "elapsedMs": 0.009672,
+      "error": null,
+      "feature": "surface_surface",
+      "id": "surface_surface.sphere_plane_tangent_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "bounded_first": true,
+        "closed_first": true,
+        "curve_count": 1,
+        "kind_first": "circle",
+        "length": 12.167030633712663,
+        "max_distance": 2.2289299864601655e-15,
+        "points": [
+          [
+            0.5,
+            1.9364916731037085,
+            0.0
+          ]
+        ],
+        "supported": true,
+        "warnings_nonempty": false
+      },
+      "elapsedMs": 0.381593,
+      "error": null,
+      "feature": "surface_surface",
+      "id": "surface_surface.sphere_sphere_circle_01",
+      "maxRelativeError": 0.000025099512947778526,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 5.141227141234991,
+        "closed": true,
+        "face_count": 3,
+        "naked_edges": 0,
+        "solid": true,
+        "volume": 0.7852519596803532
+      },
+      "elapsedMs": 369.11636799999997,
+      "error": null,
+      "feature": "sweep",
+      "id": "sweep.rail_revolve_quarter_01",
+      "maxRelativeError": 0.00014620371709506141,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 9.23015533828264,
+        "closed": true,
+        "face_count": 3,
+        "naked_edges": 0,
+        "solid": true,
+        "volume": 1.8321360797612205
+      },
+      "elapsedMs": 424.10122,
+      "error": null,
+      "feature": "sweep",
+      "id": "sweep.rail_revolve_radial_scale_01",
+      "maxRelativeError": 0.00025081081941044696,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 59.10748740681885,
+        "closed": true,
+        "face_count": 1,
+        "naked_edges": 0,
+        "solid": true,
+        "volume": 14.760349523711895
+      },
+      "elapsedMs": 3183.558488,
+      "error": null,
+      "feature": "sweep",
+      "id": "sweep.sweep1_circle_closed_rail_01",
+      "maxRelativeError": 0.002975943521929429,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 25.132741228718356,
+        "closed": true,
+        "face_count": 3,
+        "naked_edges": 0,
+        "solid": true,
+        "volume": 9.424777960769381
+      },
+      "elapsedMs": 100.46671599999999,
+      "error": null,
+      "feature": "sweep",
+      "id": "sweep.sweep1_circle_line_01",
+      "maxRelativeError": 4.240739575284689e-16,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 59.106784992259485,
+        "closed": true,
+        "face_count": 1,
+        "naked_edges": 0,
+        "solid": true,
+        "volume": 14.760068526817571
+      },
+      "elapsedMs": 2985.856365,
+      "error": null,
+      "feature": "sweep",
+      "id": "sweep.sweep1_nurbs_rail_01",
+      "maxRelativeError": 0.002994924147217887,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 17.999999999999996,
+        "closed": true,
+        "face_count": 3,
+        "naked_edges": 0,
+        "solid": true,
+        "volume": 4.000000000000001
+      },
+      "elapsedMs": 4.477309,
+      "error": null,
+      "feature": "sweep",
+      "id": "sweep.sweep1_square_line_01",
+      "maxRelativeError": 2.220446049250313e-16,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 37.586921415405655,
+        "closed": false,
+        "face_count": 1,
+        "naked_edges": 2,
+        "solid": false
+      },
+      "elapsedMs": 37.875727,
+      "error": null,
+      "feature": "sweep",
+      "id": "sweep.sweep2_annulus_01",
+      "maxRelativeError": 0.0029759435219284427,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 31.415926535897942,
+        "closed": true,
+        "face_count": 3,
+        "naked_edges": 0,
+        "solid": true,
+        "volume": 12.566370614359162
+      },
+      "elapsedMs": 92.549735,
+      "error": null,
+      "feature": "sweep",
+      "id": "sweep.sweep2_cylinder_01",
+      "maxRelativeError": 8.481479150569378e-16,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 6.0,
+        "base_triangles": 12,
+        "boundary_edges": 0,
+        "bounds_diagonal": 1.7320508075688772,
+        "complete": true,
+        "degenerate_triangles": 0,
+        "non_manifold_edges": 0,
+        "refinement_level": 0,
+        "skipped_faces": 0,
+        "skipped_reasons": "",
+        "tessellated_faces": 6,
+        "triangles": 12,
+        "vertices": 8
+      },
+      "elapsedMs": 1.1303299999999998,
+      "error": null,
+      "feature": "tessellation",
+      "id": "tessellation.box_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 12.565109003738332,
+        "base_triangles": 32768,
+        "boundary_edges": 256,
+        "bounds_diagonal": 3.4641016151377544,
+        "complete": true,
+        "degenerate_triangles": 0,
+        "non_manifold_edges": 0,
+        "refinement_level": 7,
+        "skipped_faces": 0,
+        "skipped_reasons": "",
+        "tessellated_faces": 1,
+        "triangles": 32768,
+        "vertices": 16512
+      },
+      "elapsedMs": 928.077841,
+      "error": null,
+      "feature": "tessellation",
+      "id": "tessellation.cylinder_01",
+      "maxRelativeError": 0.0001003957832820014,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 12.561324627820591,
+        "base_triangles": 8192,
+        "boundary_edges": 128,
+        "bounds_diagonal": 3.4641016151377544,
+        "complete": true,
+        "degenerate_triangles": 0,
+        "non_manifold_edges": 0,
+        "refinement_level": 6,
+        "skipped_faces": 0,
+        "skipped_reasons": "",
+        "tessellated_faces": 1,
+        "triangles": 8192,
+        "vertices": 4160
+      },
+      "elapsedMs": 241.383241,
+      "error": null,
+      "feature": "tessellation",
+      "id": "tessellation.cylinder_coarse_01",
+      "maxRelativeError": 0.0004015468501952011,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 1.0,
+        "base_triangles": 2,
+        "boundary_edges": 4,
+        "bounds_diagonal": 1.4142135623730951,
+        "complete": true,
+        "degenerate_triangles": 0,
+        "non_manifold_edges": 0,
+        "refinement_level": 0,
+        "skipped_faces": 0,
+        "skipped_reasons": "",
+        "tessellated_faces": 1,
+        "triangles": 2,
+        "vertices": 4
+      },
+      "elapsedMs": 5.965370999999999,
+      "error": null,
+      "feature": "tessellation",
+      "id": "tessellation.plane_face_01",
+      "maxRelativeError": 0.0,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 12.562901523138583,
+        "base_triangles": 32768,
+        "boundary_edges": 0,
+        "bounds_diagonal": 3.4641016151377544,
+        "complete": true,
+        "degenerate_triangles": 0,
+        "non_manifold_edges": 0,
+        "refinement_level": 7,
+        "skipped_faces": 0,
+        "skipped_reasons": "",
+        "tessellated_faces": 1,
+        "triangles": 32512,
+        "vertices": 16258
+      },
+      "elapsedMs": 873.756967,
+      "error": null,
+      "feature": "tessellation",
+      "id": "tessellation.sphere_01",
+      "maxRelativeError": 0.0002760615078967378,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    },
+    {
+      "actual": {
+        "area": 118.42484884078895,
+        "base_triangles": 131072,
+        "boundary_edges": 0,
+        "bounds_diagonal": 11.489125293076057,
+        "complete": true,
+        "degenerate_triangles": 0,
+        "non_manifold_edges": 0,
+        "refinement_level": 8,
+        "skipped_faces": 0,
+        "skipped_reasons": "",
+        "tessellated_faces": 1,
+        "triangles": 131072,
+        "vertices": 65536
+      },
+      "elapsedMs": 3905.754208,
+      "error": null,
+      "feature": "tessellation",
+      "id": "tessellation.torus_01",
+      "maxRelativeError": 0.00008784523219419059,
+      "mismatches": [],
+      "reason": "",
+      "status": "pass"
+    }
+  ],
+  "casesDir": "/home/zhuoju36/software-automation/geom-rs/crates/geom-adv/../../tests/corpus/cases",
+  "elapsedMs": 36895.849286000004,
+  "error": 0,
+  "fail": 0,
+  "features": {
+    "blend": {
+      "error": 0,
+      "fail": 0,
+      "na": 0,
+      "pass": 10,
+      "passRate": 1.0
+    },
+    "boolean": {
+      "error": 0,
+      "fail": 0,
+      "na": 0,
+      "pass": 9,
+      "passRate": 1.0
+    },
+    "construct": {
+      "error": 0,
+      "fail": 0,
+      "na": 0,
+      "pass": 8,
+      "passRate": 1.0
+    },
+    "curve_surface": {
+      "error": 0,
+      "fail": 0,
+      "na": 0,
+      "pass": 10,
+      "passRate": 1.0
+    },
+    "face_edit": {
+      "error": 0,
+      "fail": 0,
+      "na": 0,
+      "pass": 8,
+      "passRate": 1.0
+    },
+    "io_3dm": {
+      "error": 0,
+      "fail": 0,
+      "na": 1,
+      "pass": 6,
+      "passRate": 1.0
+    },
+    "nurbs_curve": {
+      "error": 0,
+      "fail": 0,
+      "na": 0,
+      "pass": 14,
+      "passRate": 1.0
+    },
+    "nurbs_surface": {
+      "error": 0,
+      "fail": 0,
+      "na": 0,
+      "pass": 17,
+      "passRate": 1.0
+    },
+    "offset_curve": {
+      "error": 0,
+      "fail": 0,
+      "na": 0,
+      "pass": 8,
+      "passRate": 1.0
+    },
+    "parameterization": {
+      "error": 0,
+      "fail": 0,
+      "na": 0,
+      "pass": 8,
+      "passRate": 1.0
+    },
+    "pipe": {
+      "error": 0,
+      "fail": 0,
+      "na": 0,
+      "pass": 8,
+      "passRate": 1.0
+    },
+    "sew_cap": {
+      "error": 0,
+      "fail": 0,
+      "na": 0,
+      "pass": 5,
+      "passRate": 1.0
+    },
+    "surface_surface": {
+      "error": 0,
+      "fail": 0,
+      "na": 0,
+      "pass": 9,
+      "passRate": 1.0
+    },
+    "sweep": {
+      "error": 0,
+      "fail": 0,
+      "na": 0,
+      "pass": 8,
+      "passRate": 1.0
+    },
+    "tessellation": {
+      "error": 0,
+      "fail": 0,
+      "na": 0,
+      "pass": 6,
+      "passRate": 1.0
+    }
+  },
+  "generatedBy": "cargo run -p geom-adv --example corpus_runner",
+  "maxRelativeError": 0.006031056133701604,
+  "mode": "full",
+  "na": 1,
+  "pass": 134,
+  "passRate": 1.0,
+  "schema": "geom-corpus-report/v1",
+  "total": 135
+}

@@ -1,0 +1,43 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "face_edit.trim_half_01",
+ "feature": "face_edit",
+ "op": "trim_face",
+ "params": {
+  "solid": {
+   "kind": "plane_rect",
+   "u": 1.0,
+   "v": 1.0
+  },
+  "curve": {
+   "kind": "line",
+   "start": [
+    0,
+    0.5,
+    0
+   ],
+   "end": [
+    1,
+    0.5,
+    0
+   ]
+  },
+  "side": "right"
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "area": 0.5,
+   "face_count": 1
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "用 y=0.5 直线把单位平面面裁一半，保留一侧面积 0.5。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case face_edit.trim_half_01"
+}

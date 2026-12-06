@@ -1,0 +1,38 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "nurbs_surface.sphere_domain_01",
+ "feature": "nurbs_surface",
+ "op": "surface_domain",
+ "params": {
+  "surface": {
+   "kind": "sphere",
+   "center": [
+    0,
+    0,
+    0
+   ],
+   "radius": 2.0
+  }
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "u0": 0.0,
+   "u1": 6.283185307179586,
+   "v0": -1.5707963267948966,
+   "v1": 1.5707963267948966,
+   "periodic_u": true,
+   "periodic_v": false,
+   "domain_is_natural": true
+  }
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "球自然域 [0,2π]×[-π/2,π/2]，u 周期。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case nurbs_surface.sphere_domain_01"
+}

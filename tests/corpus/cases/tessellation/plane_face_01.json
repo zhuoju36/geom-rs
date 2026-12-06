@@ -1,0 +1,56 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "tessellation.plane_face_01",
+ "feature": "tessellation",
+ "op": "tessellation",
+ "params": {
+  "solid": {
+   "kind": "uv_face",
+   "surface": {
+    "kind": "plane",
+    "origin": [
+     0,
+     0,
+     0
+    ],
+    "normal": [
+     0,
+     0,
+     1
+    ],
+    "x_axis": [
+     1,
+     0,
+     0
+    ]
+   },
+   "u_range": [
+    0.0,
+    1.0
+   ],
+   "v_range": [
+    0.0,
+    1.0
+   ]
+  },
+  "deflection": 0.01
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "area": 1.0,
+   "boundary_edges@min": 1,
+   "complete": true,
+   "skipped_faces": 0
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "单张平面面片三角化：面积 1，存在边界边（开放面）。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case tessellation.plane_face_01"
+}

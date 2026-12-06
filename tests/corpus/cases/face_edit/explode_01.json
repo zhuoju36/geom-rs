@@ -1,0 +1,38 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "face_edit.explode_01",
+ "feature": "face_edit",
+ "op": "explode",
+ "params": {
+  "solid": {
+   "kind": "box",
+   "min": [
+    0,
+    0,
+    0
+   ],
+   "max": [
+    1,
+    1,
+    1
+   ]
+  }
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "part_count": 6,
+   "total_area": 6.0,
+   "all_single_face": true
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "单位盒子炸开成 6 个单面 Brep，面积和 6。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case face_edit.explode_01"
+}

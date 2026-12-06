@@ -1,0 +1,38 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "nurbs_surface.sphere_normal_01",
+ "feature": "nurbs_surface",
+ "op": "surface_normal",
+ "params": {
+  "surface": {
+   "kind": "sphere",
+   "center": [
+    0,
+    0,
+    0
+   ],
+   "radius": 2.0
+  },
+  "u": 0.0,
+  "v": 0.0
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "normal": [
+    1,
+    0,
+    0
+   ]
+  }
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "球面赤道点的外法向 = 径向。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case nurbs_surface.sphere_normal_01"
+}

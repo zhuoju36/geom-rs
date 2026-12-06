@@ -1,0 +1,54 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "offset_curve.open_polyline_01",
+ "feature": "offset_curve",
+ "op": "offset_curve",
+ "params": {
+  "curve": {
+   "kind": "polyline",
+   "points": [
+    [
+     0,
+     0,
+     0
+    ],
+    [
+     4,
+     0,
+     0
+    ],
+    [
+     4,
+     3,
+     0
+    ]
+   ],
+   "closed": false
+  },
+  "side": "left",
+  "distance": 1.0,
+  "plane_normal": [
+   0,
+   0,
+   1
+  ]
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "length_before": 7.0,
+   "length_after": 5.0,
+   "curve_kind": "polyline",
+   "is_approximate": false
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "L 形开放折线 (0,0)→(4,0)→(4,3) 左偏 1：内角斜接后 3+2=5。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case offset_curve.open_polyline_01"
+}

@@ -1,0 +1,47 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "parameterization.curve_domain_arc_01",
+ "feature": "parameterization",
+ "op": "curve_domain",
+ "params": {
+  "curve": {
+   "kind": "arc",
+   "center": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "radius": 2.0,
+   "normal": [
+    0,
+    0,
+    1
+   ],
+   "x_axis": [
+    1,
+    0,
+    0
+   ],
+   "start_angle": 0.0,
+   "end_angle": 6.283185307179586
+  }
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "u0": 0.0,
+   "u1": 6.283185307179586,
+   "periodic": true,
+   "kind": "arc"
+  }
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "整圆角度域 [0,2π]，周期。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case parameterization.curve_domain_arc_01"
+}

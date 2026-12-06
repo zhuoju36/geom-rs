@@ -1,0 +1,56 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "sew_cap.cap_extruded_triangle_01",
+ "feature": "sew_cap",
+ "op": "cap_boundaries",
+ "params": {
+  "solid": {
+   "kind": "extrude_surface",
+   "profile": {
+    "kind": "polyline",
+    "points": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      2,
+      0,
+      0
+     ],
+     [
+      0,
+      3,
+      0
+     ]
+    ],
+    "closed": true
+   },
+   "vector": [
+    0,
+    0,
+    4
+   ]
+  }
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "volume": 12.0,
+   "area": 40.42220510185596,
+   "naked_edges": 0,
+   "closed": true,
+   "solid": true
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "开口三棱柱侧面封盖：V=底面积 3×高 4=12，A=2 端盖 6 + 周长×4，周长=2+3+√13。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case sew_cap.cap_extruded_triangle_01"
+}

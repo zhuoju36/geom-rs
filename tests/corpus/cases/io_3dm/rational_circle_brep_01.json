@@ -1,0 +1,28 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "io_3dm.rational_circle_brep_01",
+ "feature": "io_3dm",
+ "op": "faces_only_import",
+ "params": {
+  "fixture": "three_dm/rational-circle-faces-only.json"
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "faces": 1,
+   "curves": 2,
+   "topology_complete": true,
+   "edges": 1,
+   "gaps": 0
+  }
+ },
+ "tolerance": {
+  "relative": 0.0,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "有理二次整圆盘 Brep（sidecar topology 行）：1 面 1 条闭合边，2 条曲线（3D 边 + 2D pcurve）。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case io_3dm.rational_circle_brep_01"
+}

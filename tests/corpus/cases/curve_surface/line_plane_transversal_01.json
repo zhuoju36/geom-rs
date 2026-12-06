@@ -1,0 +1,64 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "curve_surface.line_plane_transversal_01",
+ "feature": "curve_surface",
+ "op": "cs_intersection",
+ "params": {
+  "curve": {
+   "kind": "line",
+   "start": [
+    0,
+    0,
+    -1
+   ],
+   "end": [
+    0,
+    0,
+    1
+   ]
+  },
+  "surface": {
+   "kind": "plane",
+   "origin": [
+    0,
+    0,
+    0
+   ],
+   "normal": [
+    0,
+    0,
+    1
+   ],
+   "x_axis": [
+    1,
+    0,
+    0
+   ]
+  }
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "hit_count": 1,
+   "points": [
+    [
+     0,
+     0,
+     0
+    ]
+   ],
+   "residual": 0.0,
+   "transverse_first": true,
+   "warnings_nonempty": false
+  }
+ },
+ "tolerance": {
+  "relative": 1e-07,
+  "absolute": 1e-09
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "穿过 z=0 平面的竖直线，1 个横截交点。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case curve_surface.line_plane_transversal_01"
+}

@@ -1,0 +1,44 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "nurbs_surface.cylinder_domain_01",
+ "feature": "nurbs_surface",
+ "op": "surface_domain",
+ "params": {
+  "surface": {
+   "kind": "cylinder",
+   "origin": [
+    0,
+    0,
+    0
+   ],
+   "axis": [
+    0,
+    0,
+    1
+   ],
+   "x_axis": [
+    1,
+    0,
+    0
+   ],
+   "radius": 1.5
+  }
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "periodic_u": true,
+   "periodic_v": false,
+   "domain_is_natural": true
+  }
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "圆柱 v 方向无界（不比较数值域），u 周期、自然域。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case nurbs_surface.cylinder_domain_01"
+}

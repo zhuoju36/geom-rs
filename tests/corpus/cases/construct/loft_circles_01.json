@@ -1,0 +1,70 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "construct.loft_circles_01",
+ "feature": "construct",
+ "op": "loft_solid",
+ "params": {
+  "sections": [
+   {
+    "kind": "arc",
+    "center": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "radius": 1.0,
+    "normal": [
+     0,
+     0,
+     1
+    ],
+    "x_axis": [
+     1,
+     0,
+     0
+    ],
+    "start_angle": 0.0,
+    "end_angle": 6.283185307179586
+   },
+   {
+    "kind": "arc",
+    "center": [
+     0,
+     0,
+     2
+    ],
+    "radius": 2.0,
+    "normal": [
+     0,
+     0,
+     1
+    ],
+    "x_axis": [
+     1,
+     0,
+     0
+    ],
+    "start_angle": 0.0,
+    "end_angle": 6.283185307179586
+   }
+  ]
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "volume": 14.660765716752367,
+   "naked_edges": 0,
+   "closed": true,
+   "solid": true
+  }
+ },
+ "tolerance": {
+  "relative": 0.01,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "圆 r=1→2、间距 2 的直纹放样：解析圆台V=14π/3。loft 把 Arc 截面按 33 站均匀重采样成多边形再直纹，体积比解析圆台小 0.6%（(33/2π)·sin(2π/33) 的多边形面积比），属表示差异，1e-2 容差。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case construct.loft_circles_01"
+}

@@ -1,0 +1,27 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "io_3dm.typed_curves_01",
+ "feature": "io_3dm",
+ "op": "import_typed",
+ "params": {
+  "fixture": "three_dm/typed-line-brep.ndjson"
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "line_curves": 72,
+   "nurbs_curves": 0,
+   "polyline_curves": 0,
+   "warnings_nonempty": true
+  }
+ },
+ "tolerance": {
+  "relative": 0.0,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "typedCurve=line 的 24 条 3D 边 + 48 条直线裁剪 pcurve 都被识别成 typed Line（共 72）；上游容差 warning 保留。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case io_3dm.typed_curves_01"
+}

@@ -1,0 +1,74 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "sweep.sweep2_cylinder_01",
+ "feature": "sweep",
+ "op": "sweep2",
+ "params": {
+  "profile": {
+   "kind": "arc",
+   "center": [
+    1,
+    0,
+    0
+   ],
+   "radius": 1.0,
+   "normal": [
+    0,
+    0,
+    1
+   ],
+   "x_axis": [
+    1,
+    0,
+    0
+   ],
+   "start_angle": 0.0,
+   "end_angle": 6.283185307179586
+  },
+  "rail1": {
+   "kind": "line",
+   "start": [
+    0,
+    0,
+    0
+   ],
+   "end": [
+    0,
+    0,
+    4
+   ]
+  },
+  "rail2": {
+   "kind": "line",
+   "start": [
+    2,
+    0,
+    0
+   ],
+   "end": [
+    2,
+    0,
+    4
+   ]
+  }
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "volume": 12.566370614359172,
+   "area": 31.41592653589793,
+   "naked_edges": 0,
+   "closed": true,
+   "solid": true
+  }
+ },
+ "tolerance": {
+  "relative": 0.005,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "直径贴合两条平行轨的闭合圆截面：双轨圆柱 V=πr²L、A=2πrL+2πr²。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case sweep.sweep2_cylinder_01"
+}

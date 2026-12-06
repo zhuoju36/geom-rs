@@ -1,0 +1,57 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "blend.fillet_variable_01",
+ "feature": "blend",
+ "op": "fillet_variable",
+ "params": {
+  "solid": {
+   "kind": "box",
+   "min": [
+    0,
+    0,
+    0
+   ],
+   "max": [
+    1,
+    1,
+    1
+   ]
+  },
+  "edges": [
+   {
+    "from": [
+     1,
+     1,
+     0
+    ],
+    "to": [
+     1,
+     1,
+     1
+    ]
+   }
+  ],
+  "r0": 0.1,
+  "r1": 0.3
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "volume": 0.9907005870805561,
+   "area": 5.893264717006899,
+   "naked_edges": 0,
+   "nurbs_faces": 1,
+   "closed": true,
+   "solid": true
+  }
+ },
+ "tolerance": {
+  "relative": 1e-06,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "单位盒单边变半径圆角 r:0.1→0.3：V=1−(1−π/4)∫r²，面积用斜圆锥解析积分（400² 采样独立求值）。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case blend.fillet_variable_01"
+}

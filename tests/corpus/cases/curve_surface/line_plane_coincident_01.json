@@ -1,0 +1,56 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "curve_surface.line_plane_coincident_01",
+ "feature": "curve_surface",
+ "op": "cs_intersection",
+ "params": {
+  "curve": {
+   "kind": "line",
+   "start": [
+    0,
+    0,
+    0
+   ],
+   "end": [
+    1,
+    0,
+    0
+   ]
+  },
+  "surface": {
+   "kind": "plane",
+   "origin": [
+    0,
+    0,
+    0
+   ],
+   "normal": [
+    0,
+    0,
+    1
+   ],
+   "x_axis": [
+    1,
+    0,
+    0
+   ]
+  }
+ },
+ "reference": {
+  "kind": "behavior",
+  "values": {
+   "hit_count": 0,
+   "warnings_nonempty": true
+  }
+ },
+ "tolerance": {
+  "relative": 1e-07,
+  "absolute": 1e-09
+ },
+ "tags": [
+  "fast",
+  "known-limitation"
+ ],
+ "notes": "曲线整体落在曲面上：文档限制为“只枚举横截/相切点，重合不返回连续交线”，显式给 warning，不伪造交点。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case curve_surface.line_plane_coincident_01"
+}

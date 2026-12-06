@@ -1,0 +1,43 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "pipe.variable_radius_01",
+ "feature": "pipe",
+ "op": "pipe_curve",
+ "params": {
+  "rail": {
+   "kind": "line",
+   "start": [
+    0,
+    0,
+    0
+   ],
+   "end": [
+    0,
+    0,
+    4
+   ]
+  },
+  "radius": 0.5,
+  "radius_end": 1.0,
+  "caps": true
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "volume": 7.330382858376184,
+   "area": 22.923238102038823,
+   "naked_edges": 0,
+   "closed": true,
+   "solid": true
+  }
+ },
+ "tolerance": {
+  "relative": 1e-06,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "线性变半径 0.5→1 的圆台管：V=πh/3(r0²+r0r1+r1²)=7π/3，A=π(r0+r1)L+π(r0²+r1²)，L=√(4²+0.5²)=√16.25。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case pipe.variable_radius_01"
+}

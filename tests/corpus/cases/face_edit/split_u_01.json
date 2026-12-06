@@ -1,0 +1,33 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "face_edit.split_u_01",
+ "feature": "face_edit",
+ "op": "split_face",
+ "params": {
+  "solid": {
+   "kind": "plane_rect",
+   "u": 1.0,
+   "v": 1.0
+  },
+  "direction": "u",
+  "parameter": 0.4
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "area_a": 0.4,
+   "area_b": 0.6,
+   "face_count": 2,
+   "shares_edge": true
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "单位面沿 u=0.4 等参线切开：两块 0.4/0.6，共享切割边。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case face_edit.split_u_01"
+}

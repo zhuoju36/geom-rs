@@ -1,0 +1,52 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "surface_surface.sphere_plane_tangent_01",
+ "feature": "surface_surface",
+ "op": "ss_intersection",
+ "params": {
+  "first": {
+   "kind": "sphere",
+   "center": [
+    0,
+    0,
+    0
+   ],
+   "radius": 1.0
+  },
+  "second": {
+   "kind": "plane",
+   "origin": [
+    0,
+    0,
+    1
+   ],
+   "normal": [
+    0,
+    0,
+    1
+   ],
+   "x_axis": [
+    1,
+    0,
+    0
+   ]
+  }
+ },
+ "reference": {
+  "kind": "behavior",
+  "values": {
+   "curve_count": 0,
+   "warnings_nonempty": true
+  }
+ },
+ "tolerance": {
+  "relative": 1e-08,
+  "absolute": 1e-09
+ },
+ "tags": [
+  "fast",
+  "known-limitation"
+ ],
+ "notes": "球与切平面：相切点不枚举连续交线，只给 warning（文档限制）。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case surface_surface.sphere_plane_tangent_01"
+}

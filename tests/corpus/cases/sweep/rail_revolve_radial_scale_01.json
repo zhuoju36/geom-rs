@@ -1,0 +1,75 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "sweep.rail_revolve_radial_scale_01",
+ "feature": "sweep",
+ "op": "rail_revolve",
+ "params": {
+  "profile": {
+   "kind": "polyline",
+   "points": [
+    [
+     0,
+     0,
+     0
+    ],
+    [
+     1.0,
+     0,
+     0
+    ],
+    [
+     1.0,
+     0,
+     1.0
+    ],
+    [
+     0,
+     0,
+     1.0
+    ]
+   ],
+   "closed": true
+  },
+  "rail": {
+   "kind": "line",
+   "start": [
+    2,
+    0,
+    1
+   ],
+   "end": [
+    4,
+    0,
+    1
+   ]
+  },
+  "axis_origin": [
+   0,
+   0,
+   0
+  ],
+  "axis": [
+   0,
+   0,
+   1
+  ],
+  "angle": 1.5707963267948966,
+  "radial_scale": true
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "volume": 1.832595714594046,
+   "naked_edges": 0,
+   "closed": true,
+   "solid": true
+  }
+ },
+ "tolerance": {
+  "relative": 0.001,
+  "absolute": 0.0
+ },
+ "tags": [],
+ "notes": "径向缩放 k_r: 1→2，V=∫½k_r²dθ=7π/12（解析积分）。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case sweep.rail_revolve_radial_scale_01"
+}

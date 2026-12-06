@@ -1,0 +1,64 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "construct.revolve_half_cylinder_01",
+ "feature": "construct",
+ "op": "revolve_solid",
+ "params": {
+  "profile": {
+   "kind": "polyline",
+   "points": [
+    [
+     0,
+     0,
+     0
+    ],
+    [
+     2.0,
+     0,
+     0
+    ],
+    [
+     2.0,
+     0,
+     5.0
+    ],
+    [
+     0,
+     0,
+     5.0
+    ]
+   ],
+   "closed": true
+  },
+  "axis_origin": [
+   0,
+   0,
+   0
+  ],
+  "axis": [
+   0,
+   0,
+   1
+  ],
+  "angle": 3.141592653589793
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "volume": 31.41592653589793,
+   "area": 63.982297150257104,
+   "naked_edges": 0,
+   "closed": true,
+   "solid": true
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "半周旋转 = 半圆柱：半个柱面 + 两个半圆盖 + 两个矩形盖。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case construct.revolve_half_cylinder_01"
+}

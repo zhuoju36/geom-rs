@@ -1,0 +1,49 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "pipe.circle_torus_01",
+ "feature": "pipe",
+ "op": "pipe_curve",
+ "params": {
+  "rail": {
+   "kind": "arc",
+   "center": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "radius": 3.0,
+   "normal": [
+    0,
+    0,
+    1
+   ],
+   "x_axis": [
+    1,
+    0,
+    0
+   ],
+   "start_angle": 0.0,
+   "end_angle": 6.283185307179586
+  },
+  "radius": 1.0
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "volume": 59.21762640653615,
+   "area": 118.4352528130723,
+   "naked_edges": 0,
+   "closed": true,
+   "solid": true
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "闭合圆轨道管 = 环面：V=2π²Rr²、A=4π²Rr。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case pipe.circle_torus_01"
+}

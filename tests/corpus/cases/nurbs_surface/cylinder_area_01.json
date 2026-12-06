@@ -1,0 +1,50 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "nurbs_surface.cylinder_area_01",
+ "feature": "nurbs_surface",
+ "op": "surface_area",
+ "params": {
+  "surface": {
+   "kind": "cylinder",
+   "origin": [
+    0,
+    0,
+    0
+   ],
+   "axis": [
+    0,
+    0,
+    1
+   ],
+   "x_axis": [
+    1,
+    0,
+    0
+   ],
+   "radius": 2.0
+  },
+  "u_range": [
+   0.0,
+   6.283185307179586
+  ],
+  "v_range": [
+   0.0,
+   4.0
+  ]
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "area": 50.26548245743669
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "圆柱侧面 2πRh。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case nurbs_surface.cylinder_area_01"
+}

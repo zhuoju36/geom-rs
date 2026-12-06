@@ -1,0 +1,46 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "blend.fillet_concave_01",
+ "feature": "blend",
+ "op": "fillet_concave",
+ "params": {
+  "solid": {
+   "kind": "l_prism"
+  },
+  "edges": [
+   {
+    "from": [
+     1,
+     1,
+     0
+    ],
+    "to": [
+     1,
+     1,
+     1
+    ]
+   }
+  ],
+  "radius": 0.2
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "volume": 3.0085840734641023,
+   "area": 13.931327412287184,
+   "naked_edges": 0,
+   "cylinder_faces": 1,
+   "closed": true,
+   "solid": true
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "L 形棱柱凹边圆角 r=0.2：体积 3+r²−πr²/4，面积 14−2r+πr/2+2(r²−πr²/4)。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case blend.fillet_concave_01"
+}

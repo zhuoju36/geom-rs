@@ -1,0 +1,53 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "boolean.planar_intersection_01",
+ "feature": "boolean",
+ "op": "planar_boolean",
+ "params": {
+  "op": "intersection",
+  "first": {
+   "kind": "box",
+   "min": [
+    0,
+    0,
+    0
+   ],
+   "max": [
+    2,
+    2,
+    1
+   ]
+  },
+  "second": {
+   "kind": "box",
+   "min": [
+    1,
+    0,
+    0
+   ],
+   "max": [
+    3,
+    2,
+    1
+   ]
+  }
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "volume": 2.0,
+   "area": 10.0,
+   "naked_edges": 0,
+   "empty": false
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "交集 = 1×2×1 长方体：V=2、A=2(2+1+2)=10。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case boolean.planar_intersection_01"
+}

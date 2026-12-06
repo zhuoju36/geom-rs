@@ -1,0 +1,23 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "io_3dm.block_group_userdata_na_01",
+ "feature": "io_3dm",
+ "op": "import_counts",
+ "params": {
+  "fixture": "three_dm/typed-line-brep.ndjson"
+ },
+ "reference": {
+  "kind": "na",
+  "reason": "geom-core 的 3dm 适配层只消费 sidecar 的 kind=brep 行：块定义（block-definition）/组（group）/实例引用（instance-reference）和 userData 由 3dm sidecar/上游管理，不在 Rust 中性 Brep 模型里；本算例无 geom-rs 侧 API 可对拍（fixture 里的 userStrings 也被忽略）。"
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast",
+  "na"
+ ],
+ "notes": "",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case io_3dm.block_group_userdata_na_01"
+}

@@ -7,6 +7,7 @@ name = "geom-adv"
 version = "0.1.0"
 dependencies = [
  "geom-core",
+ "geom-mesh",
  "geom-nurbs",
  "geom-ops",
  "serde_json",

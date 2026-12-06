@@ -1,0 +1,59 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "construct.revolve_cone_01",
+ "feature": "construct",
+ "op": "revolve_solid",
+ "params": {
+  "profile": {
+   "kind": "polyline",
+   "points": [
+    [
+     0,
+     0,
+     0
+    ],
+    [
+     2.0,
+     0,
+     0
+    ],
+    [
+     0,
+     0,
+     3.0
+    ]
+   ],
+   "closed": true
+  },
+  "axis_origin": [
+   0,
+   0,
+   0
+  ],
+  "axis": [
+   0,
+   0,
+   1
+  ],
+  "angle": 6.283185307179586
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "volume": 12.566370614359172,
+   "area": 35.22071741263713,
+   "naked_edges": 0,
+   "closed": true,
+   "solid": true
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "直角三角形绕 z 轴：圆锥 V=πr²h/3、A=πrL+πr²（L=√13）。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case construct.revolve_cone_01"
+}

@@ -1,0 +1,62 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "nurbs_curve.typed_free_nurbs_01",
+ "feature": "nurbs_curve",
+ "op": "curve_typed",
+ "params": {
+  "curve": {
+   "kind": "nurbs",
+   "degree": 3,
+   "knots": [
+    0,
+    0,
+    0,
+    0,
+    1,
+    1,
+    1,
+    1
+   ],
+   "control_points": [
+    [
+     0,
+     0,
+     0
+    ],
+    [
+     1,
+     2,
+     0
+    ],
+    [
+     2,
+     2,
+     0
+    ],
+    [
+     3,
+     0,
+     0
+    ]
+   ],
+   "rational": false,
+   "closed": false,
+   "periodic": false
+  }
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "typed_kind": "none"
+  }
+ },
+ "tolerance": {
+  "relative": 0.0,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "自由三次 NURBS 不硬转类型（typed_from_nurbs 返回 None）。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case nurbs_curve.typed_free_nurbs_01"
+}

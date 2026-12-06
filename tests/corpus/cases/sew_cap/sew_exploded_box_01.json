@@ -1,0 +1,40 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "sew_cap.sew_exploded_box_01",
+ "feature": "sew_cap",
+ "op": "sew_exploded",
+ "params": {
+  "solid": {
+   "kind": "box",
+   "min": [
+    0,
+    0,
+    0
+   ],
+   "max": [
+    1,
+    1,
+    1
+   ]
+  }
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "volume": 1.0,
+   "area": 6.0,
+   "naked_edges": 0,
+   "closed": true,
+   "solid": true
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "单位盒子炸成 6 面后重新缝合：V=1、A=6、水密。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case sew_cap.sew_exploded_box_01"
+}

@@ -1,0 +1,55 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "face_edit.square_hole_01",
+ "feature": "face_edit",
+ "op": "add_hole",
+ "params": {
+  "solid": {
+   "kind": "plane_rect",
+   "u": 1.0,
+   "v": 1.0
+  },
+  "curve": {
+   "kind": "polyline",
+   "points": [
+    [
+     0.2,
+     0.2,
+     0.0
+    ],
+    [
+     0.8,
+     0.2,
+     0.0
+    ],
+    [
+     0.8,
+     0.8,
+     0.0
+    ],
+    [
+     0.2,
+     0.8,
+     0.0
+    ]
+   ],
+   "closed": true
+  }
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "area": 0.64,
+   "face_loop_count": 2
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "单位面加 0.6×0.6 方孔：面积 1−0.36。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case face_edit.square_hole_01"
+}

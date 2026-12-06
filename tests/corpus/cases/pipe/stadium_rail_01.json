@@ -1,0 +1,100 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "pipe.stadium_rail_01",
+ "feature": "pipe",
+ "op": "pipe_curve",
+ "params": {
+  "rail": {
+   "kind": "polycurve",
+   "segments": [
+    {
+     "kind": "line",
+     "start": [
+      0,
+      -3,
+      0
+     ],
+     "end": [
+      3,
+      -3,
+      0
+     ]
+    },
+    {
+     "kind": "arc",
+     "center": [
+      3,
+      0,
+      0
+     ],
+     "radius": 3.0,
+     "normal": [
+      0,
+      0,
+      1
+     ],
+     "x_axis": [
+      1,
+      0,
+      0
+     ],
+     "start_angle": -1.5707963267948966,
+     "end_angle": 1.5707963267948966
+    },
+    {
+     "kind": "line",
+     "start": [
+      3,
+      3,
+      0
+     ],
+     "end": [
+      0,
+      3,
+      0
+     ]
+    },
+    {
+     "kind": "arc",
+     "center": [
+      0,
+      0,
+      0
+     ],
+     "radius": 3.0,
+     "normal": [
+      0,
+      0,
+      1
+     ],
+     "x_axis": [
+      1,
+      0,
+      0
+     ],
+     "start_angle": 1.5707963267948966,
+     "end_angle": 4.71238898038469
+    }
+   ]
+  },
+  "radius": 0.5,
+  "caps": true
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "volume": 19.516795582018727,
+   "area": 78.0671823280749,
+   "naked_edges": 0,
+   "closed": true,
+   "solid": true
+  }
+ },
+ "tolerance": {
+  "relative": 0.002,
+  "absolute": 0.0
+ },
+ "tags": [],
+ "notes": "跑道形闭合复合轨道（2 直线 + 2 半圆，G1 连续），周长 L=6+6π≈24.85；管 r=0.5：V=πr²L、A=2πrL（闭合轨道无端盖，2e-3 容差含圆弧离散）。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case pipe.stadium_rail_01"
+}

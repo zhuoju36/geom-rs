@@ -1,0 +1,75 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "sweep.rail_revolve_quarter_01",
+ "feature": "sweep",
+ "op": "rail_revolve",
+ "params": {
+  "profile": {
+   "kind": "polyline",
+   "points": [
+    [
+     0,
+     0,
+     0
+    ],
+    [
+     1.0,
+     0,
+     0
+    ],
+    [
+     1.0,
+     0,
+     1.0
+    ],
+    [
+     0,
+     0,
+     1.0
+    ]
+   ],
+   "closed": true
+  },
+  "rail": {
+   "kind": "line",
+   "start": [
+    2,
+    0,
+    1
+   ],
+   "end": [
+    4,
+    0,
+    1
+   ]
+  },
+  "axis_origin": [
+   0,
+   0,
+   0
+  ],
+  "axis": [
+   0,
+   0,
+   1
+  ],
+  "angle": 1.5707963267948966,
+  "radial_scale": false
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "volume": 0.7853981633974483,
+   "naked_edges": 0,
+   "closed": true,
+   "solid": true
+  }
+ },
+ "tolerance": {
+  "relative": 0.001,
+  "absolute": 0.0
+ },
+ "tags": [],
+ "notes": "轨道只控轴向缩放：1/4 圆柱 V=π/4（48 站近似，1e-3 容差）。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case sweep.rail_revolve_quarter_01"
+}

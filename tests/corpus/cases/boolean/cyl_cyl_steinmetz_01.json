@@ -1,0 +1,72 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "boolean.cyl_cyl_steinmetz_01",
+ "feature": "boolean",
+ "op": "curved_boolean",
+ "params": {
+  "op": "intersection",
+  "first": {
+   "kind": "cylinder",
+   "origin": [
+    0,
+    0,
+    -1
+   ],
+   "axis": [
+    0,
+    0,
+    1
+   ],
+   "x_axis": [
+    1,
+    0,
+    0
+   ],
+   "radius": 0.5,
+   "height": 2
+  },
+  "second": {
+   "kind": "cylinder",
+   "origin": [
+    -1,
+    0,
+    0
+   ],
+   "axis": [
+    1,
+    0,
+    0
+   ],
+   "x_axis": [
+    0,
+    1,
+    0
+   ],
+   "radius": 0.5,
+   "height": 2
+  }
+ },
+ "reference": {
+  "kind": "occt",
+  "values": {
+   "volume": 0.6666666658058249,
+   "area": 3.9999999948349516
+  },
+  "source": {
+   "library": "OCCT",
+   "version": "7.9.1",
+   "sidecar": "/tmp/bio-occt-sidecar-build/bio-occt-sidecar",
+   "operation": "intersection",
+   "queriedBy": "tests/corpus/runners/gen-occt-references.mjs"
+  }
+ },
+ "tolerance": {
+  "relative": 0.0005,
+  "absolute": 0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "两垂直等半径圆柱（Steinmetz 体）求交：参考 = OCCT。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case boolean.cyl_cyl_steinmetz_01"
+}

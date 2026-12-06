@@ -1,0 +1,65 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "surface_surface.cylinder_plane_circle_01",
+ "feature": "surface_surface",
+ "op": "ss_intersection",
+ "params": {
+  "first": {
+   "kind": "cylinder",
+   "origin": [
+    0,
+    0,
+    0
+   ],
+   "axis": [
+    0,
+    0,
+    1
+   ],
+   "x_axis": [
+    1,
+    0,
+    0
+   ],
+   "radius": 1.0
+  },
+  "second": {
+   "kind": "plane",
+   "origin": [
+    0,
+    0,
+    2
+   ],
+   "normal": [
+    0,
+    0,
+    1
+   ],
+   "x_axis": [
+    1,
+    0,
+    0
+   ]
+  }
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "supported": true,
+   "curve_count": 1,
+   "kind_first": "circle",
+   "closed_first": true,
+   "length": 6.283185307179586,
+   "max_distance": 0.0
+  }
+ },
+ "tolerance": {
+  "relative": 0.0001,
+  "absolute": 1e-06
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "圆柱与垂直平面 → 半径 1 的圆。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case surface_surface.cylinder_plane_circle_01"
+}

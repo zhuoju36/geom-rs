@@ -1,0 +1,67 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "blend.chamfer_two_01",
+ "feature": "blend",
+ "op": "chamfer",
+ "params": {
+  "solid": {
+   "kind": "box",
+   "min": [
+    0,
+    0,
+    0
+   ],
+   "max": [
+    1,
+    1,
+    1
+   ]
+  },
+  "edges": [
+   {
+    "from": [
+     1,
+     1,
+     0
+    ],
+    "to": [
+     1,
+     1,
+     1
+    ]
+   },
+   {
+    "from": [
+     0,
+     0,
+     0
+    ],
+    "to": [
+     0,
+     0,
+     1
+    ]
+   }
+  ],
+  "distance": 0.2
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "volume": 0.96,
+   "area": 5.685685424949238,
+   "naked_edges": 0,
+   "closed": true,
+   "solid": true
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "两条对边倒角 d=0.2：V=1−d²，A=6−4d+2√2d−2d²。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case blend.chamfer_two_01"
+}

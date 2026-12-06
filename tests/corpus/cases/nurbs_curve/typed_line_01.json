@@ -1,0 +1,36 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "nurbs_curve.typed_line_01",
+ "feature": "nurbs_curve",
+ "op": "curve_typed",
+ "params": {
+  "curve": {
+   "kind": "line",
+   "start": [
+    0,
+    0,
+    0
+   ],
+   "end": [
+    1,
+    0,
+    0
+   ]
+  }
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "typed_kind": "line"
+  }
+ },
+ "tolerance": {
+  "relative": 0.0,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "直线 NURBS 精确识别回 typed line。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case nurbs_curve.typed_line_01"
+}

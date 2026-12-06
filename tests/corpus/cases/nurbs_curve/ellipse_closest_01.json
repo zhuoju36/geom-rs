@@ -1,0 +1,56 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "nurbs_curve.ellipse_closest_01",
+ "feature": "nurbs_curve",
+ "op": "curve_closest",
+ "params": {
+  "curve": {
+   "kind": "ellipse",
+   "center": [
+    0,
+    0,
+    0
+   ],
+   "normal": [
+    0,
+    0,
+    1
+   ],
+   "x_axis": [
+    1,
+    0,
+    0
+   ],
+   "major_radius": 2.0,
+   "minor_radius": 1.0,
+   "start_angle": 0.0,
+   "end_angle": 6.283185307179586
+  },
+  "point": [
+   5,
+   0,
+   0
+  ]
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "parameter": 0.0,
+   "distance": 3.0,
+   "point": [
+    2,
+    0,
+    0
+   ]
+  }
+ },
+ "tolerance": {
+  "relative": 1e-10,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "长轴端点最近点解析（距离 5-2）。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case nurbs_curve.ellipse_closest_01"
+}

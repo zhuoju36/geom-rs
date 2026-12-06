@@ -1,0 +1,51 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "nurbs_surface.torus_area_01",
+ "feature": "nurbs_surface",
+ "op": "surface_area",
+ "params": {
+  "surface": {
+   "kind": "torus",
+   "center": [
+    0,
+    0,
+    0
+   ],
+   "axis": [
+    0,
+    0,
+    1
+   ],
+   "x_axis": [
+    1,
+    0,
+    0
+   ],
+   "major_radius": 3.0,
+   "minor_radius": 1.0
+  },
+  "u_range": [
+   0.0,
+   6.283185307179586
+  ],
+  "v_range": [
+   0.0,
+   6.283185307179586
+  ]
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "area": 118.4352528130723
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "环面面积 4π²Rr。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case nurbs_surface.torus_area_01"
+}

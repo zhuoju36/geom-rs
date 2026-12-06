@@ -1,0 +1,60 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "nurbs_curve.bezier_eval_01",
+ "feature": "nurbs_curve",
+ "op": "curve_eval",
+ "params": {
+  "curve": {
+   "kind": "nurbs",
+   "degree": 2,
+   "knots": [
+    0,
+    0,
+    0,
+    1,
+    1,
+    1
+   ],
+   "control_points": [
+    [
+     0,
+     0,
+     0
+    ],
+    [
+     1,
+     2,
+     0
+    ],
+    [
+     2,
+     0,
+     0
+    ]
+   ],
+   "rational": false,
+   "closed": false,
+   "periodic": false
+  },
+  "t": 0.3
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "point": [
+    0.6,
+    0.84,
+    0.0
+   ]
+  }
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "二次 Bezier B(t) 解析式。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case nurbs_curve.bezier_eval_01"
+}

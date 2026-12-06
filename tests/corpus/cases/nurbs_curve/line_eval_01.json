@@ -1,0 +1,41 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "nurbs_curve.line_eval_01",
+ "feature": "nurbs_curve",
+ "op": "curve_eval",
+ "params": {
+  "curve": {
+   "kind": "line",
+   "start": [
+    1,
+    2,
+    3
+   ],
+   "end": [
+    4,
+    6,
+    3
+   ]
+  },
+  "t": 0.25
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "point": [
+    1.75,
+    3.0,
+    3.0
+   ]
+  }
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "直线参数 1/4 处解析点。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case nurbs_curve.line_eval_01"
+}

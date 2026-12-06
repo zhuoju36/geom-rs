@@ -41,6 +41,15 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 CI：[`.github/workflows/ci.yml`](.github/workflows/ci.yml) 执行 fmt / clippy / test。
 
+统一内核算例库（15 个功能、133 例，解析/OCCT 参考预计算，一键 fast/full）：
+
+```sh
+node tests/corpus/runners/run-all.mjs run-fast   # CI 子集（无 OCCT 依赖）
+node tests/corpus/runners/run-all.mjs run-full   # 全量 + 写 reports/
+```
+
+详见 [`tests/corpus/README.md`](tests/corpus/README.md)。
+
 ## 快速开始
 
 从 3dm 提取一个 Brep（只需要一次，约 35 s；1.73 GiB 源文件不提交）：

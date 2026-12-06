@@ -1,0 +1,51 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "surface_surface.sphere_plane_no_hit_01",
+ "feature": "surface_surface",
+ "op": "ss_intersection",
+ "params": {
+  "first": {
+   "kind": "sphere",
+   "center": [
+    0,
+    0,
+    0
+   ],
+   "radius": 1.0
+  },
+  "second": {
+   "kind": "plane",
+   "origin": [
+    0,
+    0,
+    5
+   ],
+   "normal": [
+    0,
+    0,
+    1
+   ],
+   "x_axis": [
+    1,
+    0,
+    0
+   ]
+  }
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "supported": true,
+   "curve_count": 0
+  }
+ },
+ "tolerance": {
+  "relative": 1e-08,
+  "absolute": 1e-09
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "球与远处平面无交。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case surface_surface.sphere_plane_no_hit_01"
+}

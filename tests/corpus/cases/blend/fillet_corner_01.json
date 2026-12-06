@@ -1,0 +1,81 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "blend.fillet_corner_01",
+ "feature": "blend",
+ "op": "fillet_corner",
+ "params": {
+  "solid": {
+   "kind": "box",
+   "min": [
+    0,
+    0,
+    0
+   ],
+   "max": [
+    1,
+    1,
+    1
+   ]
+  },
+  "radius": 0.2,
+  "edges": [
+   {
+    "from": [
+     1,
+     1,
+     0
+    ],
+    "to": [
+     1,
+     1,
+     1
+    ]
+   },
+   {
+    "from": [
+     1,
+     0,
+     1
+    ],
+    "to": [
+     1,
+     1,
+     1
+    ]
+   },
+   {
+    "from": [
+     0,
+     1,
+     1
+    ],
+    "to": [
+     1,
+     1,
+     1
+    ]
+   }
+  ]
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "volume": 0.9755870138909414,
+   "area": 5.71106186954104,
+   "naked_edges": 0,
+   "sphere_faces": 1,
+   "cylinder_faces": 3,
+   "closed": true,
+   "solid": true
+  }
+ },
+ "tolerance": {
+  "relative": 1e-06,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "单位盒 (1,1,1) 角三边球面八分片混合：解析体积/面积。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case blend.fillet_corner_01"
+}

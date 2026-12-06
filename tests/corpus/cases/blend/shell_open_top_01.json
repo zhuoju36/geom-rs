@@ -1,0 +1,48 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "blend.shell_open_top_01",
+ "feature": "blend",
+ "op": "shell",
+ "params": {
+  "solid": {
+   "kind": "box",
+   "min": [
+    0,
+    0,
+    0
+   ],
+   "max": [
+    1,
+    1,
+    1
+   ]
+  },
+  "thickness": 0.1,
+  "open_normals": [
+   [
+    0,
+    0,
+    1
+   ]
+  ]
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "volume": 0.4239999999999998,
+   "area": 8.879999999999999,
+   "naked_edges": 0,
+   "closed": true,
+   "solid": true
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "单位盒顶面开口抽壳 t=0.1：V=1−0.8²·0.9，A=5+0.8²+4·0.8·0.9+(1−0.8²)。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case blend.shell_open_top_01"
+}

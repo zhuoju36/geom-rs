@@ -1,0 +1,107 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "pipe.nurbs_circle_torus_01",
+ "feature": "pipe",
+ "op": "pipe_curve",
+ "params": {
+  "rail": {
+   "kind": "nurbs",
+   "degree": 2,
+   "knots": [
+    0,
+    0,
+    0,
+    1,
+    1,
+    2,
+    2,
+    3,
+    3,
+    4,
+    4,
+    4
+   ],
+   "control_points": [
+    [
+     2.5,
+     0,
+     0.0
+    ],
+    [
+     2.5,
+     2.5,
+     0.0
+    ],
+    [
+     0,
+     2.5,
+     0.0
+    ],
+    [
+     -2.5,
+     2.5,
+     0.0
+    ],
+    [
+     -2.5,
+     0,
+     0.0
+    ],
+    [
+     -2.5,
+     -2.5,
+     0.0
+    ],
+    [
+     0,
+     -2.5,
+     0.0
+    ],
+    [
+     2.5,
+     -2.5,
+     0.0
+    ],
+    [
+     2.5,
+     0,
+     0.0
+    ]
+   ],
+   "rational": true,
+   "closed": true,
+   "periodic": true,
+   "weights": [
+    1,
+    0.7071067811865476,
+    1,
+    0.7071067811865476,
+    1,
+    0.7071067811865476,
+    1,
+    0.7071067811865476,
+    1
+   ]
+  },
+  "radius": 0.4
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "volume": 7.895683520871487,
+   "area": 39.47841760435744,
+   "naked_edges": 0,
+   "closed": true,
+   "solid": true
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "NURBS 有理整圆轨道管：环面解析值。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case pipe.nurbs_circle_torus_01"
+}

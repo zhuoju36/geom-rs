@@ -1,0 +1,81 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "curve_surface.bezier_plane_one_hit_01",
+ "feature": "curve_surface",
+ "op": "cs_intersection",
+ "params": {
+  "curve": {
+   "kind": "nurbs",
+   "degree": 2,
+   "knots": [
+    0,
+    0,
+    0,
+    1,
+    1,
+    1
+   ],
+   "control_points": [
+    [
+     -1,
+     0,
+     -1
+    ],
+    [
+     -1,
+     0,
+     0
+    ],
+    [
+     -1,
+     0,
+     1
+    ]
+   ],
+   "rational": false,
+   "closed": false,
+   "periodic": false
+  },
+  "surface": {
+   "kind": "plane",
+   "origin": [
+    0,
+    0,
+    0
+   ],
+   "normal": [
+    0,
+    0,
+    1
+   ],
+   "x_axis": [
+    1,
+    0,
+    0
+   ]
+  }
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "hit_count": 1,
+   "points": [
+    [
+     -1,
+     0,
+     0
+    ]
+   ],
+   "transverse_first": true
+  }
+ },
+ "tolerance": {
+  "relative": 1e-06,
+  "absolute": 1e-07
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "NURBS 二次 Bezier 穿过平面（z(t)=2t-1，t=1/2）。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case curve_surface.bezier_plane_one_hit_01"
+}

@@ -1,0 +1,27 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "io_3dm.legacy_faces_only_01",
+ "feature": "io_3dm",
+ "op": "faces_only_import",
+ "params": {
+  "fixture": "three_dm/legacy-faces-only-brep.json"
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "faces": 10,
+   "topology_complete": false,
+   "edges": 0,
+   "gaps@min": 3
+  }
+ },
+ "tolerance": {
+  "relative": 0.0,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "无 topology 的旧 sidecar 行（faces-only 回退路径）：10 面、无共享 edges/vertices，保留 3 条已知缺口说明。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case io_3dm.legacy_faces_only_01"
+}

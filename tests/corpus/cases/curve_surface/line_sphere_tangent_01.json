@@ -1,0 +1,53 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "curve_surface.line_sphere_tangent_01",
+ "feature": "curve_surface",
+ "op": "cs_intersection",
+ "params": {
+  "curve": {
+   "kind": "line",
+   "start": [
+    -2,
+    1,
+    0
+   ],
+   "end": [
+    2,
+    1,
+    0
+   ]
+  },
+  "surface": {
+   "kind": "sphere",
+   "center": [
+    0,
+    0,
+    0
+   ],
+   "radius": 1.0
+  }
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "hit_count": 1,
+   "points": [
+    [
+     0,
+     1,
+     0
+    ]
+   ],
+   "transverse_first": false
+  }
+ },
+ "tolerance": {
+  "relative": 1e-05,
+  "absolute": 1e-06
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "与球面相切的直线：1 个相切点，transverse=false。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case curve_surface.line_sphere_tangent_01"
+}

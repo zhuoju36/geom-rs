@@ -1,0 +1,35 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "face_edit.circle_hole_01",
+ "feature": "face_edit",
+ "op": "add_circle_hole",
+ "params": {
+  "solid": {
+   "kind": "plane_rect",
+   "u": 1.0,
+   "v": 1.0
+  },
+  "center": [
+   0.5,
+   0.5,
+   0
+  ],
+  "radius": 0.2
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "area": 0.8743362938564083,
+   "face_loop_count": 2
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "单位面加 r=0.2 圆孔：面积 1−πr²，内外两个环。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case face_edit.circle_hole_01"
+}

@@ -1,0 +1,66 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "nurbs_curve.bezier_derivatives_01",
+ "feature": "nurbs_curve",
+ "op": "curve_derivatives",
+ "params": {
+  "curve": {
+   "kind": "nurbs",
+   "degree": 2,
+   "knots": [
+    0,
+    0,
+    0,
+    1,
+    1,
+    1
+   ],
+   "control_points": [
+    [
+     0,
+     0,
+     0
+    ],
+    [
+     1,
+     2,
+     0
+    ],
+    [
+     2,
+     0,
+     0
+    ]
+   ],
+   "rational": false,
+   "closed": false,
+   "periodic": false
+  },
+  "t": 0.3,
+  "order": 2
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "d1": [
+    2.0,
+    1.5999999999999999,
+    0.0
+   ],
+   "d2": [
+    0.0,
+    -8,
+    0.0
+   ]
+  }
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "二次 Bezier 一二阶导数解析式。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case nurbs_curve.bezier_derivatives_01"
+}

@@ -1,0 +1,48 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "offset_curve.line_left_01",
+ "feature": "offset_curve",
+ "op": "offset_curve",
+ "params": {
+  "curve": {
+   "kind": "line",
+   "start": [
+    0,
+    0,
+    0
+   ],
+   "end": [
+    4,
+    0,
+    0
+   ]
+  },
+  "side": "left",
+  "distance": 0.5,
+  "plane_normal": [
+   0,
+   0,
+   1
+  ]
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "length_before": 4.0,
+   "length_after": 4.0,
+   "curve_kind": "line",
+   "is_approximate": false,
+   "max_error": 0.0,
+   "distance_error_max": 0.0
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "直线左偏 0.5 仍是等长直线，采样点到原曲线距离恒为 d。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case offset_curve.line_left_01"
+}

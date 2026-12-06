@@ -1,0 +1,88 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "nurbs_surface.bilinear_nurbs_partials_01",
+ "feature": "nurbs_surface",
+ "op": "surface_partials",
+ "params": {
+  "surface": {
+   "kind": "nurbs",
+   "degree_u": 1,
+   "degree_v": 1,
+   "knots_u": [
+    0,
+    0,
+    1,
+    1
+   ],
+   "knots_v": [
+    0,
+    0,
+    1,
+    1
+   ],
+   "control_points": [
+    [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      1,
+      0
+     ]
+    ],
+    [
+     [
+      1,
+      0,
+      0
+     ],
+     [
+      1,
+      1,
+      0
+     ]
+    ]
+   ],
+   "rational": false
+  },
+  "u": 0.25,
+  "v": 0.5
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "point": [
+    0.25,
+    0.5,
+    0.0
+   ],
+   "du": [
+    1,
+    0,
+    0
+   ],
+   "dv": [
+    0,
+    1,
+    0
+   ],
+   "normal": [
+    0,
+    0,
+    1
+   ]
+  }
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "双线性面偏导与法向。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case nurbs_surface.bilinear_nurbs_partials_01"
+}

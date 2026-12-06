@@ -1,0 +1,46 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "surface_surface.sphere_sphere_circle_01",
+ "feature": "surface_surface",
+ "op": "ss_intersection",
+ "params": {
+  "first": {
+   "kind": "sphere",
+   "center": [
+    0,
+    0,
+    0
+   ],
+   "radius": 2.0
+  },
+  "second": {
+   "kind": "sphere",
+   "center": [
+    1,
+    0,
+    0
+   ],
+   "radius": 2.0
+  }
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "supported": true,
+   "curve_count": 1,
+   "kind_first": "circle",
+   "closed_first": true,
+   "length": 12.167336027920836,
+   "max_distance": 0.0
+  }
+ },
+ "tolerance": {
+  "relative": 0.0001,
+  "absolute": 1e-06
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "等半径球交圆：x=0.5 平面、半径 √3.75。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case surface_surface.sphere_sphere_circle_01"
+}

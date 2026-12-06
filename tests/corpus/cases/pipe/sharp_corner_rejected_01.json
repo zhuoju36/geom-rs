@@ -1,0 +1,47 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "pipe.sharp_corner_rejected_01",
+ "feature": "pipe",
+ "op": "pipe_curve",
+ "params": {
+  "rail": {
+   "kind": "polyline",
+   "points": [
+    [
+     0,
+     0,
+     0
+    ],
+    [
+     1,
+     0,
+     0
+    ],
+    [
+     1,
+     1,
+     0
+    ]
+   ],
+   "closed": false
+  },
+  "radius": 1.0,
+  "caps": true
+ },
+ "reference": {
+  "kind": "error",
+  "values": {
+   "error_code": "pipe.sharp-corner"
+  }
+ },
+ "tolerance": {
+  "relative": 0.0,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast",
+  "known-limitation"
+ ],
+ "notes": "折线轨道 G0 尖角：圆管需要 miter/圆角，内核显式拒绝（不伪造）。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case pipe.sharp_corner_rejected_01"
+}

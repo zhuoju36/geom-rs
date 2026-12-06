@@ -1,0 +1,102 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "nurbs_curve.rational_circle_arc_length_01",
+ "feature": "nurbs_curve",
+ "op": "curve_arc_length",
+ "params": {
+  "curve": {
+   "kind": "nurbs",
+   "degree": 2,
+   "knots": [
+    0,
+    0,
+    0,
+    1,
+    1,
+    2,
+    2,
+    3,
+    3,
+    4,
+    4,
+    4
+   ],
+   "control_points": [
+    [
+     2.0,
+     0,
+     0.0
+    ],
+    [
+     2.0,
+     2.0,
+     0.0
+    ],
+    [
+     0,
+     2.0,
+     0.0
+    ],
+    [
+     -2.0,
+     2.0,
+     0.0
+    ],
+    [
+     -2.0,
+     0,
+     0.0
+    ],
+    [
+     -2.0,
+     -2.0,
+     0.0
+    ],
+    [
+     0,
+     -2.0,
+     0.0
+    ],
+    [
+     2.0,
+     -2.0,
+     0.0
+    ],
+    [
+     2.0,
+     0,
+     0.0
+    ]
+   ],
+   "rational": true,
+   "closed": true,
+   "periodic": true,
+   "weights": [
+    1,
+    0.7071067811865476,
+    1,
+    0.7071067811865476,
+    1,
+    0.7071067811865476,
+    1,
+    0.7071067811865476,
+    1
+   ]
+  }
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "length": 12.566370614359172
+  }
+ },
+ "tolerance": {
+  "relative": 1e-11,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "有理整圆周长 2πr（r=2）。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case nurbs_curve.rational_circle_arc_length_01"
+}

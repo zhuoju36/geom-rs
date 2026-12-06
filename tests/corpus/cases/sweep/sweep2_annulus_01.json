@@ -1,0 +1,81 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "sweep.sweep2_annulus_01",
+ "feature": "sweep",
+ "op": "sweep2",
+ "params": {
+  "profile": {
+   "kind": "line",
+   "start": [
+    2,
+    0,
+    0
+   ],
+   "end": [
+    4,
+    0,
+    0
+   ]
+  },
+  "rail1": {
+   "kind": "arc",
+   "center": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "radius": 2.0,
+   "normal": [
+    0,
+    0,
+    1
+   ],
+   "x_axis": [
+    1,
+    0,
+    0
+   ],
+   "start_angle": 0.0,
+   "end_angle": 6.283185307179586
+  },
+  "rail2": {
+   "kind": "arc",
+   "center": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "radius": 4.0,
+   "normal": [
+    0,
+    0,
+    1
+   ],
+   "x_axis": [
+    1,
+    0,
+    0
+   ],
+   "start_angle": 0.0,
+   "end_angle": 6.283185307179586
+  }
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "area": 37.69911184307752,
+   "naked_edges": 2,
+   "closed": false,
+   "solid": false
+  }
+ },
+ "tolerance": {
+  "relative": 0.02,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "开放截面沿两条闭合同心轨：平面环带 A=π(R²−r²)。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case sweep.sweep2_annulus_01"
+}

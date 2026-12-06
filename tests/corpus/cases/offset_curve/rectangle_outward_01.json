@@ -1,0 +1,56 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "offset_curve.rectangle_outward_01",
+ "feature": "offset_curve",
+ "op": "offset_curve",
+ "params": {
+  "curve": {
+   "kind": "polyline",
+   "points": [
+    [
+     0,
+     0,
+     0.0
+    ],
+    [
+     3,
+     0,
+     0.0
+    ],
+    [
+     3,
+     2,
+     0.0
+    ],
+    [
+     0,
+     2,
+     0.0
+    ]
+   ],
+   "closed": true
+  },
+  "side": "right",
+  "distance": 0.5
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "length_before": 10.0,
+   "length_after": 14.0,
+   "area_before": 6.0,
+   "area_after": 12.0,
+   "curve_kind": "polyline",
+   "is_approximate": false
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "3×2 矩形外扩 0.5 → 4×3：周长 14、面积 12（拐角斜接）。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case offset_curve.rectangle_outward_01"
+}

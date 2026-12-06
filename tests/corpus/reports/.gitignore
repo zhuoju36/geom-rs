@@ -1,0 +1,3 @@
+# 大结果不入库；summary.json / report.md 是小结果，随仓库提交。
+*.ndjson
+full/

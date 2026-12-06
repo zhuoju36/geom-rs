@@ -1,0 +1,68 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "curve_surface.line_cylinder_two_hits_01",
+ "feature": "curve_surface",
+ "op": "cs_intersection",
+ "params": {
+  "curve": {
+   "kind": "line",
+   "start": [
+    -2,
+    0,
+    0
+   ],
+   "end": [
+    2,
+    0,
+    0
+   ]
+  },
+  "surface": {
+   "kind": "cylinder",
+   "origin": [
+    0,
+    0,
+    0
+   ],
+   "axis": [
+    0,
+    0,
+    1
+   ],
+   "x_axis": [
+    1,
+    0,
+    0
+   ],
+   "radius": 1.0
+  }
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "hit_count": 2,
+   "points": [
+    [
+     -1,
+     0,
+     0
+    ],
+    [
+     1,
+     0,
+     0
+    ]
+   ],
+   "transverse_first": true
+  }
+ },
+ "tolerance": {
+  "relative": 1e-06,
+  "absolute": 1e-07
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "沿 x 轴穿过圆柱的直线，两个横截交点。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case curve_surface.line_cylinder_two_hits_01"
+}

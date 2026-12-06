@@ -1,0 +1,58 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "construct.extrude_box_01",
+ "feature": "construct",
+ "op": "extrude_solid",
+ "params": {
+  "profile": {
+   "kind": "polyline",
+   "points": [
+    [
+     0,
+     0,
+     0.0
+    ],
+    [
+     2,
+     0,
+     0.0
+    ],
+    [
+     2,
+     3,
+     0.0
+    ],
+    [
+     0,
+     3,
+     0.0
+    ]
+   ],
+   "closed": true
+  },
+  "vector": [
+   0,
+   0,
+   4
+  ]
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "volume": 24.0,
+   "area": 52.0,
+   "naked_edges": 0,
+   "closed": true,
+   "solid": true
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "2×3 矩形拉伸 4：V=24、A=2(6+8+12)=52。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case construct.extrude_box_01"
+}

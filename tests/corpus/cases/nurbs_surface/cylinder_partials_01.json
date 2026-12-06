@@ -1,0 +1,63 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "nurbs_surface.cylinder_partials_01",
+ "feature": "nurbs_surface",
+ "op": "surface_partials",
+ "params": {
+  "surface": {
+   "kind": "cylinder",
+   "origin": [
+    0,
+    0,
+    0
+   ],
+   "axis": [
+    0,
+    0,
+    1
+   ],
+   "x_axis": [
+    1,
+    0,
+    0
+   ],
+   "radius": 2.0
+  },
+  "u": 1.5707963267948966,
+  "v": 5.0
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "point": [
+    0,
+    2,
+    5
+   ],
+   "du": [
+    -2,
+    0,
+    0
+   ],
+   "dv": [
+    0,
+    0,
+    1
+   ],
+   "normal": [
+    0,
+    1,
+    0
+   ]
+  }
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "圆柱 (u,v) 偏导：dθ 方向 -R·x、dv 方向轴。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case nurbs_surface.cylinder_partials_01"
+}

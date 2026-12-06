@@ -1,0 +1,56 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "blend.fillet_single_01",
+ "feature": "blend",
+ "op": "fillet",
+ "params": {
+  "solid": {
+   "kind": "box",
+   "min": [
+    0,
+    0,
+    0
+   ],
+   "max": [
+    1,
+    1,
+    1
+   ]
+  },
+  "edges": [
+   {
+    "from": [
+     1,
+     1,
+     0
+    ],
+    "to": [
+     1,
+     1,
+     1
+    ]
+   }
+  ],
+  "radius": 0.2
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "volume": 0.9914159265358979,
+   "area": 5.896991118430774,
+   "naked_edges": 0,
+   "cylinder_faces": 1,
+   "closed": true,
+   "solid": true
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "单位盒单边定半径圆角 r=0.2：V=1−n(r²−πr²/4)，A=6−2nr+nπr/2−2n(r²−πr²/4)。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case blend.fillet_single_01"
+}

@@ -1,0 +1,107 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "nurbs_curve.rational_circle_eval_01",
+ "feature": "nurbs_curve",
+ "op": "curve_eval",
+ "params": {
+  "curve": {
+   "kind": "nurbs",
+   "degree": 2,
+   "knots": [
+    0,
+    0,
+    0,
+    1,
+    1,
+    2,
+    2,
+    3,
+    3,
+    4,
+    4,
+    4
+   ],
+   "control_points": [
+    [
+     2.0,
+     0,
+     0.0
+    ],
+    [
+     2.0,
+     2.0,
+     0.0
+    ],
+    [
+     0,
+     2.0,
+     0.0
+    ],
+    [
+     -2.0,
+     2.0,
+     0.0
+    ],
+    [
+     -2.0,
+     0,
+     0.0
+    ],
+    [
+     -2.0,
+     -2.0,
+     0.0
+    ],
+    [
+     0,
+     -2.0,
+     0.0
+    ],
+    [
+     2.0,
+     -2.0,
+     0.0
+    ],
+    [
+     2.0,
+     0,
+     0.0
+    ]
+   ],
+   "rational": true,
+   "closed": true,
+   "periodic": true,
+   "weights": [
+    1,
+    0.7071067811865476,
+    1,
+    0.7071067811865476,
+    1,
+    0.7071067811865476,
+    1,
+    0.7071067811865476,
+    1
+   ]
+  },
+  "t": 1.5
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "point": [
+    -1.414213562373095,
+    1.4142135623730951,
+    0.0
+   ]
+  }
+ },
+ "tolerance": {
+  "relative": 1e-11,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "有理二次整圆参数→角度解析映射（与 geom-rs 测试独立实现）。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case nurbs_curve.rational_circle_eval_01"
+}

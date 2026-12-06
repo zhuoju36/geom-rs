@@ -1,0 +1,60 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "boolean.box_cylinder_union_01",
+ "feature": "boolean",
+ "op": "curved_boolean",
+ "params": {
+  "op": "union",
+  "first": {
+   "kind": "box",
+   "min": [
+    -1,
+    -1,
+    -1
+   ],
+   "max": [
+    1,
+    1,
+    2
+   ]
+  },
+  "second": {
+   "kind": "cylinder",
+   "origin": [
+    0,
+    0,
+    0
+   ],
+   "axis": [
+    0,
+    0,
+    1
+   ],
+   "radius": 1.2,
+   "height": 1
+  }
+ },
+ "reference": {
+  "kind": "occt",
+  "values": {
+   "volume": 12.720248898028869,
+   "area": 33.75647934867776
+  },
+  "source": {
+   "library": "OCCT",
+   "version": "7.9.1",
+   "sidecar": "/tmp/bio-occt-sidecar-build/bio-occt-sidecar",
+   "operation": "union",
+   "queriedBy": "tests/corpus/runners/gen-occt-references.mjs"
+  }
+ },
+ "tolerance": {
+  "relative": 0.0005,
+  "absolute": 0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "box(r1.2,h1) 与圆柱 union：体积/面积参考 = OCCT BRepGProp（bodyCreate→bodyBoolean→bodyQuery mass）。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case boolean.box_cylinder_union_01"
+}

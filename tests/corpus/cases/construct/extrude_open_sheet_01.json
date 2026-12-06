@@ -1,0 +1,56 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "construct.extrude_open_sheet_01",
+ "feature": "construct",
+ "op": "extrude_surface",
+ "params": {
+  "profile": {
+   "kind": "polyline",
+   "points": [
+    [
+     0,
+     0,
+     0.0
+    ],
+    [
+     2,
+     0,
+     0.0
+    ],
+    [
+     2,
+     3,
+     0.0
+    ],
+    [
+     0,
+     3,
+     0.0
+    ]
+   ],
+   "closed": true
+  },
+  "vector": [
+   0,
+   0,
+   4
+  ]
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "area": 40,
+   "closed": false,
+   "solid": false
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "开放拉伸曲面侧面积 = 周长×高 = 40。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case construct.extrude_open_sheet_01"
+}

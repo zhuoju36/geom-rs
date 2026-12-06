@@ -1,0 +1,73 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "offset_curve.nurbs_line_01",
+ "feature": "offset_curve",
+ "op": "offset_curve",
+ "params": {
+  "curve": {
+   "kind": "nurbs",
+   "degree": 3,
+   "knots": [
+    0,
+    0,
+    0,
+    0,
+    1,
+    1,
+    1,
+    1
+   ],
+   "control_points": [
+    [
+     0,
+     0,
+     0
+    ],
+    [
+     1,
+     0,
+     0
+    ],
+    [
+     2,
+     0,
+     0
+    ],
+    [
+     3,
+     0,
+     0
+    ]
+   ],
+   "rational": false,
+   "closed": false,
+   "periodic": false
+  },
+  "side": "left",
+  "distance": 0.5,
+  "plane_normal": [
+   0,
+   0,
+   1
+  ]
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "length_before": 3.0,
+   "length_after": 3.0,
+   "curve_kind": "nurbs",
+   "is_approximate": true,
+   "distance_error_max": 0.002
+  }
+ },
+ "tolerance": {
+  "relative": 0.001,
+  "absolute": 0.002
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "共线三次 NURBS 左偏 0.5：拟合 NURBS 近似（is_approximate），长度 3、采样点到原曲线距离误差 ≤2e-3。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case offset_curve.nurbs_line_01"
+}

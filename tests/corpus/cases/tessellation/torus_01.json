@@ -1,0 +1,57 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "tessellation.torus_01",
+ "feature": "tessellation",
+ "op": "tessellation",
+ "params": {
+  "solid": {
+   "kind": "uv_face",
+   "surface": {
+    "kind": "torus",
+    "center": [
+     0,
+     0,
+     0
+    ],
+    "axis": [
+     0,
+     0,
+     1
+    ],
+    "x_axis": [
+     1,
+     0,
+     0
+    ],
+    "major_radius": 3.0,
+    "minor_radius": 1.0
+   },
+   "u_range": [
+    0.0,
+    6.283185307179586
+   ],
+   "v_range": [
+    0.0,
+    6.283185307179586
+   ]
+  },
+  "deflection": 0.01,
+  "angle": 0.35
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "area": 118.4352528130723,
+   "boundary_edges": 0,
+   "non_manifold_edges": 0,
+   "complete": true
+  }
+ },
+ "tolerance": {
+  "relative": 0.001,
+  "absolute": 0.0
+ },
+ "tags": [],
+ "notes": "整环面（R=3,r=1）三角化：面积 4π²Rr，双周期方向都需焊接。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case tessellation.torus_01"
+}

@@ -1,0 +1,56 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "parameterization.normalize_curve_01",
+ "feature": "parameterization",
+ "op": "normalize_curve",
+ "params": {
+  "curve": {
+   "kind": "nurbs",
+   "degree": 1,
+   "knots": [
+    2,
+    2,
+    5,
+    5
+   ],
+   "control_points": [
+    [
+     0,
+     0,
+     0
+    ],
+    [
+     1,
+     0,
+     0
+    ]
+   ],
+   "rational": false,
+   "closed": false,
+   "periodic": false
+  },
+  "t": 0.5
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "u0": 0.0,
+   "u1": 1.0,
+   "point": [
+    0.5,
+    0,
+    0
+   ],
+   "domain_is_natural": false
+  }
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "NURBS [2,5] 规整到 [0,1]；t=0.5 对应原域 3.5，点 (0.5,0,0)。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case parameterization.normalize_curve_01"
+}

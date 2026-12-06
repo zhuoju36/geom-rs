@@ -1,0 +1,64 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "construct.revolve_cylinder_01",
+ "feature": "construct",
+ "op": "revolve_solid",
+ "params": {
+  "profile": {
+   "kind": "polyline",
+   "points": [
+    [
+     0,
+     0,
+     0
+    ],
+    [
+     2.0,
+     0,
+     0
+    ],
+    [
+     2.0,
+     0,
+     5.0
+    ],
+    [
+     0,
+     0,
+     5.0
+    ]
+   ],
+   "closed": true
+  },
+  "axis_origin": [
+   0,
+   0,
+   0
+  ],
+  "axis": [
+   0,
+   0,
+   1
+  ],
+  "angle": 6.283185307179586
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "volume": 62.83185307179586,
+   "area": 87.96459430051421,
+   "naked_edges": 0,
+   "closed": true,
+   "solid": true
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "矩形绕 z 轴整周旋转：圆柱 V=πr²h、A=2πrh+2πr²。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case construct.revolve_cylinder_01"
+}

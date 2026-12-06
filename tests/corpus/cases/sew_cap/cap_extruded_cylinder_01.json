@@ -1,0 +1,54 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "sew_cap.cap_extruded_cylinder_01",
+ "feature": "sew_cap",
+ "op": "cap_boundaries",
+ "params": {
+  "solid": {
+   "kind": "extrude_surface",
+   "profile": {
+    "kind": "arc",
+    "center": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "radius": 2.0,
+    "normal": [
+     0,
+     0,
+     1
+    ],
+    "x_axis": [
+     1,
+     0,
+     0
+    ],
+    "start_angle": 0.0,
+    "end_angle": 6.283185307179586
+   },
+   "vector": [
+    0,
+    0,
+    5
+   ]
+  }
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "volume": 62.83185307179586,
+   "area": 87.96459430051421,
+   "naked_edges": 0,
+   "closed": true,
+   "solid": true
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [],
+ "notes": "开口圆柱面封盖：V=20π、A=28π。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case sew_cap.cap_extruded_cylinder_01"
+}

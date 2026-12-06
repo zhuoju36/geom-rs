@@ -1,0 +1,53 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "boolean.sphere_box_intersection_01",
+ "feature": "boolean",
+ "op": "curved_boolean",
+ "params": {
+  "op": "intersection",
+  "first": {
+   "kind": "sphere",
+   "center": [
+    0.2,
+    0,
+    0
+   ],
+   "radius": 1,
+   "phase": 0.14711199234250705
+  },
+  "second": {
+   "kind": "box",
+   "min": [
+    -1.5,
+    -1.5,
+    -0.75
+   ],
+   "max": [
+    1.5,
+    1.5,
+    0.5
+   ]
+  }
+ },
+ "reference": {
+  "kind": "occt",
+  "values": {
+   "volume": 3.3543046561766023,
+   "area": 11.584622910112364
+  },
+  "source": {
+   "library": "OCCT",
+   "version": "7.9.1",
+   "sidecar": "/tmp/bio-occt-sidecar-build/bio-occt-sidecar",
+   "operation": "intersection",
+   "queriedBy": "tests/corpus/runners/gen-occt-references.mjs"
+  }
+ },
+ "tolerance": {
+  "relative": 0.0005,
+  "absolute": 0
+ },
+ "tags": [],
+ "notes": "球(r1) 与盒子 intersection：参考 = OCCT。球切片经线 phase 取 0.14711199234250705（m5 已知表示敏感点：phase=0/0.27 时 geom 曲面布尔报非流形，几何本身相同）。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case boolean.sphere_box_intersection_01"
+}

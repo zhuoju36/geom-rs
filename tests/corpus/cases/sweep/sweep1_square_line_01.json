@@ -1,0 +1,66 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "sweep.sweep1_square_line_01",
+ "feature": "sweep",
+ "op": "sweep1",
+ "params": {
+  "profile": {
+   "kind": "polyline",
+   "points": [
+    [
+     -0.5,
+     -0.5,
+     0.0
+    ],
+    [
+     0.5,
+     -0.5,
+     0.0
+    ],
+    [
+     0.5,
+     0.5,
+     0.0
+    ],
+    [
+     -0.5,
+     0.5,
+     0.0
+    ]
+   ],
+   "closed": true
+  },
+  "rail": {
+   "kind": "line",
+   "start": [
+    0,
+    0,
+    0
+   ],
+   "end": [
+    0,
+    0,
+    4
+   ]
+  }
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "volume": 4.0,
+   "area": 18.0,
+   "naked_edges": 0,
+   "closed": true,
+   "solid": true
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "1×1 正方形沿直线扫掠 4：V=4、A=周长×4+2 端盖=18。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case sweep.sweep1_square_line_01"
+}

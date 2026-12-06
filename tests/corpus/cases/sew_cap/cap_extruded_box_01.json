@@ -1,0 +1,61 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "sew_cap.cap_extruded_box_01",
+ "feature": "sew_cap",
+ "op": "cap_boundaries",
+ "params": {
+  "solid": {
+   "kind": "extrude_surface",
+   "profile": {
+    "kind": "polyline",
+    "points": [
+     [
+      0,
+      0,
+      0.0
+     ],
+     [
+      2,
+      0,
+      0.0
+     ],
+     [
+      2,
+      3,
+      0.0
+     ],
+     [
+      0,
+      3,
+      0.0
+     ]
+    ],
+    "closed": true
+   },
+   "vector": [
+    0,
+    0,
+    4
+   ]
+  }
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "volume": 24.0,
+   "area": 52.0,
+   "naked_edges": 0,
+   "closed": true,
+   "solid": true
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "开口拉伸盒封盖：回到 V=24、A=52 的闭合实体。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case sew_cap.cap_extruded_box_01"
+}

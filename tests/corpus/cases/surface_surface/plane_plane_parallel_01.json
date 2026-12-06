@@ -1,0 +1,60 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "surface_surface.plane_plane_parallel_01",
+ "feature": "surface_surface",
+ "op": "ss_intersection",
+ "params": {
+  "first": {
+   "kind": "plane",
+   "origin": [
+    0,
+    0,
+    0
+   ],
+   "normal": [
+    0,
+    0,
+    1
+   ],
+   "x_axis": [
+    1,
+    0,
+    0
+   ]
+  },
+  "second": {
+   "kind": "plane",
+   "origin": [
+    0,
+    0,
+    1
+   ],
+   "normal": [
+    0,
+    0,
+    1
+   ],
+   "x_axis": [
+    1,
+    0,
+    0
+   ]
+  }
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "supported": true,
+   "curve_count": 0
+  }
+ },
+ "tolerance": {
+  "relative": 1e-08,
+  "absolute": 1e-09
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "平行平面无交线。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case surface_surface.plane_plane_parallel_01"
+}

@@ -1,0 +1,41 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "pipe.line_open_01",
+ "feature": "pipe",
+ "op": "pipe_curve",
+ "params": {
+  "rail": {
+   "kind": "line",
+   "start": [
+    0,
+    0,
+    0
+   ],
+   "end": [
+    0,
+    0,
+    3
+   ]
+  },
+  "radius": 1.0,
+  "caps": false
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "area": 18.84955592153876,
+   "naked_edges": 2,
+   "closed": false,
+   "solid": false
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "不加端盖：只有柱面，两条环形边界。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case pipe.line_open_01"
+}

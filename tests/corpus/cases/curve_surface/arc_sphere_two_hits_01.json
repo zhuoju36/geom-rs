@@ -1,0 +1,66 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "curve_surface.arc_sphere_two_hits_01",
+ "feature": "curve_surface",
+ "op": "cs_intersection",
+ "params": {
+  "curve": {
+   "kind": "arc",
+   "center": [
+    0,
+    0,
+    0
+   ],
+   "radius": 1.5,
+   "normal": [
+    0,
+    0,
+    1
+   ],
+   "x_axis": [
+    1,
+    0,
+    0
+   ],
+   "start_angle": 0.0,
+   "end_angle": 6.283185307179586
+  },
+  "surface": {
+   "kind": "sphere",
+   "center": [
+    0.5,
+    0,
+    1
+   ],
+   "radius": 2.0
+  }
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "hit_count": 2,
+   "points": [
+    [
+     -0.5,
+     1.4142135623730951,
+     0
+    ],
+    [
+     -0.5,
+     -1.4142135623730951,
+     0
+    ]
+   ],
+   "all_converged": true
+  }
+ },
+ "tolerance": {
+  "relative": 1e-06,
+  "absolute": 1e-07
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "z=0 平面内整圆与球面两个横截交点（解析联立）。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case curve_surface.arc_sphere_two_hits_01"
+}

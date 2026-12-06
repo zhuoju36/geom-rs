@@ -1,0 +1,52 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "tessellation.sphere_01",
+ "feature": "tessellation",
+ "op": "tessellation",
+ "params": {
+  "solid": {
+   "kind": "uv_face",
+   "surface": {
+    "kind": "sphere",
+    "center": [
+     0,
+     0,
+     0
+    ],
+    "radius": 1
+   },
+   "u_range": [
+    0,
+    6.283185307179586
+   ],
+   "v_range": [
+    -1.5707963267948966,
+    1.5707963267948966
+   ]
+  },
+  "deflection": 0.01,
+  "angle": 0.35
+ },
+ "reference": {
+  "kind": "occt",
+  "values": {
+   "area": 12.566370614359172
+  },
+  "source": {
+   "library": "OCCT",
+   "version": "7.9.1",
+   "sidecar": "/tmp/bio-occt-sidecar-build/bio-occt-sidecar",
+   "operation": "mass",
+   "queriedBy": "tests/corpus/runners/gen-occt-references.mjs"
+  }
+ },
+ "tolerance": {
+  "relative": 0.001,
+  "absolute": 0
+ },
+ "tags": [
+  "occt"
+ ],
+ "notes": "整球面（参数矩形面）三角化：面积对 OCCT（4π）；极点退化三角形被剔除。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case tessellation.sphere_01"
+}

@@ -1,0 +1,50 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "pipe.arc_capped_01",
+ "feature": "pipe",
+ "op": "pipe_curve",
+ "params": {
+  "rail": {
+   "kind": "arc",
+   "center": [
+    0,
+    0,
+    0
+   ],
+   "radius": 2.0,
+   "normal": [
+    0,
+    0,
+    1
+   ],
+   "x_axis": [
+    1,
+    0,
+    0
+   ],
+   "start_angle": 0.0,
+   "end_angle": 1.5707963267948966
+  },
+  "radius": 0.5,
+  "caps": true
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "volume": 2.4674011002723395,
+   "area": 11.440400727884255,
+   "naked_edges": 0,
+   "closed": true,
+   "solid": true
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "四分之一圆弧轨道、管半径 0.5：V=πr²·(πR/2)=π²/4，A=2πr·L+2πr²=π²+π/2。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case pipe.arc_capped_01"
+}

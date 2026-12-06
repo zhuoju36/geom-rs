@@ -1,0 +1,45 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "nurbs_curve.ellipse_arc_length_01",
+ "feature": "nurbs_curve",
+ "op": "curve_arc_length",
+ "params": {
+  "curve": {
+   "kind": "ellipse",
+   "center": [
+    0,
+    0,
+    0
+   ],
+   "normal": [
+    0,
+    0,
+    1
+   ],
+   "x_axis": [
+    1,
+    0,
+    0
+   ],
+   "major_radius": 2.0,
+   "minor_radius": 1.0,
+   "start_angle": 0.0,
+   "end_angle": 1.5707963267948966
+  }
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "length": 2.422112055136919
+  }
+ },
+ "tolerance": {
+  "relative": 1e-10,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "半轴 2/1 四分之一椭圆弧长，mpmath 40 位自适应积分。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case nurbs_curve.ellipse_arc_length_01"
+}

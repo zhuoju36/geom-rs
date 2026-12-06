@@ -1,0 +1,34 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "io_3dm.typed_line_brep_counts_01",
+ "feature": "io_3dm",
+ "op": "import_counts",
+ "params": {
+  "fixture": "three_dm/typed-line-brep.ndjson"
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "faces": 10,
+   "loops": 10,
+   "trims": 48,
+   "edges": 24,
+   "vertices": 16,
+   "shells": 1,
+   "topology_complete": true,
+   "solid": true,
+   "closed": true,
+   "gaps_empty": true,
+   "valid": true
+  }
+ },
+ "tolerance": {
+  "relative": 0.0,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "真实 3dm 10 面 Brep（--breps --breps-topology --typed-curves）导入：完整 topology，边/顶点/壳计数对拍。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case io_3dm.typed_line_brep_counts_01"
+}

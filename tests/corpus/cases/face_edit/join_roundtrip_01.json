@@ -1,0 +1,32 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "face_edit.join_roundtrip_01",
+ "feature": "face_edit",
+ "op": "join_faces",
+ "params": {
+  "solid": {
+   "kind": "plane_rect",
+   "u": 1.0,
+   "v": 1.0
+  },
+  "direction": "u",
+  "parameter": 0.4
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "area_before": 1.0,
+   "area_after": 1.0,
+   "face_count": 1
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "split 后 join 还原单位面：面积与面数回到原状。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case face_edit.join_roundtrip_01"
+}

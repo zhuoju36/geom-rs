@@ -1,0 +1,56 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "tessellation.cylinder_coarse_01",
+ "feature": "tessellation",
+ "op": "tessellation",
+ "params": {
+  "solid": {
+   "kind": "uv_face",
+   "surface": {
+    "kind": "cylinder",
+    "origin": [
+     0,
+     0,
+     0
+    ],
+    "axis": [
+     0,
+     0,
+     1
+    ],
+    "x_axis": [
+     1,
+     0,
+     0
+    ],
+    "radius": 1.0
+   },
+   "u_range": [
+    0.0,
+    6.283185307179586
+   ],
+   "v_range": [
+    0.0,
+    2.0
+   ]
+  },
+  "deflection": 0.05
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "area": 12.566370614359172,
+   "non_manifold_edges": 0,
+   "complete": true
+  }
+ },
+ "tolerance": {
+  "relative": 0.01,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "圆柱侧面粗档（deflection=0.05）：面积对解析 4π，1% 容差；与细档对照验证 deflection 对误差的影响。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case tessellation.cylinder_coarse_01"
+}

@@ -1,0 +1,41 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "blend.shell_negative_01",
+ "feature": "blend",
+ "op": "shell",
+ "params": {
+  "solid": {
+   "kind": "box",
+   "min": [
+    0,
+    0,
+    0
+   ],
+   "max": [
+    1,
+    1,
+    1
+   ]
+  },
+  "thickness": -0.1
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "volume": 0.7279999999999998,
+   "area": 14.64,
+   "naked_edges": 0,
+   "closed": true,
+   "solid": true
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "负厚度（向外）抽壳 t=−0.1：V=1.2³−1，A=6·1.2²+6。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case blend.shell_negative_01"
+}

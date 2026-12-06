@@ -1,0 +1,56 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "curve_surface.line_cylinder_no_hit_01",
+ "feature": "curve_surface",
+ "op": "cs_intersection",
+ "params": {
+  "curve": {
+   "kind": "line",
+   "start": [
+    2,
+    0,
+    0
+   ],
+   "end": [
+    2,
+    0,
+    2
+   ]
+  },
+  "surface": {
+   "kind": "cylinder",
+   "origin": [
+    0,
+    0,
+    0
+   ],
+   "axis": [
+    0,
+    0,
+    1
+   ],
+   "x_axis": [
+    1,
+    0,
+    0
+   ],
+   "radius": 1.0
+  }
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "hit_count": 0,
+   "points": []
+  }
+ },
+ "tolerance": {
+  "relative": 1e-07,
+  "absolute": 1e-09
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "圆柱外侧的平行直线，无交点。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case curve_surface.line_cylinder_no_hit_01"
+}

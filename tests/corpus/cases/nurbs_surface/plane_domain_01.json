@@ -1,0 +1,44 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "nurbs_surface.plane_domain_01",
+ "feature": "nurbs_surface",
+ "op": "surface_domain",
+ "params": {
+  "surface": {
+   "kind": "plane",
+   "origin": [
+    0,
+    0,
+    0
+   ],
+   "normal": [
+    0,
+    0,
+    1
+   ],
+   "x_axis": [
+    1,
+    0,
+    0
+   ]
+  }
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "periodic_u": false,
+   "periodic_v": false,
+   "domain_is_natural": true
+  }
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast",
+  "domain"
+ ],
+ "notes": "平面两个方向都无界；periodic=false（数值域不比较）。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case nurbs_surface.plane_domain_01"
+}
