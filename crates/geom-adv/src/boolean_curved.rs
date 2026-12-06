@@ -1,4 +1,4 @@
-//! 一般曲面布尔（M5.1）：plane / cylinder / sphere / NURBS 混合的封闭 Brep。
+//! 一般曲面布尔（M5.1 + M6.0）：plane / cylinder / sphere / NURBS 混合的封闭 Brep。
 //!
 //! # 范围
 //!
@@ -10,9 +10,10 @@
 //!
 //! 1. **面域分析**：按输入环顺序逐条 trim 沿 3D 边采样，用曲面解析反解
 //!    （plane/cylinder/sphere）或 Newton（NURBS）映射到 `(u, v)`，并按周期
-//!    连续 unwrap。得到每张面在 UV 平面里的闭合多边形（外环）与每条 trim 的
-//!    UV 折线。周期曲面的矩形面域由输入环里的**接缝边**（同一 face 里正反各
-//!    用一次的边）补出两条竖边——接缝本来就是输入拓扑的一部分，不伪造。
+//!    连续 unwrap。得到每张面在 UV 平面里的闭合多边形（外环 + 任意个内环/
+//!    孔）与每条 trim 的 UV 折线；面域 = 外环内部 − 内环内部。周期曲面的
+//!    矩形面域由输入环里的**接缝边**（同一 face 里正反各用一次的边）补出
+//!    两条竖边——接缝本来就是输入拓扑的一部分，不伪造。
 //! 2. **面-面交线**：bbox 相交的面对调用
 //!    [`geom_nurbs::intersect_surface_surface`]（M5.0）。解析闭式对给精确曲线，
 //!    其余给数值采样（`approximate=true`）；数值曲线需要
@@ -36,12 +37,28 @@
 //!    `(源, 参数区间)` 合并成共享边；顶点按 3D 位置焊接；每条边必须恰好被两条
 //!    trim 反向使用（`naked_edges=0`）；按共享边分组 shell，最后 `Brep::validate`。
 //!
+//! # M6.0 增量
+//!
+//! - **带孔面输入**：`Outer` + 任意个 `Inner` 环；分类/分裂/装配/质量属性
+//!   都按“外环内部 − 孔内部”处理。内环方向必须与外环相反，否则
+//!   `boolean.curved-loop-orientation`；无外环 → `boolean.curved-loop`。
+//! - **球极点表示**：整周半球面（`u` 跨度 2π、一个 `v` 端到 `±π/2`、边界在
+//!   极点退化为一点）在分析前被**确定性正规化**成 4 条经线切片；缺自然域 →
+//!   `boolean.curved-pole-domain`，混合实体 → `boolean.curved-pole-mixed`，
+//!   反向 → `boolean.curved-pole-reversed`。详见
+//!   `docs/m6.0-boolean-precision.md`。
+//! - **输出 NURBS 拟合**：`CurvedBooleanOptions::fit_nurbs` / `fit_tolerance`。
+//!   3D 边与 2D trim 用全局最小二乘（Householder QR）+ 端点固定拟合成 NURBS；
+//!   真实 C0 拐角切段成全 NURBS 段的 `PolyCurve`；失败回退折线 + warning。
+//! - **任意轴圆柱**：S-S 的 cylinder-cylinder 闭式解支持斜交/异面轴；布尔侧
+//!   补齐事件、装配、拟合验证。异面不相交给空/两壳，不伪造交线。
+//!
 //! # 已知限制（显式错误，不静默）
 //!
-//! - 输入面必须是**单个 outer 环**；带孔面（内环）→ `boolean.curved-holes`；
-//! - 面域 UV 多边形必须非退化；球极点这类「边界退化为一点」的表示（例如把球
-//!   写成两个半球、每半球只有一个赤道环）→ `boolean.curved-degenerate-loop`
-//!   （球请用不含极点退化环的切片表示）；
+//! - 极点正规化只支持全由球面极点片组成的实体（典型整球）；球 + 平面/圆柱
+//!   混合实体 → `boolean.curved-pole-mixed`；
+//! - 面域 UV 多边形必须非退化（极点球已正规化；其它“边界退化为一点”的
+//!   表示 → `boolean.curved-degenerate-loop`）；
 //! - 交线跨接缝已支持（补接缝事件）；单段片段仍跨超过一个周期时
 //!   → `boolean.curved-seam`；
 //! - 相切/重合：S-S 报 `coincident`（平面-平面共面除外）→
@@ -50,9 +67,12 @@
 //! - S-S 的 `tangential` warning 只作为诊断（解析圆柱-圆柱对垂直轴交也会给
 //!   该 warning，但采样点仍满足精度），不拒绝；`tangent` 才拒绝；
 //! - 开壳/非流形/自交输入 → `boolean.curved-open` / `boolean.curved-non-manifold`；
-//! - 输出边/trim 用**折线**近似，曲面类型保留；输入边按 `chord_tolerance` 采样，
-//!   闭式交线按 `2×chord_tolerance` 的弦高目标采样（上限 4096 点）；
+//! - 默认输出边/trim 仍是**折线**（`fit_nurbs=false`）；开启后输入边按
+//!   `chord_tolerance` 采样、闭式交线按 `2×chord_tolerance` 弦高目标采样
+//!   （上限 4096 点）；拟合容差小于源折线弦高时不可达，会显式回退；
 //!   体积/面积误差随弦高线性收敛（典型 1e-5 ~ 1e-4 量级）。
+//! - 圆柱 `x_axis` 旋转在精确 1.7 rad 处有一个零测度事件合并巧合（显式
+//!   `boolean.curved-non-manifold`，一般位置正常）。
 //!
 //! # 正确性回归
 //!
@@ -101,6 +121,12 @@ pub struct CurvedBooleanOptions {
     pub allow_numeric: bool,
     /// 是否要求结果水密；`false` 时非流形结果带 warning 返回（诊断用）。
     pub strict: bool,
+    /// 是否把输出边/trim 从折线拟合为 NURBS（M6.0）。默认关闭以保持 M5.1
+    /// 逐位行为；开启时拟合失败会回退折线并写 warning，绝不返回伪造曲线。
+    pub fit_nurbs: bool,
+    /// NURBS 拟合的几何偏差上限（模型单位）。必须 ≥ 源折线的弦高量级，
+    /// 否则拟合在数学上不可达（会回退折线）。默认 `1e-5`（2× 默认弦高）。
+    pub fit_tolerance: f64,
 }
 
 impl Default for CurvedBooleanOptions {
@@ -112,6 +138,8 @@ impl Default for CurvedBooleanOptions {
             uv_tolerance: 1e-5,
             allow_numeric: true,
             strict: true,
+            fit_nurbs: false,
+            fit_tolerance: 1e-5,
         }
     }
 }
@@ -136,6 +164,14 @@ pub struct CurvedBooleanReport {
     pub numeric_curves: usize,
     /// 输出面区域数（切分后面片数）。
     pub regions: usize,
+    /// 输出 3D 边中成功拟合为 NURBS 的条数（`fit_nurbs=true` 时统计）。
+    pub nurbs_edges: usize,
+    /// 输出 trim 的 2D 曲线中成功拟合为 NURBS 的条数。
+    pub nurbs_trims: usize,
+    /// 拟合失败并回退折线的次数。
+    pub fit_failures: usize,
+    /// 成功拟合的实测最大几何偏差（无拟合时为 0）。
+    pub fit_max_error: f64,
     pub warnings: Vec<String>,
 }
 
@@ -154,7 +190,30 @@ pub fn boolean_curved(
     options: &CurvedBooleanOptions,
 ) -> AdvResult<CurvedBooleanResult> {
     validate_options(options)?;
+    check_input_solid(first, "A（first）")?;
+    check_input_solid(second, "B（second）")?;
+    // M6.0：解析球面的极点退化表示（半球只有一个赤道环）在进入面域分析前
+    // 正规化成固定的经线切片。变换是确定性的、几何精确的，不随表示 phase
+    // 改变；混合了非球面的极点实体显式报错。
+    let normalized_first = normalize_pole_solid(first, "A（first）", options)?;
+    let normalized_second = normalize_pole_solid(second, "B（second）", options)?;
+    let mut normalization_warnings: Vec<String> = Vec::new();
+    for normalized in [&normalized_first, &normalized_second]
+        .into_iter()
+        .flatten()
+    {
+        normalization_warnings.extend(normalized.1.iter().cloned());
+    }
+    let first = normalized_first
+        .as_ref()
+        .map(|(brep, _)| brep)
+        .unwrap_or(first);
+    let second = normalized_second
+        .as_ref()
+        .map(|(brep, _)| brep)
+        .unwrap_or(second);
     let mut analysis = Analysis::build(first, second, options)?;
+    analysis.warnings.extend(normalization_warnings);
 
     if analysis.faces.len() > 256 {
         return Err(AdvError::new(
@@ -192,6 +251,10 @@ pub fn boolean_curved(
         cut_curves: analysis.cuts.len(),
         numeric_curves: analysis.cuts.iter().filter(|cut| cut.approximate).count(),
         regions: kept.len(),
+        nurbs_edges: assembled.nurbs_edges,
+        nurbs_trims: assembled.nurbs_trims,
+        fit_failures: assembled.fit_failures,
+        fit_max_error: assembled.fit_max_error,
         warnings,
     };
     Ok(CurvedBooleanResult {
@@ -225,6 +288,242 @@ pub fn difference_curved(
     options: &CurvedBooleanOptions,
 ) -> AdvResult<CurvedBooleanResult> {
     boolean_curved(first, second, BooleanOp::Difference, options)
+}
+
+/// 极点球面正规化的经线切片数（每张极点面）。固定值保证确定性。
+const POLE_LUNE_COUNT: usize = 4;
+
+struct PoleCap {
+    face: usize,
+    surface: Surface,
+    sphere: geom_core::surface::SphereSurface,
+    domain: geom_core::brep::NaturalDomain,
+    north: bool,
+}
+
+/// 识别「以纬线为唯一环、自然域到达极点」的球面片。
+///
+/// - 自然域缺失但环是一整条纬线 → 极点侧不可判定，显式
+///   `boolean.curved-pole-domain`（不猜、不按 phase 猜）；
+/// - 环不是纬线（普通球面切片）→ `Ok(None)`。
+fn pole_cap_of(brep: &Brep, face_index: usize, label: &str) -> AdvResult<Option<PoleCap>> {
+    let face = &brep.faces[face_index];
+    let surface = brep
+        .surfaces
+        .get(face.surface)
+        .ok_or_else(|| {
+            AdvError::new(
+                "boolean.curved-surface",
+                format!("{label} faces[{face_index}] 曲面索引越界"),
+            )
+        })?
+        .clone();
+    let sphere = match &surface {
+        Surface::Sphere(sphere) => sphere.clone(),
+        _ => return Ok(None),
+    };
+    let pole_tolerance = 1e-7;
+    if let Some(domain) = brep
+        .face_natural_domain(face_index)
+        .filter(|domain| domain.is_valid())
+    {
+        let north = (domain.v[1] - std::f64::consts::FRAC_PI_2).abs() <= pole_tolerance;
+        let south = (domain.v[0] + std::f64::consts::FRAC_PI_2).abs() <= pole_tolerance;
+        // 只有「单极点 + 整周经度」才是极点退化面（半球的边界退化为一点）。
+        // 经线切片（u 跨度 < 2π，或南北两极都覆盖）的边界是正经线/纬线，
+        // 有正面积，不需要正规化。
+        if north == south {
+            return Ok(None);
+        }
+        let span = domain.u_span();
+        if (span - std::f64::consts::TAU).abs() > 1e-6 {
+            return Ok(None);
+        }
+        return Ok(Some(PoleCap {
+            face: face_index,
+            surface,
+            sphere,
+            domain,
+            north,
+        }));
+    }
+    // 没有自然域：如果环退化为一条纬线，极点侧无法从几何唯一确定。
+    let mut all_latitude = true;
+    let mut latitude: Option<f64> = None;
+    for &loop_index in &face.loops {
+        let Some(loop_object) = brep.loops.get(loop_index) else {
+            return Ok(None);
+        };
+        for &trim_index in &loop_object.trims {
+            let Some(trim) = brep.trims.get(trim_index) else {
+                return Ok(None);
+            };
+            let Some(edge) = trim.edge else {
+                return Ok(None);
+            };
+            let Some(edge_object) = brep.edges.get(edge) else {
+                return Ok(None);
+            };
+            let Some(curve) = brep.curves.get(edge_object.curve) else {
+                return Ok(None);
+            };
+            let Some(domain) = curve.natural_domain() else {
+                return Ok(None);
+            };
+            for sample in 0..=8 {
+                let t = domain[0] + (domain[1] - domain[0]) * sample as f64 / 8.0;
+                let Ok(point) = geom_nurbs::evaluate_any(curve, t) else {
+                    return Ok(None);
+                };
+                let relative = point - sphere.center;
+                let v = (relative.z / sphere.radius).clamp(-1.0, 1.0).asin();
+                match latitude {
+                    Some(value) if (value - v).abs() <= 1e-9 => {}
+                    Some(_) => all_latitude = false,
+                    None => latitude = Some(v),
+                }
+            }
+        }
+    }
+    if all_latitude {
+        return Err(AdvError::new(
+            "boolean.curved-pole-domain",
+            format!(
+                "{label} faces[{face_index}] 是球面极点退化面（环是纬线）但缺少自然域，\
+                 无法确定极点侧；请在面属性里记录自然域或改用经线切片表示"
+            ),
+        ));
+    }
+    Ok(None)
+}
+
+/// 把「极点退化球面」实体正规化成固定经线切片；没有极点面时返回 `None`。
+fn normalize_pole_solid(
+    brep: &Brep,
+    label: &str,
+    _options: &CurvedBooleanOptions,
+) -> AdvResult<Option<(Brep, Vec<String>)>> {
+    let mut caps: Vec<PoleCap> = Vec::new();
+    for face_index in 0..brep.faces.len() {
+        if let Some(cap) = pole_cap_of(brep, face_index, label)? {
+            caps.push(cap);
+        }
+    }
+    if caps.is_empty() {
+        return Ok(None);
+    }
+    if caps.len() != brep.faces.len() {
+        return Err(AdvError::new(
+            "boolean.curved-pole-mixed",
+            format!(
+                "{label} 同时含极点退化球面与其它面（极点 {} 张 / 共 {} 张）；\
+                 M6.0 的极点正规化只支持全由球面极点片组成的实体（如整球）",
+                caps.len(),
+                brep.faces.len()
+            ),
+        ));
+    }
+    use crate::curved::{CurvedSolidBuilder, SegmentGeom};
+    let mut builder = CurvedSolidBuilder::new(brep.tolerance.max(1e-9));
+    builder.allow_single_edge_loops();
+    let lune = POLE_LUNE_COUNT;
+    for cap in &caps {
+        let sphere = &cap.sphere;
+        let radius = sphere.radius;
+        if !radius.is_finite() || radius <= 0.0 {
+            return Err(AdvError::new(
+                "boolean.curved-pole-radius",
+                format!("{label} 球面半径非法：{radius}"),
+            ));
+        }
+        if brep.faces[cap.face].reversed {
+            return Err(AdvError::new(
+                "boolean.curved-pole-reversed",
+                format!(
+                    "{label} faces[{}] 是反向极点球面；M6.0 的极点正规化只处理\
+                     外法向与球面法向一致的极点面",
+                    cap.face
+                ),
+            ));
+        }
+        let (v_lat, v_pole) = if cap.north {
+            (cap.domain.v[0], std::f64::consts::FRAC_PI_2)
+        } else {
+            (cap.domain.v[1], -std::f64::consts::FRAC_PI_2)
+        };
+        let latitude_radius = radius * v_lat.cos();
+        let latitude_center = sphere.center + Vec3::Z * (radius * v_lat.sin());
+        if latitude_radius <= radius * 1e-9 {
+            return Err(AdvError::new(
+                "boolean.curved-pole-degenerate",
+                format!(
+                    "{label} 的极点片面域纬线半径退化（v_lat = {v_lat}）；\
+                     球冠退化为一点，无法正规化"
+                ),
+            ));
+        }
+        let u_start = cap.domain.u[0];
+        let span = cap.domain.u[1] - cap.domain.u[0];
+        let step = span / lune as f64;
+        for sector in 0..lune {
+            let u_left = u_start + step * sector as f64;
+            let u_right = u_left + step;
+            let x_left = Vec3::new(u_left.cos(), u_left.sin(), 0.0);
+            let angle = (u_right - u_left).abs();
+            let latitude = if cap.north {
+                SegmentGeom::arc(
+                    latitude_center,
+                    latitude_radius,
+                    Vec3::Z,
+                    x_left,
+                    0.0,
+                    angle,
+                )?
+            } else {
+                SegmentGeom::arc(
+                    latitude_center,
+                    latitude_radius,
+                    Vec3::Z,
+                    x_left,
+                    angle,
+                    0.0,
+                )?
+            };
+            let meridian = |u: f64, forward: bool| -> AdvResult<SegmentGeom> {
+                let x_axis = Vec3::new(u.cos(), u.sin(), 0.0);
+                let normal = Vec3::new(u.sin(), -u.cos(), 0.0);
+                let (start, end) = if forward {
+                    (v_lat, v_pole)
+                } else {
+                    (v_pole, v_lat)
+                };
+                SegmentGeom::arc(sphere.center, radius, normal, x_axis, start, end)
+            };
+            let segments = if cap.north {
+                vec![latitude, meridian(u_right, true)?, meridian(u_left, false)?]
+            } else {
+                vec![latitude, meridian(u_left, true)?, meridian(u_right, false)?]
+            };
+            builder.add_face_with(
+                cap.surface.clone(),
+                &segments,
+                None,
+                false,
+                Some(geom_core::brep::NaturalDomain::new(
+                    [u_left, u_right],
+                    [v_lat.min(v_pole), v_lat.max(v_pole)],
+                )),
+            )?;
+        }
+    }
+    let brep = builder.finish(true)?;
+    let warning = format!(
+        "pole-normalized: {label} 的 {} 张极点退化球面已按 {} 条经线确定性切片\
+         （几何精确、与表示 phase 无关）",
+        caps.len(),
+        lune
+    );
+    Ok(Some((brep, vec![warning])))
 }
 
 fn validate_options(options: &CurvedBooleanOptions) -> AdvResult<()> {
@@ -262,6 +561,15 @@ fn validate_options(options: &CurvedBooleanOptions) -> AdvResult<()> {
         return Err(AdvError::new(
             "boolean.uv-tolerance",
             format!("uv_tolerance 必须是有限正数，实际 {}", options.uv_tolerance),
+        ));
+    }
+    if !options.fit_tolerance.is_finite() || options.fit_tolerance <= 0.0 {
+        return Err(AdvError::new(
+            "boolean.fit-tolerance",
+            format!(
+                "fit_tolerance 必须是有限正数，实际 {}",
+                options.fit_tolerance
+            ),
         ));
     }
     Ok(())
@@ -394,7 +702,6 @@ struct AnalysisFace {
     input: usize,
     surface_index: usize,
     surface: Surface,
-    reversed: bool,
     /// 外法向相对 `S_u × S_v` 的符号（±1）。
     orientation: f64,
     /// `u` 方向几何周期（周期曲面才有；plane 为 `None`）。
@@ -404,6 +711,10 @@ struct AnalysisFace {
     /// `loop_uv` 的复用查询索引（包围盒 + 边表 + v 分箱），建一次供
     /// 包围盒采样网格 / 片段分类 / 区域过滤反复使用。
     loop_index: PolygonIndex,
+    /// 输入内环（孔）的 UV 多边形；面域 = 外环内部减去这些内环内部。
+    holes_uv: Vec<Vec<Uv>>,
+    /// 内环查询索引，与 `holes_uv` 对齐。
+    holes_index: Vec<PolygonIndex>,
     bbox: Box3,
     /// 面域 `u` 区间。
     u_range: [f64; 2],
@@ -473,6 +784,10 @@ struct OutLoop {
 struct Assembled {
     brep: Brep,
     naked_edges: usize,
+    nurbs_edges: usize,
+    nurbs_trims: usize,
+    fit_failures: usize,
+    fit_max_error: f64,
     warnings: Vec<String>,
 }
 
@@ -535,31 +850,38 @@ impl Analysis {
                 })?
                 .clone();
             check_surface(&surface, solid, index)?;
-            if face.loops.len() != 1 {
-                let has_inner = face
-                    .loops
-                    .iter()
-                    .filter_map(|loop_index| brep.loops.get(*loop_index))
-                    .any(|loop_| loop_.kind == LoopKind::Inner);
-                if has_inner {
-                    return Err(AdvError::new(
-                        "boolean.curved-holes",
-                        format!(
-                            "{} faces[{index}] 带内环（带孔面）；M5.1 输入只支持单个 outer 环",
-                            solid_name(solid)
-                        ),
-                    ));
+            // 环分类：恰好 1 个 outer，任意个 inner（孔）。M6.0 起带孔面
+            // 直接进入面域分析；分类/分裂/装配都按「外环内部减内环内部」。
+            let mut outer_loop: Option<usize> = None;
+            let mut inner_loops: Vec<usize> = Vec::new();
+            for &loop_index in &face.loops {
+                let loop_object = brep.loops.get(loop_index).ok_or_else(|| {
+                    AdvError::new(
+                        "boolean.curved-loop",
+                        format!("{} loops[{loop_index}] 越界", solid_name(solid)),
+                    )
+                })?;
+                match loop_object.kind {
+                    LoopKind::Outer => {
+                        if outer_loop.replace(loop_index).is_some() {
+                            return Err(AdvError::new(
+                                "boolean.curved-loop",
+                                format!(
+                                    "{} faces[{index}] 有多个 outer 环；一个面最多一个外环",
+                                    solid_name(solid)
+                                ),
+                            ));
+                        }
+                    }
+                    LoopKind::Inner => inner_loops.push(loop_index),
                 }
+            }
+            let Some(outer_loop) = outer_loop else {
                 return Err(AdvError::new(
                     "boolean.curved-loop",
-                    format!(
-                        "{} faces[{index}] 有 {} 个环；M5.1 输入只支持单个 outer 环",
-                        solid_name(solid),
-                        face.loops.len()
-                    ),
+                    format!("{} faces[{index}] 没有 outer 环", solid_name(solid)),
                 ));
-            }
-            let loop_index = face.loops[0];
+            };
             let mut projector = Projector::new(surface.clone())?;
             let period_u = projector.period_u;
             let natural_domain = brep
@@ -568,23 +890,49 @@ impl Analysis {
             let u_hint = natural_domain
                 .map(|domain| domain.u)
                 .unwrap_or([f64::NEG_INFINITY, f64::INFINITY]);
-            let (usages, loop_uv, mut bbox_points) = self.build_face_loop(
+            let (mut usages, loop_uv, mut bbox_points) = self.build_face_loop(
                 brep,
                 solid,
                 index,
-                loop_index,
+                outer_loop,
                 &edge_sources,
                 &mut projector,
                 u_hint,
             )?;
+            let mut holes_uv: Vec<Vec<Uv>> = Vec::with_capacity(inner_loops.len());
+            for inner_loop in inner_loops {
+                let (inner_usages, inner_uv, inner_points) = self.build_face_loop(
+                    brep,
+                    solid,
+                    index,
+                    inner_loop,
+                    &edge_sources,
+                    &mut projector,
+                    u_hint,
+                )?;
+                let inner_area = signed_area(&inner_uv);
+                if inner_area >= 0.0 {
+                    return Err(AdvError::new(
+                        "boolean.curved-loop-orientation",
+                        format!(
+                            "{} faces[{index}] 的内环 UV 面积为 {inner_area}（应为负，\
+                             即与外环反向）；无法确定孔的方向",
+                            solid_name(solid)
+                        ),
+                    ));
+                }
+                usages.extend(inner_usages);
+                bbox_points.extend(inner_points);
+                holes_uv.push(inner_uv);
+            }
             let face_loop_index = PolygonIndex::new(&loop_uv, self.options.uv_tolerance * 10.0);
             let area = signed_area(&loop_uv);
             if area.abs() <= (self.options.uv_tolerance * 1e-4).max(1e-14) {
                 return Err(AdvError::new(
                     "boolean.curved-degenerate-loop",
                     format!(
-                        "{} faces[{index}] 的 UV 环面积为 {area}（退化）；球极点这类\
-                         「边界退化为一点」的表示不受支持，请改用不含极点退化环的切片表示",
+                        "{} faces[{index}] 的 UV 环面积为 {area}（退化）；只有解析球面\
+                         的极点退化面会被自动正规化，其它「边界退化为一点」的表示不受支持",
                         solid_name(solid)
                     ),
                 ));
@@ -595,16 +943,19 @@ impl Analysis {
                 area.signum()
             };
             // 面域参数区间：优先输入记录的未修剪自然域（球切片/圆柱侧面的
-            // 周期放置靠它），缺失时退回环多边形包围盒。
+            // 周期放置靠它），缺失时退回环多边形包围盒。周期面保留环所在的
+            // 周期分支（u=0 与 u=2π 等价，环可能从 2π 展开）。
             let (mut u_range, mut v_range) = polygon_ranges(&loop_uv);
             if let Some(natural) = brep
                 .face_natural_domain(index)
                 .filter(|domain| domain.is_valid())
             {
                 if let Some(period) = period_u {
-                    // 周期面：自然域宽度应等于一个周期；只接受这种自洽记录。
                     if (natural.u_span() - period).abs() <= self.options.uv_tolerance * 10.0 {
-                        u_range = natural.u;
+                        let loop_span = u_range[1] - u_range[0];
+                        if (loop_span - period).abs() > self.options.uv_tolerance * 10.0 {
+                            u_range = natural.u;
+                        }
                         v_range = natural.v;
                     }
                 } else {
@@ -612,25 +963,24 @@ impl Analysis {
                     v_range = natural.v;
                 }
             }
+            let holes_index: Vec<PolygonIndex> = holes_uv
+                .iter()
+                .map(|polygon| PolygonIndex::new(polygon, self.options.uv_tolerance * 10.0))
+                .collect();
             // 包围盒补内部采样：只靠边界点会漏掉「内部鼓出边界」的面片。
             for i in 0..=6 {
                 for j in 0..=6 {
                     let u = u_range[0] + (u_range[1] - u_range[0]) * i as f64 / 6.0;
                     let v = v_range[0] + (v_range[1] - v_range[0]) * j as f64 / 6.0;
                     let uv = [u, v];
-                    let covered = match period_u {
-                        Some(period) => {
-                            let mut shifted = uv;
-                            let center = 0.5 * (u_range[0] + u_range[1]);
-                            shifted[0] = unwrap_near(shifted[0], center, period);
-                            face_loop_index.contains(shifted, self.options.uv_tolerance * 10.0)
-                                != Some(false)
-                        }
-                        None => {
-                            face_loop_index.contains(uv, self.options.uv_tolerance * 10.0)
-                                != Some(false)
-                        }
-                    };
+                    let covered = uv_in_face_parts(
+                        period_u,
+                        u_range,
+                        &face_loop_index,
+                        &holes_index,
+                        uv,
+                        self.options.uv_tolerance * 10.0,
+                    ) != Some(false);
                     if !covered {
                         continue;
                     }
@@ -651,11 +1001,12 @@ impl Analysis {
                 input: index,
                 surface_index,
                 surface,
-                reversed: face.reversed,
                 orientation,
                 period_u,
                 loop_uv,
                 loop_index: face_loop_index,
+                holes_uv,
+                holes_index,
                 bbox,
                 u_range,
                 v_range,
@@ -1644,8 +1995,12 @@ impl Analysis {
                 if !keep {
                     continue;
                 }
-                let reversed =
-                    face.reversed ^ (face.solid == SolidId::Second && op == BooleanOp::Difference);
+                // 输出区域总是按**正 UV 面积**重建；输入外环可能是负面积
+                // （例如带孔实体的内圆柱壁，外法向与曲面法向相反）。输出面
+                // 的 `reversed` 要复现输入 face 的外法向，而不是复现输入环的
+                // 绕向：orientation = ±1 就是相对 du×dv 的外法向符号。
+                let op_flip = face.solid == SolidId::Second && op == BooleanOp::Difference;
+                let reversed = (face.orientation < 0.0) ^ op_flip;
                 kept.push(KeptRegion {
                     plan: plan_index,
                     region: region_index,
@@ -1955,15 +2310,8 @@ fn trace_regions(
     // 区域必须落在面域内（周期面把采样点平移进面域）。
     let mut filtered: Vec<Region> = Vec::new();
     for region in regions {
-        let mut sample = region.sample;
-        if let Some(period) = face.period_u {
-            let center = 0.5 * (face.u_range[0] + face.u_range[1]);
-            sample[0] = unwrap_near(sample[0], center, period);
-        }
-        match face
-            .loop_index
-            .contains(sample, options.uv_tolerance * 10.0)
-        {
+        let sample = region.sample;
+        match face_contains_uv(face, sample, options.uv_tolerance * 10.0) {
             Some(false) => {}
             _ => filtered.push(region),
         }
@@ -2253,7 +2601,7 @@ fn assemble(
     kept: &[KeptRegion],
     options: &CurvedBooleanOptions,
 ) -> AdvResult<Assembled> {
-    let mut builder = OutputBuilder::new(options.tolerance);
+    let mut builder = OutputBuilder::new(options);
     for kept_region in kept {
         let plan = &plans[kept_region.plan];
         let region = &plan.regions[kept_region.region];
@@ -2273,8 +2621,41 @@ fn assemble(
     builder.finish(options)
 }
 
+/// 球极点处经度无定义：混合从极点到非极点的采样时，把极点采样的 `u`
+/// 贴到相邻非极点采样上。否则 2D trim 折线会在极点处出现 π/2 量级的 `u`
+/// 跳变（3D 几何没问题，但 pcurve 不可导/不可拟合）。
+fn normalize_pole_uv(surface: &Surface, uv: &mut [Uv]) {
+    let Surface::Sphere(_) = surface else {
+        return;
+    };
+    let pole = std::f64::consts::FRAC_PI_2 - 1e-9;
+    if uv.len() < 2 {
+        return;
+    }
+    let count = uv.len();
+    for index in 0..count {
+        if uv[index][1].abs() < pole {
+            continue;
+        }
+        let replacement = (0..count)
+            .filter(|other| (*other as i64 - index as i64).abs() <= 4 && *other != index)
+            .filter(|other| uv[*other][1].abs() < pole)
+            .min_by_key(|other| (*other as i64 - index as i64).unsigned_abs())
+            .map(|other| uv[other][0]);
+        if let Some(value) = replacement {
+            uv[index][0] = value;
+        }
+    }
+}
+
 struct OutputBuilder {
     tolerance: f64,
+    /// `Some(tol)` 时把边/trim 拟合为 NURBS；`None` 保持折线。
+    fit_tolerance: Option<f64>,
+    nurbs_edges: usize,
+    nurbs_trims: usize,
+    fit_failures: usize,
+    fit_max_error: f64,
     surfaces: Vec<Surface>,
     vertices: Vec<Point3>,
     curves: Vec<Curve>,
@@ -2290,9 +2671,14 @@ struct OutputBuilder {
 }
 
 impl OutputBuilder {
-    fn new(tolerance: f64) -> Self {
+    fn new(options: &CurvedBooleanOptions) -> Self {
         Self {
-            tolerance,
+            tolerance: options.tolerance,
+            fit_tolerance: options.fit_nurbs.then_some(options.fit_tolerance),
+            nurbs_edges: 0,
+            nurbs_trims: 0,
+            fit_failures: 0,
+            fit_max_error: 0.0,
             surfaces: Vec::new(),
             vertices: Vec::new(),
             curves: Vec::new(),
@@ -2378,12 +2764,9 @@ impl OutputBuilder {
                     ));
                 }
                 let closed = points[0].approx_eq(*points.last().unwrap(), self.tolerance * 10.0);
+                let edge_curve = self.edge_curve(&points, closed);
                 let curve_index = self.curves.len();
-                self.curves.push(Curve::Polyline(PolylineCurve {
-                    reversed: false,
-                    points: points.clone(),
-                    closed,
-                }));
+                self.curves.push(edge_curve);
                 let start = self.weld_vertex(points[0]);
                 let end = self.weld_vertex(*points.last().unwrap());
                 let edge_index = self.edges.len();
@@ -2406,17 +2789,15 @@ impl OutputBuilder {
         if !forward {
             uv.reverse();
         }
+        normalize_pole_uv(&analysis.faces[face_index].surface, &mut uv);
         let closed = uv
             .first()
             .zip(uv.last())
             .map(|(first, last)| uv_distance(*first, *last) <= self.tolerance * 10.0)
             .unwrap_or(false);
+        let trim_curve = self.trim_curve(&uv, closed);
         let curve_2d = self.curves.len();
-        self.curves.push(Curve::Polyline(PolylineCurve {
-            reversed: false,
-            points: uv.iter().map(|p| Point3::new(p[0], p[1], 0.0)).collect(),
-            closed,
-        }));
+        self.curves.push(trim_curve);
         let curve_3d = self.edges[edge_index].curve;
         self.trims.push(Trim {
             curve_2d: Some(curve_2d),
@@ -2428,6 +2809,62 @@ impl OutputBuilder {
             end: None,
         });
         Ok(self.trims.len() - 1)
+    }
+
+    /// 输出 3D 边曲线：`fit_nurbs` 开启时尝试 NURBS，失败回退折线 + warning。
+    fn edge_curve(&mut self, points: &[Point3], closed: bool) -> Curve {
+        if let Some(tolerance) = self.fit_tolerance {
+            match crate::nurbs_fit::fit_curve(points, tolerance) {
+                Ok(result) => {
+                    self.nurbs_edges += 1;
+                    self.fit_max_error = self.fit_max_error.max(result.max_error);
+                    return result.curve;
+                }
+                Err(failure) => {
+                    self.fit_failures += 1;
+                    if self.fit_failures <= 8 {
+                        self.warnings.push(format!(
+                            "fit-fallback: 3D 边（{} 点）拟合失败，回退折线：{}",
+                            points.len(),
+                            failure.message
+                        ));
+                    }
+                }
+            }
+        }
+        Curve::Polyline(PolylineCurve {
+            reversed: false,
+            points: points.to_vec(),
+            closed,
+        })
+    }
+
+    /// 输出 2D trim 曲线：与 3D 边同口径拟合；失败回退折线 + warning。
+    fn trim_curve(&mut self, uv: &[Uv], closed: bool) -> Curve {
+        if let Some(tolerance) = self.fit_tolerance {
+            match crate::nurbs_fit::fit_curve_2d(uv, tolerance) {
+                Ok(result) => {
+                    self.nurbs_trims += 1;
+                    self.fit_max_error = self.fit_max_error.max(result.max_error);
+                    return result.curve;
+                }
+                Err(failure) => {
+                    self.fit_failures += 1;
+                    if self.fit_failures <= 8 {
+                        self.warnings.push(format!(
+                            "fit-fallback: 2D trim（{} 点）拟合失败，回退折线：{}",
+                            uv.len(),
+                            failure.message
+                        ));
+                    }
+                }
+            }
+        }
+        Curve::Polyline(PolylineCurve {
+            reversed: false,
+            points: uv.iter().map(|p| Point3::new(p[0], p[1], 0.0)).collect(),
+            closed,
+        })
     }
 
     fn weld_vertex(&mut self, point: Point3) -> usize {
@@ -2483,9 +2920,19 @@ impl OutputBuilder {
                     .push(format!("非严格模式：{naked_edges} 条边使用次数 != 2"));
             }
         }
+        if self.fit_failures > 0 {
+            let failures = self.fit_failures;
+            self.warnings.push(format!(
+                "fit-fallback: 共 {failures} 条边/trim 拟合失败并回退折线"
+            ));
+        }
         Ok(Assembled {
             brep,
             naked_edges,
+            nurbs_edges: self.nurbs_edges,
+            nurbs_trims: self.nurbs_trims,
+            fit_failures: self.fit_failures,
+            fit_max_error: self.fit_max_error,
             warnings: std::mem::take(&mut self.warnings),
         })
     }
@@ -2504,6 +2951,8 @@ struct ClassifierFace {
     surface: Surface,
     /// 面域 UV 多边形的复用查询索引。
     region: PolygonIndex,
+    /// 内环（孔）的查询索引。
+    holes: Vec<PolygonIndex>,
     period_u: Option<f64>,
     u_range: [f64; 2],
     v_range: [f64; 2],
@@ -2537,9 +2986,15 @@ impl SolidClassifier {
             } else {
                 PolygonIndex::new(&face.loop_uv, classifier_band)
             };
+            let holes = face
+                .holes_uv
+                .iter()
+                .map(|polygon| PolygonIndex::new(polygon, classifier_band))
+                .collect();
             classifier_faces.push(ClassifierFace {
                 surface: face.surface.clone(),
                 region,
+                holes,
                 period_u: face.period_u,
                 u_range: face.u_range,
                 v_range: face.v_range,
@@ -2698,7 +3153,7 @@ impl ClassifierFace {
         {
             return Some(false);
         }
-        self.region.contains(uv, tolerance)
+        uv_in_face_parts(None, [0.0, 0.0], &self.region, &self.holes, uv, tolerance)
     }
 }
 
@@ -3350,26 +3805,6 @@ fn check_input_solid(brep: &Brep, label: &str) -> AdvResult<()> {
             format!("{label} 没有面"),
         ));
     }
-    // 带孔面（内环）先于「闭合性」检查：内环输入通常也会让边使用次数异常，
-    // 但真正的原因是 M5.1 不支持带孔面，错误码要给对。
-    for (index, face) in brep.faces.iter().enumerate() {
-        if face.loops.len() <= 1 {
-            continue;
-        }
-        let has_inner = face
-            .loops
-            .iter()
-            .filter_map(|loop_index| brep.loops.get(*loop_index))
-            .any(|loop_| loop_.kind == LoopKind::Inner);
-        if has_inner || face.loops.len() > 1 {
-            return Err(AdvError::new(
-                "boolean.curved-holes",
-                format!(
-                    "{label} faces[{index}] 有内环/多环（带孔面）；M5.1 输入只支持单个 outer 环"
-                ),
-            ));
-        }
-    }
     if brep.edges.is_empty() || brep.vertices.is_empty() {
         return Err(AdvError::new(
             "boolean.curved-open",
@@ -3424,6 +3859,51 @@ fn point_near_box(point: Point3, bbox: Box3, margin: f64) -> bool {
 
 fn uv_distance(a: Uv, b: Uv) -> f64 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt()
+}
+
+/// 面域判定（外环内部减内环内部），周期方向先平移到面域中心附近。
+///
+/// 返回 `None` 表示点落在某个环的边界容差内（分类歧义），与
+/// [`PolygonIndex::contains`] 同口径。
+fn uv_in_face_parts(
+    period_u: Option<f64>,
+    u_range: [f64; 2],
+    outer: &PolygonIndex,
+    holes: &[PolygonIndex],
+    uv: Uv,
+    tolerance: f64,
+) -> Option<bool> {
+    let mut uv = uv;
+    if let Some(period) = period_u {
+        let center = 0.5 * (u_range[0] + u_range[1]);
+        uv[0] = unwrap_near(uv[0], center, period);
+    }
+    match outer.contains(uv, tolerance) {
+        Some(false) => Some(false),
+        None => None,
+        Some(true) => {
+            for hole in holes {
+                match hole.contains(uv, tolerance) {
+                    Some(true) => return Some(false),
+                    None => return None,
+                    Some(false) => {}
+                }
+            }
+            Some(true)
+        }
+    }
+}
+
+/// [`AnalysisFace`] 的面域判定（含孔）。
+fn face_contains_uv(face: &AnalysisFace, uv: Uv, tolerance: f64) -> Option<bool> {
+    uv_in_face_parts(
+        face.period_u,
+        face.u_range,
+        &face.loop_index,
+        &face.holes_index,
+        uv,
+        tolerance,
+    )
 }
 
 fn lerp_point(a: Point3, b: Point3, t: f64) -> Point3 {
@@ -4058,28 +4538,15 @@ fn extend_line_uv(
 
 fn piece_inside_face(uv: &[Uv], face: &AnalysisFace, uv_tolerance: f64) -> bool {
     // 折线长度中点（不是下标中点：两点的短片段下标中点就是端点）。
-    let mut middle = polyline_midpoint(uv);
-    if let Some(period) = face.period_u {
-        let center = 0.5 * (face.u_range[0] + face.u_range[1]);
-        middle[0] = unwrap_near(middle[0], center, period);
-    }
-    // 同时要求两个端点也在面域内（周期面平移后再判定）。
+    let middle = polyline_midpoint(uv);
+    // 同时要求两个端点也在面域内（周期平移在 `face_contains_uv` 内处理）。
     let mut endpoints_ok = true;
     for uv in [uv[0], *uv.last().unwrap()] {
-        let mut uv = uv;
-        if let Some(period) = face.period_u {
-            let center = 0.5 * (face.u_range[0] + face.u_range[1]);
-            uv[0] = unwrap_near(uv[0], center, period);
-        }
-        if face.loop_index.contains(uv, uv_tolerance * 10.0) == Some(false) {
+        if face_contains_uv(face, uv, uv_tolerance * 10.0) == Some(false) {
             endpoints_ok = false;
         }
     }
-    endpoints_ok
-        && face
-            .loop_index
-            .contains(middle, uv_tolerance * 10.0)
-            .unwrap_or(false)
+    endpoints_ok && face_contains_uv(face, middle, uv_tolerance * 10.0).unwrap_or(false)
 }
 
 /// 把一段片段 UV 平移到面的参数区间：返回 `None` 表示该片段属于同曲面的
@@ -4209,7 +4676,10 @@ fn measure_brep(brep: &Brep, tolerance: f64) -> AdvResult<Measure> {
         let mut signed_uv_area = 0.0;
         for (kind, polygon) in &polygons {
             let sign = if *kind == LoopKind::Outer { 1.0 } else { -1.0 };
-            signed_uv_area += sign * signed_area(polygon).abs();
+            // 保留外环的**带符号**面积：带孔实体的内圆柱壁外环在 UV 里是
+            // 负面积（外法向与曲面法向相反）。旧实现用 abs 把方向信息抹掉，
+            // 会把孔壁的体积贡献算成正号（孔反而“增加”体积）。
+            signed_uv_area += sign * signed_area(polygon);
         }
         if signed_uv_area.abs() <= 1e-16 {
             return Err(AdvError::new(

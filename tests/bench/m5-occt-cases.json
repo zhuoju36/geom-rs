@@ -1,5 +1,5 @@
 {
-  "comment": "M5 OCCT 对拍用例（geom-rs boolean_curved ↔ bio NativeOcctSidecar bodyBoolean）。两侧从本文件读取同一组尺寸；op=union/intersection/difference，difference=A-B。sphere 的 phase 只是 geom-rs 球切片经线起点（OCCT 球旋转对称），修复后布尔结果与 phase 无关：corner 用例显式覆盖 phase=0.0/0.27/0.4/0.14711199234250705 四组（见 docs/m5.1-curved-boolean.md §6）。",
+  "comment": "M5 OCCT 对拍用例（geom-rs boolean_curved ↔ bio NativeOcctSidecar bodyBoolean）。两侧从本文件读取同一组尺寸；op=union/intersection/difference，difference=A-B。sphere 的 phase 只是 geom-rs 球切片经线起点（OCCT 球旋转对称），修复后布尔结果与 phase 无关：corner 用例显式覆盖 phase=0.0/0.27/0.4/0.14711199234250705 四组（见 docs/m5.1-curved-boolean.md §6）。 M6.0 扩展：fitNurbs（NURBS 拟合输出）、axisVector（任意轴圆柱）、sphere-pole（极点球表示）、box-with-through-hole（带孔面输入）。hole 用例的 A 实体由 geom 侧构造，OCCT 侧同尺寸盒子挖孔。",
   "cases": [
     {
       "id": "box-cyl-r1.2-h1-union",
@@ -767,6 +767,186 @@
         "axis": "x",
         "radius": 0.4,
         "height": 2.0
+      }
+    },
+    {
+      "id": "skew-cyl-theta45-intersection",
+      "category": "skew-cylinder",
+      "op": "intersection",
+      "a": {
+        "kind": "cylinder",
+        "origin": [
+          0.0,
+          0.0,
+          -1.5
+        ],
+        "axis": "z",
+        "radius": 0.4,
+        "height": 3.0
+      },
+      "b": {
+        "kind": "cylinder",
+        "origin": [
+          -1.0606601717798212,
+          0.0,
+          -1.0606601717798214
+        ],
+        "axisVector": [
+          0.7071067811865475,
+          0.0,
+          0.7071067811865476
+        ],
+        "radius": 0.4,
+        "height": 3.0
+      }
+    },
+    {
+      "id": "skew-cyl-theta45-union",
+      "category": "skew-cylinder",
+      "op": "union",
+      "a": {
+        "kind": "cylinder",
+        "origin": [
+          0.0,
+          0.0,
+          -1.5
+        ],
+        "axis": "z",
+        "radius": 0.4,
+        "height": 3.0
+      },
+      "b": {
+        "kind": "cylinder",
+        "origin": [
+          -1.0606601717798212,
+          0.0,
+          -1.0606601717798214
+        ],
+        "axisVector": [
+          0.7071067811865475,
+          0.0,
+          0.7071067811865476
+        ],
+        "radius": 0.4,
+        "height": 3.0
+      }
+    },
+    {
+      "id": "skew-cyl-theta45-difference",
+      "category": "skew-cylinder",
+      "op": "difference",
+      "a": {
+        "kind": "cylinder",
+        "origin": [
+          0.0,
+          0.0,
+          -1.5
+        ],
+        "axis": "z",
+        "radius": 0.4,
+        "height": 3.0
+      },
+      "b": {
+        "kind": "cylinder",
+        "origin": [
+          -1.0606601717798212,
+          0.0,
+          -1.0606601717798214
+        ],
+        "axisVector": [
+          0.7071067811865475,
+          0.0,
+          0.7071067811865476
+        ],
+        "radius": 0.4,
+        "height": 3.0
+      }
+    },
+    {
+      "id": "box-cyl-r1.2-h1-intersection-fit-nurbs",
+      "category": "nurbs-fit",
+      "op": "intersection",
+      "fitNurbs": true,
+      "fitTolerance": 2e-05,
+      "a": {
+        "kind": "box",
+        "min": [
+          -1.0,
+          -1.0,
+          -1.0
+        ],
+        "max": [
+          1.0,
+          1.0,
+          2.0
+        ]
+      },
+      "b": {
+        "kind": "cylinder",
+        "origin": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "axis": "z",
+        "radius": 1.2,
+        "height": 1.0
+      }
+    },
+    {
+      "id": "sphere-pole-box-intersection",
+      "category": "sphere-pole",
+      "op": "intersection",
+      "fitNurbs": true,
+      "fitTolerance": 2e-05,
+      "a": {
+        "kind": "sphere-pole",
+        "radius": 0.75,
+        "center": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "b": {
+        "kind": "box",
+        "min": [
+          -2.0,
+          -2.0,
+          0.5
+        ],
+        "max": [
+          2.0,
+          2.0,
+          1.5
+        ]
+      }
+    },
+    {
+      "id": "sphere-pole-box-union",
+      "category": "sphere-pole",
+      "op": "union",
+      "a": {
+        "kind": "sphere-pole",
+        "radius": 0.75,
+        "center": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "b": {
+        "kind": "box",
+        "min": [
+          -2.0,
+          -2.0,
+          0.5
+        ],
+        "max": [
+          2.0,
+          2.0,
+          1.5
+        ]
       }
     }
   ]

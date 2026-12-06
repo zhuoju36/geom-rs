@@ -429,22 +429,242 @@ fn tangent_sphere_and_plane_are_rejected_or_empty() {
     }
 }
 
+/* ───────────────────────── M6.0：带孔面输入 ───────────────────────── */
+
+/// 带穿透圆柱孔的盒子 `[0,1]³`：孔半径 0.25、轴过 (0.5, 0.5)。
+///
+/// 拓扑：上下平面各 1 个 outer 方环 + 1 个内圆环；4 个侧面；内圆柱壁
+/// （法向朝孔内，UV 环负面积 ⇒ 分析阶段 orientation = -1）。
+fn box_with_through_hole_brep() -> Brep {
+    use crate::curved::{CurvedSolidBuilder, SegmentGeom};
+    use geom_core::brep::LoopKind;
+    use geom_core::surface::{CylinderSurface, PlaneSurface};
+
+    let radius = 0.25_f64;
+    let mut builder = CurvedSolidBuilder::new(1e-9);
+    builder.allow_single_edge_loops();
+    // 顶面 z=1，外法向 +Z；外环 CCW，内孔环 CW。
+    let top_square = vec![
+        SegmentGeom::line(Point3::new(0.0, 0.0, 1.0), Point3::new(1.0, 0.0, 1.0)),
+        SegmentGeom::line(Point3::new(1.0, 0.0, 1.0), Point3::new(1.0, 1.0, 1.0)),
+        SegmentGeom::line(Point3::new(1.0, 1.0, 1.0), Point3::new(0.0, 1.0, 1.0)),
+        SegmentGeom::line(Point3::new(0.0, 1.0, 1.0), Point3::new(0.0, 0.0, 1.0)),
+    ];
+    let top_hole = SegmentGeom::arc(
+        Point3::new(0.5, 0.5, 1.0),
+        radius,
+        Vec3::Z,
+        Vec3::X,
+        TAU,
+        0.0,
+    )
+    .expect("顶面孔圆");
+    builder
+        .add_face_multi(
+            geom_core::Surface::Plane(PlaneSurface {
+                origin: Point3::new(0.0, 0.0, 1.0),
+                normal: Vec3::Z,
+                x_axis: Vec3::X,
+            }),
+            &[
+                (LoopKind::Outer, top_square),
+                (LoopKind::Inner, vec![top_hole]),
+            ],
+            false,
+            None,
+        )
+        .expect("顶面（带孔）");
+    // 底面 z=0，外法向 -Z；外环 CW（+Z 视角），内孔环 CCW。
+    let bottom_square = vec![
+        SegmentGeom::line(Point3::new(0.0, 0.0, 0.0), Point3::new(0.0, 1.0, 0.0)),
+        SegmentGeom::line(Point3::new(0.0, 1.0, 0.0), Point3::new(1.0, 1.0, 0.0)),
+        SegmentGeom::line(Point3::new(1.0, 1.0, 0.0), Point3::new(1.0, 0.0, 0.0)),
+        SegmentGeom::line(Point3::new(1.0, 0.0, 0.0), Point3::new(0.0, 0.0, 0.0)),
+    ];
+    let bottom_hole = SegmentGeom::arc(
+        Point3::new(0.5, 0.5, 0.0),
+        radius,
+        Vec3::Z,
+        Vec3::X,
+        0.0,
+        TAU,
+    )
+    .expect("底面孔圆");
+    builder
+        .add_face_multi(
+            geom_core::Surface::Plane(PlaneSurface {
+                origin: Point3::new(0.0, 0.0, 0.0),
+                normal: Vec3::new(0.0, 0.0, -1.0),
+                x_axis: Vec3::X,
+            }),
+            &[
+                (LoopKind::Outer, bottom_square),
+                (LoopKind::Inner, vec![bottom_hole]),
+            ],
+            false,
+            None,
+        )
+        .expect("底面（带孔）");
+    // 四个侧面。
+    let sides: [([Point3; 4], Point3, Vec3, Vec3); 4] = [
+        (
+            [
+                Point3::new(1.0, 0.0, 0.0),
+                Point3::new(1.0, 1.0, 0.0),
+                Point3::new(1.0, 1.0, 1.0),
+                Point3::new(1.0, 0.0, 1.0),
+            ],
+            Point3::new(1.0, 0.0, 0.0),
+            Vec3::X,
+            Vec3::Y,
+        ),
+        (
+            [
+                Point3::new(1.0, 1.0, 0.0),
+                Point3::new(0.0, 1.0, 0.0),
+                Point3::new(0.0, 1.0, 1.0),
+                Point3::new(1.0, 1.0, 1.0),
+            ],
+            Point3::new(0.0, 1.0, 0.0),
+            Vec3::Y,
+            Vec3::Z,
+        ),
+        (
+            [
+                Point3::new(0.0, 0.0, 1.0),
+                Point3::new(0.0, 1.0, 1.0),
+                Point3::new(0.0, 1.0, 0.0),
+                Point3::new(0.0, 0.0, 0.0),
+            ],
+            Point3::new(0.0, 0.0, 1.0),
+            Vec3::new(-1.0, 0.0, 0.0),
+            Vec3::Y,
+        ),
+        (
+            [
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.0, 0.0, 0.0),
+                Point3::new(1.0, 0.0, 1.0),
+                Point3::new(0.0, 0.0, 1.0),
+            ],
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, -1.0, 0.0),
+            Vec3::X,
+        ),
+    ];
+    for (corners, origin, normal, x_axis) in sides {
+        let segments: Vec<SegmentGeom> = (0..4)
+            .map(|index| SegmentGeom::line(corners[index], corners[(index + 1) % 4]))
+            .collect();
+        builder
+            .add_face(
+                geom_core::Surface::Plane(PlaneSurface {
+                    origin,
+                    normal,
+                    x_axis,
+                }),
+                &segments,
+            )
+            .expect("侧面");
+    }
+    // 内圆柱壁：法向朝孔内 ⇒ 环反向（负 UV 面积），face.reversed=false，
+    // 分析阶段 orientation = -1。
+    let bottom = Point3::new(0.5, 0.5, 0.0);
+    let top = Point3::new(0.5, 0.5, 1.0);
+    let seam_up = SegmentGeom::line(bottom + Vec3::X * radius, top + Vec3::X * radius);
+    let seam_down = seam_up.reversed();
+    let top_ccw = SegmentGeom::arc(top, radius, Vec3::Z, Vec3::X, 0.0, TAU).expect("孔壁顶圆");
+    let bottom_cw = SegmentGeom::arc(bottom, radius, Vec3::Z, Vec3::X, TAU, 0.0).expect("孔壁底圆");
+    builder
+        .add_face(
+            geom_core::Surface::Cylinder(CylinderSurface {
+                origin: bottom,
+                axis: Vec3::Z,
+                x_axis: Vec3::X,
+                radius,
+            }),
+            &[seam_up, top_ccw, seam_down, bottom_cw],
+        )
+        .expect("孔壁");
+    builder.finish(true).expect("带孔盒子应水密")
+}
+
+fn assert_brep_measure(brep: &Brep, expected_volume: f64, expected_area: f64, label: &str) {
+    let volume = trimmed_solid_volume(brep, 1e-7).expect("体积");
+    let area = trimmed_solid_area(brep, 1e-7).expect("面积");
+    assert_relative(volume, expected_volume, 1e-6, &format!("{label} 体积"));
+    assert_relative(area, expected_area, 1e-4, &format!("{label} 面积"));
+}
+
 #[test]
-fn hole_faces_are_rejected_explicitly() {
-    // 构造一个「带内环」的输入（在 0 号面上挂一个 Inner 环）。
-    let mut with_hole = box_brep(Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 1.0, 1.0));
-    let outer_loop = with_hole.faces[0].loops[0];
-    let trims = with_hole.loops[outer_loop].trims.clone();
-    let inner = with_hole.loops.len();
-    with_hole.loops.push(geom_core::brep::Loop {
-        kind: geom_core::brep::LoopKind::Inner,
-        trims,
-    });
-    with_hole.faces[0].loops.push(inner);
-    let other = analytic_cylinder_brep(0.3, 1.0);
-    let error = intersection_curved(&with_hole, &other, &CurvedBooleanOptions::default())
-        .expect_err("带孔面应显式拒绝");
-    assert_eq!(error.code, "boolean.curved-holes");
+fn box_with_through_hole_input_measures_analytic() {
+    let brep = box_with_through_hole_brep();
+    brep.validate().expect("带孔盒子 validate");
+    let hole = PI * 0.25 * 0.25;
+    // 体积 = 立方体 − 圆柱孔；面积 = 立方体表面 − 上下两个孔盘 + 孔壁。
+    assert_brep_measure(
+        &brep,
+        1.0 - hole,
+        6.0 - 2.0 * hole + 2.0 * PI * 0.25,
+        "带孔盒子",
+    );
+    assert_eq!(brep.faces.len(), 7, "4 侧面 + 上下带孔面 + 孔壁");
+}
+
+#[test]
+fn boolean_with_hole_faces_respects_inner_loops() {
+    let holed = box_with_through_hole_brep();
+    let options = CurvedBooleanOptions::default();
+    // 小盒子完全落在孔（空腔）内：交集必须为空。若内环被忽略，会得到 0.04。
+    let inside_hole = box_brep(Point3::new(0.4, 0.4, 0.2), Point3::new(0.6, 0.6, 0.8));
+    let intersection = intersection_curved(&holed, &inside_hole, &options).expect("孔内小盒交集");
+    assert!(intersection.report.empty, "孔内小盒的交集应为空");
+    // 偏置盒子切孔面（不与任何输入平面共面）：x ∈ [-0.1, 0.6]，其余方向
+    // 完全包住带孔盒。体积 = 0.6 − (孔圆盘 x≤0.6 的弓形面积)。
+    let half = box_brep(Point3::new(-0.1, -0.1, -0.1), Point3::new(0.6, 1.1, 1.1));
+    let half_intersection = intersection_curved(&holed, &half, &options).expect("偏置盒交集");
+    assert_watertight(&half_intersection);
+    let r = 0.25_f64;
+    let offset = 0.1_f64;
+    // 弦 x=0.6 在圆心右侧 0.1：小弓形是 x≥0.6 一侧，孔在保留区 x≤0.6 内的
+    // 面积 = 整圆 − 小弓形。
+    let small_cap = r * r * (offset / r).acos() - offset * (r * r - offset * offset).sqrt();
+    let hole_inside = PI * r * r - small_cap;
+    let expected = 0.6 - hole_inside;
+    assert_relative(
+        half_intersection.report.volume,
+        expected,
+        1e-4,
+        "偏置盒挖孔体积",
+    );
+    // 用更大的圆柱把孔扩到 r=0.3（圆柱上下超出盒子，避免共面）：
+    // 体积 = 1 − π·0.3²。
+    let plug =
+        analytic_cylinder_brep_along(Point3::new(0.5, 0.5, -0.2), Vec3::Z, Vec3::X, 0.3, 1.4);
+    let opened = difference_curved(&holed, &plug, &options).expect("扩孔差集");
+    assert_watertight(&opened);
+    assert_relative(opened.report.volume, 1.0 - PI * 0.09, 1e-4, "扩孔后体积");
+    // 孔内放一根小圆柱（同样上下超出，避免与盒面共面）：union = 带孔盒 +
+    // 小圆柱（两者不相交）。
+    let small =
+        analytic_cylinder_brep_along(Point3::new(0.5, 0.5, -0.2), Vec3::Z, Vec3::X, 0.1, 1.4);
+    let union = union_curved(&holed, &small, &options).expect("孔内小圆柱并集");
+    assert_watertight(&union);
+    assert_relative(
+        union.report.volume,
+        (1.0 - PI * 0.0625) + PI * 0.01 * 1.4,
+        1e-4,
+        "孔内小圆柱并集体积",
+    );
+    // 带孔面 + 拟合：内环输出边也应能拟合为 NURBS。
+    let fit_options = CurvedBooleanOptions {
+        fit_nurbs: true,
+        fit_tolerance: 2e-5,
+        ..CurvedBooleanOptions::default()
+    };
+    let fitted = intersection_curved(&holed, &half, &fit_options).expect("带孔面 NURBS 拟合");
+    assert_watertight(&fitted);
+    assert!(fitted.report.nurbs_edges > 0);
 }
 
 #[test]
@@ -613,14 +833,78 @@ fn identical_solids_are_rejected_as_coincident() {
     assert_eq!(error.code, "boolean.curved-coincident");
 }
 
+/* ───────────────────────── M6.0：球极点表示 ───────────────────────── */
+
 #[test]
-fn pole_degenerate_sphere_is_rejected_explicitly() {
-    // 两个半球面的球（边界退化为一点）不在 M5.1 支持范围内。
-    let hemisphere_sphere = analytic_sphere_brep(0.75);
-    let boxb = box_brep(Point3::new(0.0, -1.0, -1.0), Point3::new(1.0, 1.0, 1.0));
-    let error = intersection_curved(&hemisphere_sphere, &boxb, &CurvedBooleanOptions::default())
-        .expect_err("极点退化环应显式拒绝");
-    assert_eq!(error.code, "boolean.curved-degenerate-loop");
+fn pole_hemisphere_sphere_is_normalized_and_matches_slices() {
+    // 两个半球面（每个只有一个赤道环、边界在极点退化为一点）的整球。
+    let pole_sphere = analytic_sphere_brep(0.75);
+    let slice_sphere = sphere_slices_brep(Point3::ORIGIN, 0.75, 0.0);
+    let boxb = box_brep(Point3::new(-2.0, -2.0, 0.5), Point3::new(2.0, 2.0, 1.5));
+    let options = CurvedBooleanOptions::default();
+    let r = 0.75_f64;
+    let h = 0.25_f64;
+    let sphere_volume = 4.0 / 3.0 * PI * r * r * r;
+    let cap = PI * h * h * (3.0 * r - h) / 3.0;
+    let expected = [
+        (BooleanOp::Union, 16.0 + sphere_volume - cap),
+        (BooleanOp::Intersection, cap),
+        (BooleanOp::Difference, sphere_volume - cap),
+    ];
+    for (op, expected_volume) in expected {
+        let from_pole = boolean_curved(&pole_sphere, &boxb, op, &options)
+            .unwrap_or_else(|error| panic!("极点球 {op:?} 失败：{error}"));
+        let from_slices = boolean_curved(&slice_sphere, &boxb, op, &options)
+            .unwrap_or_else(|error| panic!("切片球 {op:?} 失败：{error}"));
+        assert_watertight(&from_pole);
+        assert_watertight(&from_slices);
+        assert_relative(
+            from_pole.report.volume,
+            expected_volume,
+            1e-4,
+            &format!("极点球 {op:?} 体积"),
+        );
+        // 两种表示（极点退化 vs 经线切片）必须是同一几何：体积/面积一致。
+        let volume_difference = (from_pole.report.volume - from_slices.report.volume).abs()
+            / from_slices.report.volume.abs().max(1e-12);
+        let area_difference = (from_pole.report.area - from_slices.report.area).abs()
+            / from_slices.report.area.abs().max(1e-12);
+        assert!(
+            volume_difference < 1e-4,
+            "{op:?} 极点/切片体积差 {volume_difference}"
+        );
+        assert!(
+            area_difference < 1e-4,
+            "{op:?} 极点/切片面积差 {area_difference}"
+        );
+        assert!(
+            from_pole
+                .report
+                .warnings
+                .iter()
+                .any(|warning| warning.starts_with("pole-normalized")),
+            "极点正规化必须带显式 warning：{:?}",
+            from_pole.report.warnings
+        );
+    }
+    // 反向（盒子 − 极点球）也必须正确。
+    let box_minus = difference_curved(&boxb, &pole_sphere, &options).expect("盒子-极点球");
+    assert_watertight(&box_minus);
+    assert_relative(box_minus.report.volume, 16.0 - cap, 1e-4, "盒子-极点球体积");
+}
+
+#[test]
+fn pole_sphere_without_natural_domain_errors_explicitly() {
+    // 去掉自然域后，半球面的极点侧无法从几何唯一判定：必须显式报错，
+    // 不能依赖切片 phase 猜。
+    let mut brep = analytic_sphere_brep(0.75);
+    for attributes in brep.face_attributes.iter_mut() {
+        attributes.natural_domain = None;
+    }
+    let boxb = box_brep(Point3::new(-1.0, -1.0, -1.0), Point3::new(1.0, 1.0, 1.0));
+    let error = intersection_curved(&brep, &boxb, &CurvedBooleanOptions::default())
+        .expect_err("缺自然域的极点面应显式报错");
+    assert_eq!(error.code, "boolean.curved-pole-domain");
 }
 
 /// 性能冒烟（release 下 `cargo test -p geom-adv --release -- --ignored m51_performance`）。
@@ -643,4 +927,180 @@ fn m51_performance_smoke() {
         "box-cylinder 应 < 200ms，实际 {box_cylinder:.3}s"
     );
     assert!(nurbs_time < 2.0, "NURBS 对应 < 2s，实际 {nurbs_time:.3}s");
+}
+
+/* ───────────────────────── M6.0：任意轴/相切圆柱 ───────────────────────── */
+
+/// 两根半径 `r`、轴线交角 `theta`、交于原点的有限圆柱，长度 `height`。
+/// 解析交集体积（无限圆柱、轴相交）：`V = 16 r³ / (3 sin θ)`。
+fn skew_cylinders(r: f64, height: f64, theta: f64) -> (Brep, Brep) {
+    let axis_b = Vec3::new(theta.sin(), 0.0, theta.cos());
+    let a = analytic_cylinder_brep_along(
+        Point3::new(0.0, 0.0, -0.5 * height),
+        Vec3::Z,
+        Vec3::X,
+        r,
+        height,
+    );
+    let b = analytic_cylinder_brep_along(
+        Point3::ORIGIN - axis_b * (0.5 * height),
+        axis_b,
+        Vec3::Y,
+        r,
+        height,
+    );
+    (a, b)
+}
+
+#[test]
+fn skew_cylinders_union_intersection_difference_match_analytic() {
+    let options = CurvedBooleanOptions::default();
+    for &(radius, height, theta) in &[
+        (0.5_f64, 3.0_f64, std::f64::consts::FRAC_PI_3),
+        (0.4, 3.0, std::f64::consts::FRAC_PI_4),
+        (0.5, 4.5, std::f64::consts::FRAC_PI_6),
+    ] {
+        let (a, b) = skew_cylinders(radius, height, theta);
+        let single = PI * radius * radius * height;
+        let steinmetz = 16.0 * radius.powi(3) / (3.0 * theta.sin());
+
+        let intersection = intersection_curved(&a, &b, &options)
+            .unwrap_or_else(|error| panic!("θ={theta}: 交集失败 {error}"));
+        assert_watertight(&intersection);
+        assert_relative(
+            intersection.report.volume,
+            steinmetz,
+            1e-4,
+            &format!("θ={theta}: 斜交柱交集体积"),
+        );
+
+        let union = union_curved(&a, &b, &options)
+            .unwrap_or_else(|error| panic!("θ={theta}: 并集失败 {error}"));
+        assert_watertight(&union);
+        assert_relative(
+            union.report.volume,
+            2.0 * single - steinmetz,
+            1e-4,
+            &format!("θ={theta}: 斜交柱并集体积"),
+        );
+
+        let difference = difference_curved(&a, &b, &options)
+            .unwrap_or_else(|error| panic!("θ={theta}: 差集失败 {error}"));
+        assert_watertight(&difference);
+        assert_relative(
+            difference.report.volume,
+            single - steinmetz,
+            1e-4,
+            &format!("θ={theta}: 斜交柱差集体积"),
+        );
+    }
+}
+
+#[test]
+fn skew_cylinders_must_not_be_parallel_or_pinned_to_axis() {
+    // 两根轴既不平行也不相交（异面）：交集必须为空，不能按「轴交于一点」
+    // 的解析公式伪造交线。
+    let axis_b = Vec3::new(0.5_f64.sqrt(), 0.0, 0.5_f64.sqrt());
+    let a = analytic_cylinder_brep_along(Point3::new(0.0, 0.0, -1.0), Vec3::Z, Vec3::X, 0.2, 2.0);
+    let b = analytic_cylinder_brep_along(
+        Point3::new(2.0, 0.0, -1.0) - axis_b * 1.0,
+        axis_b,
+        Vec3::Y,
+        0.2,
+        3.0,
+    );
+    let options = CurvedBooleanOptions::default();
+    let intersection = intersection_curved(&a, &b, &options).expect("异面圆柱交集");
+    assert!(intersection.report.empty, "异面不相交圆柱交集应为空");
+    let union = union_curved(&a, &b, &options).expect("异面圆柱并集");
+    assert_eq!(union.report.shell_count, 2, "不相交圆柱并集应有两个壳");
+    assert_watertight(&union);
+}
+
+/// 圆柱参数化参考轴（x_axis）只改变 u 起点，不应误报相切/改变结果。
+#[test]
+fn cylinder_representation_rotation_is_not_tangent_false_positive() {
+    let boxb = box_brep(Point3::new(-1.0, -1.0, -1.0), Point3::new(1.0, 1.0, 2.0));
+    let base = analytic_cylinder_brep(1.2, 1.0);
+    let options = CurvedBooleanOptions::default();
+    let expected = intersection_curved(&base, &boxb, &options)
+        .expect("基准圆柱交集")
+        .report
+        .volume;
+    for rotation in [0.3_f64, 0.9, 1.7001] {
+        let (sin, cos) = rotation.sin_cos();
+        let x_axis = Vec3::new(cos, sin, 0.0);
+        let cylinder = analytic_cylinder_brep_along(Point3::ORIGIN, Vec3::Z, x_axis, 1.2, 1.0);
+        let result = intersection_curved(&cylinder, &boxb, &options)
+            .unwrap_or_else(|error| panic!("x_axis 旋转 {rotation}: 误报 {error}"));
+        assert_watertight(&result);
+        assert_relative(
+            result.report.volume,
+            expected,
+            1e-6,
+            &format!("x_axis 旋转 {rotation} 体积"),
+        );
+        assert!(
+            !result
+                .report
+                .warnings
+                .iter()
+                .any(|warning| warning.starts_with("tangent")),
+            "表示旋转不应产生相切 warning：{:?}",
+            result.report.warnings
+        );
+    }
+}
+
+#[test]
+fn true_tangent_sphere_and_plane_stays_explicit_across_phases() {
+    // 半径 1 的球与平面 z=1 相切（无交线）。真 tangent 必须显式报错，
+    // 且不能因为球切片 phase 不同而变成 Ok/静默空集。
+    let boxb = box_brep(Point3::new(-2.0, -2.0, 1.0), Point3::new(2.0, 2.0, 2.0));
+    let options = CurvedBooleanOptions::default();
+    for phase in [0.0, 0.14711199234250705, 0.27, 0.4, 0.9] {
+        let sphere = sphere_slices_brep(Point3::ORIGIN, 1.0, phase);
+        for op in [
+            BooleanOp::Union,
+            BooleanOp::Intersection,
+            BooleanOp::Difference,
+        ] {
+            let result = boolean_curved(&sphere, &boxb, op, &options);
+            match result {
+                Err(error) => assert_eq!(
+                    error.code, "boolean.curved-tangent",
+                    "phase={phase} {op:?}: 相切应显式 curved-tangent，实际 {error}"
+                ),
+                Ok(value) => assert!(
+                    value.report.empty || value.report.volume.abs() < 1e-6,
+                    "phase={phase} {op:?}: 相切不能被静默当成非空布尔（vol={}）",
+                    value.report.volume
+                ),
+            }
+        }
+    }
+}
+
+#[test]
+fn true_tangent_cylinders_are_explicit() {
+    // 两根平行圆柱半径 0.5、轴距 1.0：沿一条母线相切，无体积交集。
+    let a = analytic_cylinder_brep_along(Point3::new(0.0, 0.0, -1.0), Vec3::Z, Vec3::X, 0.5, 2.0);
+    let b = analytic_cylinder_brep_along(Point3::new(1.0, 0.0, -1.0), Vec3::Z, Vec3::X, 0.5, 2.0);
+    let error = intersection_curved(&a, &b, &CurvedBooleanOptions::default())
+        .expect_err("相切圆柱必须显式拒绝");
+    assert_eq!(error.code, "boolean.curved-tangent");
+}
+
+#[test]
+fn skew_cylinder_fit_output_is_nurbs() {
+    let (a, b) = skew_cylinders(0.5, 3.0, std::f64::consts::FRAC_PI_3);
+    let options = CurvedBooleanOptions {
+        fit_nurbs: true,
+        fit_tolerance: 2e-5,
+        ..CurvedBooleanOptions::default()
+    };
+    let result = intersection_curved(&a, &b, &options).expect("斜交柱拟合交集");
+    assert_watertight(&result);
+    assert!(result.report.nurbs_edges > 0, "斜交柱交线应能拟合为 NURBS");
+    assert!(result.report.fit_max_error <= 2e-5);
 }

@@ -1,14 +1,14 @@
 {
   "suite": "m5-occt-compare",
-  "generated_at": "2026-12-06T14:24:42.504Z",
+  "generated_at": "2026-12-06T15:36:59.969Z",
   "machine": "linux x64 Intel(R) Xeon(R) CPU E5-2620 v4 @ 2.10GHz",
   "node": "v24.19.0",
   "occt_version": "7.9.1",
   "sidecar_bin": "/tmp/bio-occt-sidecar-build/bio-occt-sidecar",
   "volume_tolerance": 0.0001,
   "summary": {
-    "total": 27,
-    "pass": 27,
+    "total": 33,
+    "pass": 33,
     "fail": 0,
     "errors": 0
   },
@@ -21,16 +21,18 @@
         "status": "ok",
         "volume": 12.720248898028869,
         "area": 33.75647934867776,
-        "ms": 37.021097999999995,
+        "ms": 35.96151899999995,
         "valid": true,
         "faces": 19
       },
       "geom": {
         "area": 33.7564705438605,
         "faces": 19,
+        "fit_failures": 0,
         "id": "box-cyl-r1.2-h1-union",
-        "ms": 14.26694,
+        "ms": 12.491623,
         "naked_edges": 0,
+        "nurbs_edges": 0,
         "status": "ok",
         "volume": 12.720247423923775
       },
@@ -46,16 +48,18 @@
         "status": "ok",
         "volume": 3.803644523140433,
         "area": 14.831129862276361,
-        "ms": 37.59470399999998,
+        "ms": 31.01797399999998,
         "valid": true,
         "faces": 10
       },
       "geom": {
         "area": 14.831124479337632,
         "faces": 10,
+        "fit_failures": 0,
         "id": "box-cyl-r1.2-h1-intersection",
-        "ms": 12.966344,
+        "ms": 10.398131999999999,
         "naked_edges": 0,
+        "nurbs_edges": 0,
         "status": "ok",
         "volume": 3.8036436326195466
       },
@@ -71,16 +75,18 @@
         "status": "ok",
         "volume": 8.196355476859567,
         "area": 36.217930533139075,
-        "ms": 36.06891800000017,
+        "ms": 31.864552000000003,
         "valid": true,
         "faces": 12
       },
       "geom": {
         "area": 36.21793171239775,
         "faces": 12,
+        "fit_failures": 0,
         "id": "box-cyl-r1.2-h1-difference",
-        "ms": 14.756713,
+        "ms": 10.392166,
         "naked_edges": 0,
+        "nurbs_edges": 0,
         "status": "ok",
         "volume": 8.196356367380451
       },
@@ -96,16 +102,18 @@
         "status": "ok",
         "volume": 12.565486677646163,
         "area": 33.88495559215388,
-        "ms": 12.864312000000155,
+        "ms": 12.08054500000003,
         "valid": true,
         "faces": 8
       },
       "geom": {
         "area": 33.88495846394905,
         "faces": 8,
+        "fit_failures": 0,
         "id": "box-cyl-r0.6-h2.5-union",
-        "ms": 7.144671,
+        "ms": 4.928493,
         "naked_edges": 0,
+        "nurbs_edges": 0,
         "status": "ok",
         "volume": 12.565486691434131
       },
@@ -121,16 +129,18 @@
         "status": "ok",
         "volume": 2.2619467105846507,
         "area": 9.801769079200156,
-        "ms": 9.88748899999996,
+        "ms": 9.24074799999994,
         "valid": true,
         "faces": 3
       },
       "geom": {
         "area": 9.801752013884832,
         "faces": 3,
+        "fit_failures": 0,
         "id": "box-cyl-r0.6-h2.5-intersection",
-        "ms": 5.432214,
+        "ms": 5.133647,
         "naked_edges": 0,
+        "nurbs_edges": 0,
         "status": "ok",
         "volume": 2.261941022146179
       },
@@ -146,16 +156,18 @@
         "status": "ok",
         "volume": 9.73805328941535,
         "area": 39.5398223686155,
-        "ms": 11.835227000000032,
+        "ms": 10.176265999999941,
         "valid": true,
         "faces": 8
       },
       "geom": {
         "area": 39.53982524041097,
         "faces": 8,
+        "fit_failures": 0,
         "id": "box-cyl-r0.6-h2.5-difference",
-        "ms": 5.849977999999999,
+        "ms": 5.867235,
         "naked_edges": 0,
+        "nurbs_edges": 0,
         "status": "ok",
         "volume": 9.73805945648636
       },
@@ -171,16 +183,18 @@
         "status": "ok",
         "volume": 17.63624617374468,
         "area": 52.908738521234056,
-        "ms": 16.200309999999945,
+        "ms": 14.168966999999839,
         "valid": true,
         "faces": 7
       },
       "geom": {
         "area": 52.9088382621881,
         "faces": 10,
+        "fit_failures": 0,
         "id": "sphere-box-r0.75-cap-union",
-        "ms": 34.121416,
+        "ms": 37.731559,
         "naked_edges": 0,
+        "nurbs_edges": 0,
         "status": "ok",
         "volume": 17.636287493687117
       },
@@ -196,16 +210,18 @@
         "status": "ok",
         "volume": 0.13089969389957468,
         "area": 2.1598449493429825,
-        "ms": 14.195071999999982,
+        "ms": 14.771117999999888,
         "valid": true,
         "faces": 2
       },
       "geom": {
         "area": 2.1598181492321364,
         "faces": 5,
+        "fit_failures": 0,
         "id": "sphere-box-r0.75-cap-intersection",
-        "ms": 11.640545000000001,
+        "ms": 12.723963,
         "naked_edges": 0,
+        "nurbs_edges": 0,
         "status": "ok",
         "volume": 0.1308985703647362
       },
@@ -221,16 +237,18 @@
         "status": "ok",
         "volume": 1.6362461737446843,
         "area": 6.872233929727674,
-        "ms": 13.206953000000112,
+        "ms": 11.546845000000076,
         "valid": true,
         "faces": 2
       },
       "geom": {
         "area": 6.872324422326252,
         "faces": 5,
+        "fit_failures": 0,
         "id": "sphere-box-r0.75-cap-difference",
-        "ms": 35.47692,
+        "ms": 27.242389,
         "naked_edges": 0,
+        "nurbs_edges": 0,
         "status": "ok",
         "volume": 1.6362630784311931
       },
@@ -246,16 +264,18 @@
         "status": "ok",
         "volume": 12.084485548609788,
         "area": 33.9817477042468,
-        "ms": 24.486268999999993,
+        "ms": 21.498199999999997,
         "valid": true,
         "faces": 8
       },
       "geom": {
         "area": 33.981767242776485,
         "faces": 14,
+        "fit_failures": 0,
         "id": "sphere-box-r1.0-corner-union",
-        "ms": 25.233284,
+        "ms": 22.433683,
         "naked_edges": 0,
+        "nurbs_edges": 0,
         "status": "ok",
         "volume": 12.084488891455155
       },
@@ -271,16 +291,18 @@
         "status": "ok",
         "volume": 3.3543046561766023,
         "area": 11.584622910112364,
-        "ms": 18.434753,
+        "ms": 13.708932000000004,
         "valid": true,
         "faces": 3
       },
       "geom": {
         "area": 11.584599556239297,
         "faces": 6,
+        "fit_failures": 0,
         "id": "sphere-box-r1.0-corner-intersection",
-        "ms": 19.337581999999998,
+        "ms": 17.641308000000002,
         "naked_edges": 0,
+        "nurbs_edges": 0,
         "status": "ok",
         "volume": 3.3542997654096522
       },
@@ -296,16 +318,18 @@
         "status": "ok",
         "volume": 0.8344855486097871,
         "area": 8.443030256522563,
-        "ms": 22.887438000000202,
+        "ms": 18.898177000000032,
         "valid": true,
         "faces": 4
       },
       "geom": {
         "area": 8.443002924931905,
         "faces": 10,
+        "fit_failures": 0,
         "id": "sphere-box-r1.0-corner-difference",
-        "ms": 25.115992,
+        "ms": 21.535523,
         "naked_edges": 0,
+        "nurbs_edges": 0,
         "status": "ok",
         "volume": 0.8344888745953543
       },
@@ -321,16 +345,18 @@
         "status": "ok",
         "volume": 0.6666666658058249,
         "area": 3.9999999948349516,
-        "ms": 30.418181999999888,
+        "ms": 32.947126000000026,
         "valid": true,
         "faces": 6
       },
       "geom": {
         "area": 3.999978259120719,
         "faces": 3,
+        "fit_failures": 0,
         "id": "cyl-cyl-r0.5-steinmetz-intersection",
-        "ms": 8.587665,
+        "ms": 7.872525,
         "naked_edges": 0,
+        "nurbs_edges": 0,
         "status": "ok",
         "volume": 0.6666630431867865
       },
@@ -346,16 +372,18 @@
         "status": "ok",
         "volume": 0.34133333289261053,
         "area": 2.559999996694582,
-        "ms": 30.975692999999865,
+        "ms": 33.82653600000026,
         "valid": true,
         "faces": 6
       },
       "geom": {
         "area": 2.5599851465716994,
         "faces": 3,
+        "fit_failures": 0,
         "id": "cyl-cyl-r0.4-steinmetz-intersection",
-        "ms": 8.320376000000001,
+        "ms": 8.123345,
         "naked_edges": 0,
+        "nurbs_edges": 0,
         "status": "ok",
         "volume": 0.3413313544254856
       },
@@ -371,16 +399,18 @@
         "status": "ok",
         "volume": 12.084485548609788,
         "area": 33.9817477042468,
-        "ms": 22.738835999999992,
+        "ms": 28.52375600000005,
         "valid": true,
         "faces": 8
       },
       "geom": {
         "area": 33.98161367934082,
         "faces": 14,
+        "fit_failures": 0,
         "id": "sphere-box-r1.0-corner-union-phase0.0",
-        "ms": 30.057779,
+        "ms": 27.923661,
         "naked_edges": 0,
+        "nurbs_edges": 0,
         "status": "ok",
         "volume": 12.084437696744988
       },
@@ -396,16 +426,18 @@
         "status": "ok",
         "volume": 3.3543046561766023,
         "area": 11.584622910112364,
-        "ms": 13.363655000000108,
+        "ms": 16.059687999999824,
         "valid": true,
         "faces": 3
       },
       "geom": {
         "area": 11.584599559107566,
         "faces": 6,
+        "fit_failures": 0,
         "id": "sphere-box-r1.0-corner-intersection-phase0.0",
-        "ms": 21.637134,
+        "ms": 16.882101,
         "naked_edges": 0,
+        "nurbs_edges": 0,
         "status": "ok",
         "volume": 3.3542997661761076
       },
@@ -421,16 +453,18 @@
         "status": "ok",
         "volume": 0.8344855486097871,
         "area": 8.443030256522563,
-        "ms": 17.37743300000011,
+        "ms": 19.94936299999972,
         "valid": true,
         "faces": 4
       },
       "geom": {
         "area": 8.442849364266543,
         "faces": 10,
+        "fit_failures": 0,
         "id": "sphere-box-r1.0-corner-difference-phase0.0",
-        "ms": 27.178639,
+        "ms": 29.954081000000002,
         "naked_edges": 0,
+        "nurbs_edges": 0,
         "status": "ok",
         "volume": 0.8344376873555297
       },
@@ -446,16 +480,18 @@
         "status": "ok",
         "volume": 12.084485548609788,
         "area": 33.9817477042468,
-        "ms": 24.72987299999977,
+        "ms": 22.474252999999862,
         "valid": true,
         "faces": 8
       },
       "geom": {
         "area": 33.981782480179035,
         "faces": 14,
+        "fit_failures": 0,
         "id": "sphere-box-r1.0-corner-union-phase0.27",
-        "ms": 19.958949999999998,
+        "ms": 22.071974,
         "naked_edges": 0,
+        "nurbs_edges": 0,
         "status": "ok",
         "volume": 12.084493953474354
       },
@@ -471,16 +507,18 @@
         "status": "ok",
         "volume": 3.3543046561766023,
         "area": 11.584622910112364,
-        "ms": 13.870265999999901,
+        "ms": 16.671268000000055,
         "valid": true,
         "faces": 3
       },
       "geom": {
         "area": 11.58459949682014,
         "faces": 6,
+        "fit_failures": 0,
         "id": "sphere-box-r1.0-corner-intersection-phase0.27",
-        "ms": 18.594012,
+        "ms": 32.448202,
         "naked_edges": 0,
+        "nurbs_edges": 0,
         "status": "ok",
         "volume": 3.354299749589293
       },
@@ -496,16 +534,18 @@
         "status": "ok",
         "volume": 0.8344855486097871,
         "area": 8.443030256522563,
-        "ms": 21.301606999999876,
+        "ms": 19.837594999999965,
         "valid": true,
         "faces": 4
       },
       "geom": {
         "area": 8.443018101628175,
         "faces": 10,
+        "fit_failures": 0,
         "id": "sphere-box-r1.0-corner-difference-phase0.27",
-        "ms": 19.995791,
+        "ms": 47.204932,
         "naked_edges": 0,
+        "nurbs_edges": 0,
         "status": "ok",
         "volume": 0.8344939495380588
       },
@@ -521,16 +561,18 @@
         "status": "ok",
         "volume": 12.084485548609788,
         "area": 33.9817477042468,
-        "ms": 23.739154000000326,
+        "ms": 24.065519000000222,
         "valid": true,
         "faces": 8
       },
       "geom": {
         "area": 33.98175318223953,
         "faces": 14,
+        "fit_failures": 0,
         "id": "sphere-box-r1.0-corner-union-phase0.4",
-        "ms": 23.057904,
+        "ms": 36.631862,
         "naked_edges": 0,
+        "nurbs_edges": 0,
         "status": "ok",
         "volume": 12.084484517999355
       },
@@ -546,16 +588,18 @@
         "status": "ok",
         "volume": 3.3543046561766023,
         "area": 11.584622910112364,
-        "ms": 16.245210999999927,
+        "ms": 16.548991000000115,
         "valid": true,
         "faces": 3
       },
       "geom": {
         "area": 11.584599578091105,
         "faces": 6,
+        "fit_failures": 0,
         "id": "sphere-box-r1.0-corner-intersection-phase0.4",
-        "ms": 19.893053000000002,
+        "ms": 20.800761,
         "naked_edges": 0,
+        "nurbs_edges": 0,
         "status": "ok",
         "volume": 3.3542997712453912
       },
@@ -571,16 +615,18 @@
         "status": "ok",
         "volume": 0.8344855486097871,
         "area": 8.443030256522563,
-        "ms": 18.883761999999933,
+        "ms": 26.349784,
         "valid": true,
         "faces": 4
       },
       "geom": {
         "area": 8.442988886983136,
         "faces": 10,
+        "fit_failures": 0,
         "id": "sphere-box-r1.0-corner-difference-phase0.4",
-        "ms": 25.456395999999998,
+        "ms": 38.827379,
         "naked_edges": 0,
+        "nurbs_edges": 0,
         "status": "ok",
         "volume": 0.8344841336809286
       },
@@ -596,16 +642,18 @@
         "status": "ok",
         "volume": 2.474925987783968,
         "area": 11.707963273114009,
-        "ms": 30.52788499999997,
+        "ms": 39.92612700000018,
         "valid": true,
         "faces": 8
       },
       "geom": {
         "area": 11.707965295605662,
         "faces": 7,
+        "fit_failures": 0,
         "id": "cyl-cyl-r0.5-steinmetz-union",
-        "ms": 18.651838,
+        "ms": 19.879424,
         "naked_edges": 0,
+        "nurbs_edges": 0,
         "status": "ok",
         "volume": 2.4749230393287958
       },
@@ -621,16 +669,18 @@
         "status": "ok",
         "volume": 0.9041296609890737,
         "area": 7.85398163397433,
-        "ms": 27.819531999999526,
+        "ms": 32.777018999999655,
         "valid": true,
         "faces": 7
       },
       "geom": {
         "area": 7.853939165968887,
         "faces": 6,
+        "fit_failures": 0,
         "id": "cyl-cyl-r0.5-steinmetz-difference",
-        "ms": 11.318111,
+        "ms": 15.072563,
         "naked_edges": 0,
+        "nurbs_edges": 0,
         "status": "ok",
         "volume": 0.904129998070995
       },
@@ -646,16 +696,18 @@
         "status": "ok",
         "volume": 1.669285965404858,
         "area": 9.503715793090224,
-        "ms": 38.57913799999915,
+        "ms": 39.199735999999575,
         "valid": true,
         "faces": 8
       },
       "geom": {
         "area": 9.503718026750663,
         "faces": 7,
+        "fit_failures": 0,
         "id": "cyl-cyl-r0.4-steinmetz-union",
-        "ms": 14.316699999999999,
+        "ms": 21.826362,
         "naked_edges": 0,
+        "nurbs_edges": 0,
         "status": "ok",
         "volume": 1.6692837399337423
       },
@@ -671,21 +723,185 @@
         "status": "ok",
         "volume": 0.6639763162561241,
         "area": 6.031857894892406,
-        "ms": 33.723745000000235,
+        "ms": 38.19372699999985,
         "valid": true,
         "faces": 7
       },
       "geom": {
         "area": 6.031834876545662,
         "faces": 6,
+        "fit_failures": 0,
         "id": "cyl-cyl-r0.4-steinmetz-difference",
-        "ms": 17.570902,
+        "ms": 11.672437,
         "naked_edges": 0,
+        "nurbs_edges": 0,
         "status": "ok",
         "volume": 0.663976191979493
       },
       "rel_volume": 1.8717027709345952e-7,
       "rel_area": 0.000003816128818903615,
+      "status": "PASS"
+    },
+    {
+      "id": "skew-cyl-theta45-intersection",
+      "category": "skew-cylinder",
+      "op": "intersection",
+      "occt": {
+        "status": "ok",
+        "volume": 0.4827182286964008,
+        "area": 3.6203867152230123,
+        "ms": 39.84942200000023,
+        "valid": true,
+        "faces": 6
+      },
+      "geom": {
+        "area": 3.6203742926548754,
+        "faces": 3,
+        "fit_failures": 0,
+        "id": "skew-cyl-theta45-intersection",
+        "ms": 10.92785,
+        "naked_edges": 0,
+        "nurbs_edges": 0,
+        "status": "ok",
+        "volume": 0.48271657135702817
+      },
+      "rel_volume": 0.000003433347394203572,
+      "rel_area": 0.000003431282101603358,
+      "status": "PASS"
+    },
+    {
+      "id": "skew-cyl-theta45-union",
+      "category": "skew-cylinder",
+      "op": "union",
+      "occt": {
+        "status": "ok",
+        "volume": 2.5332107187498027,
+        "area": 13.469877320305462,
+        "ms": 42.074563000000126,
+        "valid": true,
+        "faces": 8
+      },
+      "geom": {
+        "area": 13.469877126410976,
+        "faces": 7,
+        "fit_failures": 0,
+        "id": "skew-cyl-theta45-union",
+        "ms": 14.109019,
+        "naked_edges": 0,
+        "nurbs_edges": 0,
+        "status": "ok",
+        "volume": 2.5332060668609406
+      },
+      "rel_volume": 0.0000018363608000257543,
+      "rel_area": 1.439467350992324e-8,
+      "status": "PASS"
+    },
+    {
+      "id": "skew-cyl-theta45-difference",
+      "category": "skew-cylinder",
+      "op": "difference",
+      "occt": {
+        "status": "ok",
+        "volume": 1.025246245026703,
+        "area": 8.545132017764173,
+        "ms": 42.38403599999947,
+        "valid": true,
+        "faces": 7
+      },
+      "geom": {
+        "area": 8.545111729130928,
+        "faces": 6,
+        "fit_failures": 0,
+        "id": "skew-cyl-theta45-difference",
+        "ms": 11.967279000000001,
+        "naked_edges": 0,
+        "nurbs_edges": 0,
+        "status": "ok",
+        "volume": 1.0252447482504365
+      },
+      "rel_volume": 0.0000014599187987723587,
+      "rel_area": 0.000002374291374594331,
+      "status": "PASS"
+    },
+    {
+      "id": "box-cyl-r1.2-h1-intersection-fit-nurbs",
+      "category": "nurbs-fit",
+      "op": "intersection",
+      "occt": {
+        "status": "ok",
+        "volume": 3.803644523140433,
+        "area": 14.831129862276361,
+        "ms": 39.510582999999315,
+        "valid": true,
+        "faces": 10
+      },
+      "geom": {
+        "area": 14.831135547501683,
+        "faces": 10,
+        "fit_failures": 0,
+        "id": "box-cyl-r1.2-h1-intersection-fit-nurbs",
+        "ms": 20.00841,
+        "naked_edges": 0,
+        "nurbs_edges": 24,
+        "status": "ok",
+        "volume": 3.8036454773135535
+      },
+      "rel_volume": 2.5085759584273047e-7,
+      "rel_area": 3.8333056041052976e-7,
+      "status": "PASS"
+    },
+    {
+      "id": "sphere-pole-box-intersection",
+      "category": "sphere-pole",
+      "op": "intersection",
+      "occt": {
+        "status": "ok",
+        "volume": 0.13089969389957468,
+        "area": 2.1598449493429825,
+        "ms": 15.200706999999966,
+        "valid": true,
+        "faces": 2
+      },
+      "geom": {
+        "area": 2.1598260596592445,
+        "faces": 5,
+        "fit_failures": 0,
+        "id": "sphere-pole-box-intersection",
+        "ms": 29.760216,
+        "naked_edges": 0,
+        "nurbs_edges": 8,
+        "status": "ok",
+        "volume": 0.13089890109223362
+      },
+      "rel_volume": 0.000006056601947922172,
+      "rel_area": 0.000008745851753772537,
+      "status": "PASS"
+    },
+    {
+      "id": "sphere-pole-box-union",
+      "category": "sphere-pole",
+      "op": "union",
+      "occt": {
+        "status": "ok",
+        "volume": 17.63624617374468,
+        "area": 52.908738521234056,
+        "ms": 15.36865299999954,
+        "valid": true,
+        "faces": 7
+      },
+      "geom": {
+        "area": 52.90872105006337,
+        "faces": 14,
+        "fit_failures": 0,
+        "id": "sphere-pole-box-union",
+        "ms": 24.448259,
+        "naked_edges": 0,
+        "nurbs_edges": 0,
+        "status": "ok",
+        "volume": 17.63623792649794
+      },
+      "rel_volume": 4.676305069972491e-7,
+      "rel_area": 3.302133291113484e-7,
       "status": "PASS"
     }
   ],

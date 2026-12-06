@@ -30,6 +30,7 @@ pub mod boolean_curved;
 mod boolean_curved_tests;
 pub mod chamfer;
 mod curved;
+mod nurbs_fit;
 pub mod error;
 pub mod fillet;
 pub mod fillet_corner;

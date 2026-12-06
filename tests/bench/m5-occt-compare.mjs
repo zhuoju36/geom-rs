@@ -239,6 +239,29 @@ async function createSolid(client, sessionId, spec) {
       size: [spec.radius, spec.height],
       position: spec.origin,
     })
+    if (spec.axisVector) {
+      // 任意轴：把 +Z 旋到 axisVector（基底中心保持 spec.origin）。
+      const b = spec.axisVector
+      const len = Math.hypot(b[0], b[1], b[2])
+      if (!(len > 0)) throw new Error('cylinder.axisVector 非零')
+      const dir = b.map((value) => value / len)
+      const dot = Math.max(-1, Math.min(1, dir[2]))
+      const angle = Math.acos(dot)
+      if (angle <= 1e-12) return base
+      let axis
+      if (Math.abs(dot + 1) <= 1e-12) {
+        axis = [1, 0, 0]
+      } else {
+        // 旋转轴取 +Z × dir，保证 R(axis, angle)·Z = dir（取反会旋到镜像方向）。
+        const cross = [-dir[1], dir[0], 0]
+        const norm = Math.hypot(cross[0], cross[1], cross[2])
+        axis = cross.map((value) => value / norm)
+      }
+      return client.transformBody(sessionId, {
+        bodyId: base.bodyId,
+        rotate: { axis, angle, center: spec.origin },
+      })
+    }
     if (spec.axis === 'z') return base
     if (spec.axis === 'x') {
       // +Z 轴绕基底中心转 +90°（绕 Y）→ +X 轴。
@@ -248,6 +271,14 @@ async function createSolid(client, sessionId, spec) {
       })
     }
     throw new Error(`不支持的圆柱轴 ${spec.axis}`)
+  }
+  if (spec.kind === 'sphere-pole') {
+    // 几何与 sphere 相同；极点表示只是 geom-rs 的输入口径。
+    return client.createBody(sessionId, {
+      kind: 'sphere',
+      size: [spec.radius],
+      position: spec.center ?? [0, 0, 0],
+    })
   }
   if (spec.kind === 'sphere') {
     return client.createBody(sessionId, {

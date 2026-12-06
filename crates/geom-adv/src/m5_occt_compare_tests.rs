@@ -25,7 +25,7 @@ use crate::boolean_curved::{
     boolean_curved, trimmed_solid_area, trimmed_solid_volume, CurvedBooleanOptions,
 };
 use crate::planar::PlanarSolid;
-use crate::test_support::{analytic_cylinder_brep_along, sphere_slices_brep};
+use crate::test_support::{analytic_cylinder_brep_along, analytic_sphere_brep, sphere_slices_brep};
 
 fn bench_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/bench")
@@ -54,11 +54,20 @@ fn build_solid(spec: &Value) -> Brep {
         .expect("盒子 Brep"),
         "cylinder" => {
             let origin = point3(&spec["origin"], "cylinder.origin");
-            // vertical 轴取参考 X；水平轴（X）取参考 Y，二者都生成非退化正交基。
-            let (axis, x_axis) = match spec["axis"].as_str().expect("cylinder.axis") {
-                "z" => (Vec3::Z, Vec3::X),
-                "x" => (Vec3::X, Vec3::Y),
-                other => panic!("不支持的圆柱轴 {other}（只做 z/x）"),
+            // `axisVector` 优先（任意轴）；否则兼容旧的 axis: z/x。
+            let (axis, x_axis) = if let Some(vector) = spec.get("axisVector") {
+                let axis = point3(vector, "cylinder.axisVector")
+                    .to_vec3()
+                    .normalized()
+                    .expect("cylinder.axisVector 非零");
+                let helper = if axis.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
+                (axis, helper.cross(axis).normalized().expect("正交基"))
+            } else {
+                match spec["axis"].as_str().expect("cylinder.axis") {
+                    "z" => (Vec3::Z, Vec3::X),
+                    "x" => (Vec3::X, Vec3::Y),
+                    other => panic!("不支持的圆柱轴 {other}（只做 z/x 或 axisVector）"),
+                }
             };
             analytic_cylinder_brep_along(
                 origin,
@@ -75,6 +84,9 @@ fn build_solid(spec: &Value) -> Brep {
             // geom-rs 的表示自由度，不改变几何）。
             spec["phase"].as_f64().unwrap_or(0.0),
         ),
+        // 极点退化表示（两个半球，各一个赤道环）：OCCT 球同一几何，geom-rs
+        // 侧走 M6.0 极点正规化。
+        "sphere-pole" => analytic_sphere_brep(spec["radius"].as_f64().expect("sphere.radius")),
         other => panic!("不支持的实体类型 {other}"),
     }
 }
@@ -109,12 +121,16 @@ fn m5_occt_compare_geom_side() {
     let parsed: Value = serde_json::from_str(&text).expect("对拍用例 JSON");
     let cases = parsed["cases"].as_array().expect("cases 数组");
     assert!(!cases.is_empty(), "对拍用例不能为空");
-    let options = CurvedBooleanOptions::default();
     let mut records = Vec::new();
 
     for case in cases {
         let id = case["id"].as_str().expect("case.id");
         let op = parse_op(case["op"].as_str().expect("case.op"));
+        let options = CurvedBooleanOptions {
+            fit_nurbs: case["fitNurbs"].as_bool().unwrap_or(false),
+            fit_tolerance: case["fitTolerance"].as_f64().unwrap_or(2e-5),
+            ..CurvedBooleanOptions::default()
+        };
         let first = build_solid(&case["a"]);
         let second = build_solid(&case["b"]);
 
@@ -153,6 +169,8 @@ fn m5_occt_compare_geom_side() {
                     "ms": ms,
                     "naked_edges": result.report.naked_edges,
                     "faces": result.report.face_count,
+                    "nurbs_edges": result.report.nurbs_edges,
+                    "fit_failures": result.report.fit_failures,
                 }));
                 println!("{id:<45} V={volume:.12} A={area:.12} {ms:>8.2} ms");
             }
