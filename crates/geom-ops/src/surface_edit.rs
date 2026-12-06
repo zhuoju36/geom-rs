@@ -1871,12 +1871,38 @@ fn map_curve_to_plane_uv(curve: &Curve, plane: &geom_core::PlaneSurface) -> OpsR
 }
 
 fn sampled_curve_to_uv(curve: &Curve, surface: &Surface) -> OpsResult<Curve> {
+    // 这里**不能**再调 `curve_to_uv_curve`：等距平面会走 isometric 快路，
+    // 快路遇到非单位轴/镜像椭圆又回退到本函数，形成无限递归（栈溢出）。
+    // 直接走数值投影，再复用与 `curve_to_uv_curve` 相同的 UV 折线收尾。
     let options = ProjectionOptions {
         require_on_surface: false,
         intersection_seeds: false,
         ..ProjectionOptions::default()
     };
-    curve_to_uv_curve(curve, surface, &options)
+    let report = project_curve_to_surface(curve, surface, &options)?;
+    let mut points: Vec<Uv> = report.uv_points();
+    if points.len() < 2 {
+        return Err(OpsError::new("trim.pcurve", "曲线投影后少于 2 个 UV 点"));
+    }
+    let tolerance = options.tolerance.max(1e-9);
+    let first = points[0];
+    let last = *points.last().unwrap();
+    let closed = distance(first, last) <= tolerance * 10.0;
+    if closed {
+        points.pop();
+    }
+    let points = dedupe_polygon(&points, tolerance * 0.01);
+    if points.len() < 2 {
+        return Err(OpsError::new(
+            "trim.pcurve",
+            "曲线投影到参数域后退化为一个点",
+        ));
+    }
+    Ok(Curve::Polyline(PolylineCurve {
+        reversed: false,
+        points: points.into_iter().map(uv_to_point3).collect(),
+        closed,
+    }))
 }
 
 /* ───────────────────────── 3D 边界采样 ───────────────────────── */

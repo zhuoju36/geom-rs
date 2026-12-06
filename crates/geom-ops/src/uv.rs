@@ -500,4 +500,197 @@ mod tests {
             .sum();
         assert!((total - 3.0).abs() < 1e-15);
     }
+
+    #[test]
+    fn orientation_helpers_flip_only_when_needed() {
+        let mut polygon = square();
+        make_counter_clockwise(&mut polygon);
+        assert_eq!(polygon, square(), "已逆时针不应被改动");
+        make_clockwise(&mut polygon);
+        assert!(signed_area(&polygon) < 0.0);
+        make_clockwise(&mut polygon);
+        assert!(signed_area(&polygon) < 0.0, "再次规整应保持结果");
+        make_counter_clockwise(&mut polygon);
+        assert!(signed_area(&polygon) > 0.0);
+        // 已顺时针时 counter-clockwise 需反转。
+        let mut clockwise = square();
+        clockwise.reverse();
+        make_counter_clockwise(&mut clockwise);
+        assert!(signed_area(&clockwise) > 0.0);
+    }
+
+    #[test]
+    fn bounding_box_handles_empty_and_single_point() {
+        assert_eq!(bounding_box(&[]), None);
+        assert_eq!(
+            bounding_box(&[[1.0, -2.0]]),
+            Some(([1.0, -2.0], [1.0, -2.0]))
+        );
+        assert_eq!(
+            bounding_box(&[[0.0, 0.0], [2.0, -1.0], [-1.0, 3.0]]),
+            Some(([-1.0, -1.0], [2.0, 3.0]))
+        );
+    }
+
+    #[test]
+    fn distance_point_segment_degenerate_and_interior() {
+        // 零长度线段退化为点到点距离。
+        assert!((distance_point_segment([1.0, 0.0], [0.0, 0.0], [0.0, 0.0]) - 1.0).abs() < 1e-15);
+        // 垂足在线段内。
+        assert!((distance_point_segment([0.5, 1.0], [0.0, 0.0], [1.0, 0.0]) - 1.0).abs() < 1e-15);
+        // 垂足在线段外：夹到端点。
+        assert!((distance_point_segment([2.0, 0.0], [0.0, 0.0], [1.0, 0.0]) - 1.0).abs() < 1e-15);
+    }
+
+    #[test]
+    fn point_in_polygon_rejects_degenerate_polygon() {
+        assert!(!point_in_polygon([0.0, 0.0], &[]));
+        assert!(!point_in_polygon([0.0, 0.0], &[[0.0, 0.0], [1.0, 0.0]]));
+        // 凹多边形内部点（射线法会多次穿越边界）。
+        let concave = vec![
+            [0.0, 0.0],
+            [2.0, 0.0],
+            [2.0, 1.0],
+            [1.0, 1.0],
+            [1.0, 2.0],
+            [0.0, 2.0],
+        ];
+        assert!(point_in_polygon([0.5, 0.5], &concave));
+        assert!(point_in_polygon([1.5, 0.5], &concave));
+        assert!(!point_in_polygon([1.5, 1.5], &concave), "凹口外部");
+    }
+
+    #[test]
+    fn segment_cross_degenerate_and_endpoint_cases() {
+        // 退化为点的线段 → None。
+        assert!(segment_cross([0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [1.0, 0.0], 1e-12).is_none());
+        // 端点相交：t/s 都必须夹到 [0,1]。
+        let hit = segment_cross([0.0, 0.0], [1.0, 0.0], [1.0, 0.0], [1.0, 1.0], 1e-12)
+            .expect("端点相交应被接受");
+        assert!((hit.t - 1.0).abs() < 1e-15);
+        assert!(hit.s.abs() < 1e-15);
+        // 交点在线段延长线上 → None。
+        assert!(segment_cross([0.0, 0.0], [1.0, 0.0], [2.0, -1.0], [2.0, 1.0], 1e-12).is_none());
+    }
+
+    #[test]
+    fn boundary_distance_and_crossing_classification() {
+        let outer = square();
+        let inner = vec![[0.5, 0.5], [1.5, 0.5], [1.5, 1.5], [0.5, 1.5]];
+        // 嵌套：最近距离 = 0.5。
+        assert!((polygon_boundary_distance(&outer, &inner) - 0.5).abs() < 1e-15);
+        // 太短的多边形 → 无穷远。
+        assert_eq!(
+            polygon_boundary_distance(&[[0.0, 0.0]], &inner),
+            f64::INFINITY
+        );
+        // 真正穿越：内嵌多边形与本方形的边交叉（内嵌方形的边穿过 y=1? 否，用偏移方形）。
+        let crossing = vec![[0.5, -1.0], [0.5, 2.0], [1.5, 2.0], [1.5, -1.0]];
+        assert!(polygons_cross_transversally(&outer, &crossing, 1e-12));
+        // 仅角点接触：不算真正穿越，但算相交。
+        let touching = vec![[1.0, 1.0], [2.0, 1.0], [2.0, 2.0], [1.0, 2.0]];
+        assert!(!polygons_cross_transversally(&outer, &touching, 1e-12));
+        assert!(polygons_intersect(&outer, &touching, 1e-12));
+        // 完全分离。
+        let far = vec![[5.0, 5.0], [6.0, 5.0], [6.0, 6.0], [5.0, 6.0]];
+        assert!(!polygons_intersect(&outer, &far, 1e-12));
+        assert!(!polygons_cross_transversally(&outer, &far, 1e-12));
+        // 多边形点数不足。
+        assert!(!polygons_intersect(&[], &far, 1e-12));
+        assert!(!polygons_cross_transversally(&[[0.0, 0.0]], &far, 1e-12));
+    }
+
+    #[test]
+    fn simplify_open_polyline_removes_collinear_and_duplicates() {
+        // 共线中间点被删除，首末点保留。
+        let points = vec![[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [2.0, 1.0]];
+        let simplified = simplify_open_polyline(&points, 1e-9);
+        assert_eq!(simplified, vec![[0.0, 0.0], [2.0, 0.0], [2.0, 1.0]]);
+        // 连续重复点先去重；仅两点时原样返回。
+        let duplicate = vec![[0.0, 0.0], [0.0, 0.0], [1.0, 0.0]];
+        assert_eq!(
+            simplify_open_polyline(&duplicate, 1e-9),
+            vec![[0.0, 0.0], [1.0, 0.0]]
+        );
+        assert_eq!(simplify_open_polyline(&[], 1e-9), Vec::<Uv>::new());
+        assert_eq!(
+            simplify_open_polyline(&[[0.0, 0.0]], 1e-9),
+            vec![[0.0, 0.0]]
+        );
+        // 极短段会被跳过；末端点仍保留。
+        let short = vec![[0.0, 0.0], [1e-20, 0.0], [1.0, 0.0], [1.0, 1.0]];
+        let simplified = simplify_open_polyline(&short, 1e-9);
+        assert_eq!(simplified.first(), Some(&[0.0, 0.0]));
+        assert_eq!(simplified.last(), Some(&[1.0, 1.0]));
+    }
+
+    #[test]
+    fn dedupe_open_polyline_keeps_last_point() {
+        let points = vec![[0.0, 0.0], [0.0, 0.0], [1.0, 0.0], [1.0, 0.0]];
+        assert_eq!(
+            dedupe_open_polyline(&points, 1e-12),
+            vec![[0.0, 0.0], [1.0, 0.0]]
+        );
+        // 容差内的不同点按重复处理。
+        assert_eq!(
+            dedupe_open_polyline(&[[0.0, 0.0], [1e-9, 0.0]], 1e-6),
+            vec![[0.0, 0.0]]
+        );
+    }
+
+    #[test]
+    fn dedupe_and_clean_polygon_helpers() {
+        // 首尾重复 + 共线中间点：都去掉。
+        let polygon = vec![
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [2.0, 0.0],
+            [2.0, 2.0],
+            [0.0, 2.0],
+            [0.0, 0.0],
+        ];
+        let deduped = dedupe_polygon(&polygon, 1e-12);
+        assert_eq!(deduped.len(), 5);
+        let cleaned = clean_polygon(&polygon, 1e-12);
+        assert_eq!(
+            cleaned,
+            vec![[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]]
+        );
+        // 全共线：drop_collinear 保留原多点，clean 退回去重结果。
+        let collinear = vec![[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [3.0, 0.0]];
+        assert_eq!(drop_collinear(&collinear, 1e-12).len(), 4);
+        assert_eq!(drop_collinear(&[[0.0, 0.0], [1.0, 0.0]], 1e-12).len(), 2);
+        assert_eq!(clean_polygon(&collinear, 1e-12).len(), 4);
+        // 三点且中间点共线：清理后剩 2 点 → 退回去重结果（3 点）。
+        let three = vec![[0.0, 0.0], [0.5, 0.0], [1.0, 0.0]];
+        assert_eq!(clean_polygon(&three, 1e-12).len(), 3);
+    }
+
+    #[test]
+    fn triangulate_degenerate_inputs_return_empty() {
+        assert!(triangulate(&[], 1e-12).is_empty());
+        assert!(triangulate(&[[0.0, 0.0], [1.0, 0.0]], 1e-12).is_empty());
+        // 面积为零的共线多边形。
+        assert!(triangulate(&[[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [3.0, 0.0]], 1e-12).is_empty());
+        // 顺时针输入：内部规整为逆时针，面积仍为正。
+        let mut clockwise = square();
+        clockwise.reverse();
+        let triangles = triangulate(&clockwise, 1e-12);
+        let total: f64 = triangles
+            .iter()
+            .map(|triangle| polygon_area(triangle))
+            .sum();
+        assert!((total - 1.0).abs() < 1e-15);
+    }
+
+    #[test]
+    fn point_in_triangle_boundary_and_degenerate() {
+        let a = [0.0, 0.0];
+        let b = [1.0, 0.0];
+        let c = [0.0, 1.0];
+        assert!(point_in_triangle([0.2, 0.2], a, b, c, 1e-18));
+        assert!(!point_in_triangle([0.8, 0.8], a, b, c, 1e-18));
+        // 退化三角形（面积为 0）直接返回 false。
+        assert!(!point_in_triangle([0.0, 0.0], a, b, [2.0, 0.0], 1e-18));
+    }
 }
