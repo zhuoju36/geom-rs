@@ -29,14 +29,18 @@ pub use face::{
     TrimOptions, TrimSide, UntrimReport,
 };
 pub use offset::{
-    offset_curve, offset_curve_with_options, OffsetOptions, OffsetReport, OffsetSide,
+    offset_curve, offset_curve_with_options, offset_surface, offset_surface_default,
+    offset_surface_report, offset_surface_with_options, OffsetOptions, OffsetReport, OffsetSide,
+    SurfaceOffsetOptions, SurfaceOffsetReport,
 };
-pub use pipe::{pipe_curve, ClosedMode, PipeOptions};
+pub use pipe::{pipe_curve, pipe_curve_mitered, ClosedMode, PipeOptions};
 pub use sew::{cap_boundaries, sew_faces, CapOptions};
 pub use surface_edit::{
     curve_to_uv_curve, face_area, face_natural_domain, face_outer_uv_loop, face_uv_loops,
-    natural_domain_from_polygon, project_curve_to_surface, sample_pcurve, sample_surface_segment,
-    CurveProjectionReport, ProjectedSample, ProjectionOptions, UvLoop,
+    natural_domain_from_polygon, project_curve_to_surface, project_curve_to_surface_along,
+    sample_pcurve, sample_surface_segment, AlongProjectionHit, AlongProjectionOptions,
+    AlongProjectionReport, AlongProjectionSample, CurveProjectionReport, ProjectedSample,
+    ProjectionOptions, UvLoop,
 };
 pub use sweep::{rail_revolve, sweep1, sweep2, ClosedRailPolicy, RailRevolveOptions, SweepOptions};
 pub use uv::{SegmentCross, Uv};

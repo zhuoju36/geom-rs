@@ -47,27 +47,37 @@
 //! 输入若带有 `trimHistory`，由于索引/拓扑会被本模块改写，输出**清空**
 //! trimHistory（保留 `naturalDomain`），避免留下失效的环引用。
 //!
+//! ## M6.1 曲面盖
+//!
+//! 非平面开口若能被识别为**周期解析曲面的补片**（球面/旋转面，UV 域为矩形、
+//! v 两端退化成球极/锥顶点、u 方向半开区间），`cap_boundaries` 生成同曲面的
+//! 补片 face 并复用开口边界 edge；补成完整球面等闭合实体（`naked_edges = 0`）。
+//! 其它非平面开口（半圆柱 u 端开弧、任意自由曲面边界）显式 `cap.unsupported`，
+//! 不伪造曲面盖。封盖前会合并重合顶点并删除退化极点 trim，因此
+//! `revolve_surface` 的部分旋转输出（球面片/球缺）也可直接封盖。
+//!
 //! 限制：边界 edge 必须带 `vertexStart/vertexEnd`（geom-ops 构造的 Brep 满足）；
-//! 曲面盖、非平面边界、孔盖（嵌套边界）不支持，显式报错。
+//! 非轴向对称的曲面盖、孔盖（嵌套边界）不支持，显式报错。
 
 use std::collections::BTreeMap;
 
-use geom_core::brep::{Brep, FaceAttributes, LoopKind, Trim};
+use geom_core::brep::{Brep, FaceAttributes, LoopKind, NaturalDomain, Trim};
 use geom_core::curve::Curve;
 use geom_core::math::{Point3, Vec3};
 use geom_core::surface::PlaneSurface;
 use geom_core::{Edge, Face, Loop, Surface, Vertex};
-use geom_nurbs::{any_domain, evaluate_any};
+use geom_nurbs::{any_domain, evaluate_any, evaluate_surface};
 
 use crate::construct::{
-    curve_scale, fit_plane, naked_edges, sample_curve_points, validate_solid, CONSTRUCT_TOLERANCE,
+    curve_scale, fit_plane, naked_edges, sample_curve_points, uv_line, validate_solid,
+    CONSTRUCT_TOLERANCE,
 };
 use crate::curve::reverse_curve;
 use crate::error::{OpsError, OpsResult};
 use crate::surface_edit::{
     curve_to_uv_curve, natural_domain_from_polygon, sample_pcurve, ProjectionOptions,
 };
-use crate::uv::{point_in_polygon, Uv};
+use crate::uv::{distance, point_in_polygon, signed_area, Uv};
 
 /// 边界缝合的采样点数（自然参数域 0/¼/½/¾/1）。
 const MATCH_SAMPLES: usize = 5;
@@ -235,6 +245,19 @@ pub fn cap_boundaries(brep: &Brep, options: impl Into<CapOptions>) -> OpsResult<
             "输入 Brep 没有 edge（topology 不完整），无法识别开放边界",
         ));
     }
+    // 周期旋转曲面在部分角度下会在极点/接缝处留下“同一点、不同 vertex 索引”
+    // 的重复顶点；先合并，边界串接才能按几何顶点配对。
+    merge_duplicate_vertices(&mut work, options.tolerance);
+    // 周期曲面的退化极点/轴端边（3D 上是一个点、在 face 环里用一次）不是真正
+    // 的开口：从环里删除这些 trim，交给 prune 清理。否则它们会让边界串接的
+    // 顶点入射数变成 4（同一顶点是一个自环边的两个端点），导致 cap.boundary。
+    remove_degenerate_boundary_trims(&mut work, options.tolerance)?;
+    prune_unreferenced(&mut work);
+    if work.edges.is_empty() {
+        rebuild_shells(&mut work)?;
+        validate_solid(&work, "cap")?;
+        return Ok(work);
+    }
 
     let (usage, using_trims) = edge_usage(&work);
     if let Some((edge, count)) = usage.iter().enumerate().find(|(_, count)| **count > 2) {
@@ -257,14 +280,43 @@ pub fn cap_boundaries(brep: &Brep, options: impl Into<CapOptions>) -> OpsResult<
     }
 
     let loops = chain_boundary_loops(&work, &boundary, &using_trims)?;
-    let plans: Vec<LoopPlan> = loops
-        .iter()
-        .map(|loop_| LoopPlan::analyze(&work, loop_, options.tolerance))
-        .collect::<OpsResult<Vec<_>>>()?;
-    reject_nested_coplanar(&plans)?;
+    let trim_face = trim_face_map(&work)?;
+    let mut planar_plans: Vec<LoopPlan> = Vec::new();
+    let mut surface_plans: Vec<SurfaceCapPlan> = Vec::new();
+    for loop_ in &loops {
+        match LoopPlan::analyze(&work, loop_, options.tolerance) {
+            Ok(plan) => planar_plans.push(plan),
+            Err(error) if error.code == "cap.unsupported" => {
+                let plan = plan_axisymmetric_surface_cap(
+                    &work,
+                    loop_,
+                    &using_trims,
+                    &trim_face,
+                    options.tolerance,
+                )?;
+                match plan {
+                    Some(plan) => surface_plans.push(plan),
+                    None => {
+                        return Err(OpsError::new(
+                            "cap.unsupported",
+                            format!(
+                                "开口边界非平面，且不是球面/柱面/圆锥面可封盖边界：{}（M6.1 曲面盖只支持周期解析曲面的补片）",
+                                error.message
+                            ),
+                        ))
+                    }
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    reject_nested_coplanar(&planar_plans)?;
 
-    for plan in &plans {
+    for plan in &planar_plans {
         add_planar_cap_face(&mut work, plan, options.tolerance)?;
+    }
+    for plan in &surface_plans {
+        add_surface_cap_face(&mut work, plan, options.tolerance)?;
     }
     compact_edges_and_vertices(&mut work);
 
@@ -285,6 +337,426 @@ pub fn cap_boundaries(brep: &Brep, options: impl Into<CapOptions>) -> OpsResult<
         ));
     }
     Ok(work)
+}
+
+/* ───────────────────────── 曲面盖（M6.1） ───────────────────────── */
+
+/// 矩形面环的 UV 边分类。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CapSide {
+    U0,
+    U1,
+    V0,
+    V1,
+}
+
+/// 曲面盖计划：同一个周期解析曲面（球面/旋转面）的补片。
+struct SurfaceCapPlan {
+    surface: Surface,
+    natural_domain: NaturalDomain,
+    trims: Vec<SurfaceCapTrim>,
+    face_reversed: bool,
+}
+
+struct SurfaceCapTrim {
+    curve2d: Curve,
+    edge: usize,
+    edge_curve: usize,
+    reversed: bool,
+}
+
+/// 非平面开口的曲面盖：只处理“周期解析曲面的整体补片”这一可严格证明的情形。
+///
+/// 适用条件（全部满足才返回 `Some`）：
+/// - 开口 loop 的全部 edge 属于同一个面，且该面只有一个 outer loop、没有内环；
+/// - 该面的底层曲面是 {@link Surface::Sphere} 或 {@link Surface::Revolution}；
+/// - 面的 UV 域是一个矩形，宽 `0 < Δu < period`，loop 恰由 4 条边组成
+///   （u=u0/u1 两条生成线 + v=v0/v1 两条边界）；
+/// - v=v0/v1 两条边**退化为点**（旋转面剖线端点在轴上，如球极/锥顶）：
+///   只有这时补片才与开口共享同样的 v 边，能复用原 edge 保持水密；
+/// - u 是周期方向，补片取 `[u1, u0+period]`。
+///
+/// 其它非平面开口（例如半圆柱的 u 端开弧、锥面 u 端开弧）没有可共享 v 边的
+/// 补片，返回 `None` 由调用方显式 `cap.unsupported`，不伪造几何。
+fn plan_axisymmetric_surface_cap(
+    brep: &Brep,
+    loop_edges: &[LoopEdge],
+    using_trims: &[Vec<usize>],
+    trim_face: &[Option<usize>],
+    tolerance: f64,
+) -> OpsResult<Option<SurfaceCapPlan>> {
+    if loop_edges.is_empty() {
+        return Ok(None);
+    }
+    let Some(face_index) = common_boundary_face(loop_edges, using_trims, trim_face) else {
+        return Ok(None);
+    };
+    let face = &brep.faces[face_index];
+    if face.loops.len() != 1 {
+        return Ok(None);
+    }
+    let loop_ = &brep.loops[face.loops[0]];
+    if loop_.kind != LoopKind::Outer {
+        return Ok(None);
+    }
+    let mut face_edges = Vec::with_capacity(loop_.trims.len());
+    for trim_index in &loop_.trims {
+        let Some(trim) = brep.trims.get(*trim_index) else {
+            return Ok(None);
+        };
+        let Some(edge) = trim.edge else {
+            return Ok(None);
+        };
+        face_edges.push(edge);
+    }
+    if face_edges.len() != loop_edges.len() {
+        return Ok(None);
+    }
+    let mut sorted_face = face_edges.clone();
+    sorted_face.sort_unstable();
+    let mut sorted_loop: Vec<usize> = loop_edges.iter().map(|item| item.edge).collect();
+    sorted_loop.sort_unstable();
+    if sorted_face != sorted_loop {
+        return Ok(None);
+    }
+
+    let Some(surface) = brep.surfaces.get(face.surface) else {
+        return Ok(None);
+    };
+    if !matches!(surface, Surface::Sphere(_) | Surface::Revolution(_)) {
+        return Ok(None);
+    }
+    let Some((surface_u, _)) = surface.natural_domain() else {
+        return Ok(None);
+    };
+    let period = surface_u[1] - surface_u[0];
+    if !period.is_finite() || period <= 0.0 {
+        return Ok(None);
+    }
+
+    // 面的 u/v 矩形域：优先记录的自然域，否则从 UV 环包围盒推导。
+    let mut input_polygon: Vec<Uv> = Vec::new();
+    let mut trim_points: Vec<(usize, Vec<Uv>)> = Vec::with_capacity(loop_.trims.len());
+    for trim_index in &loop_.trims {
+        let points = cap_trim_uv_points(brep, *trim_index, surface, tolerance)?;
+        if points.len() < 2 {
+            return Ok(None);
+        }
+        append_uv_chain(&mut input_polygon, &points, tolerance);
+        trim_points.push((*trim_index, points));
+    }
+    if input_polygon.len() < 3 {
+        return Ok(None);
+    }
+    let (minimum, maximum) = match crate::uv::bounding_box(&input_polygon) {
+        Some(bounds) => bounds,
+        None => return Ok(None),
+    };
+    let recorded = brep.face_natural_domain(face_index);
+    let (u_range, v_range) = match recorded {
+        Some(domain) if domain.is_valid() => (domain.u, domain.v),
+        _ => ([minimum[0], maximum[0]], [minimum[1], maximum[1]]),
+    };
+    let (u0, u1) = (u_range[0], u_range[1]);
+    let (v0, v1) = (v_range[0], v_range[1]);
+    let width = u1 - u0;
+    let side_tolerance = tolerance.max(1e-9);
+    if width <= side_tolerance || width >= period - side_tolerance {
+        return Ok(None);
+    }
+
+    // 每条 trim 归到矩形的一侧；要求恰好 4 条边各占一侧。
+    let mut sides: [Option<(usize, bool)>; 4] = [None; 4];
+    for (trim_index, points) in &trim_points {
+        let trim = &brep.trims[*trim_index];
+        let Some(edge) = trim.edge else {
+            return Ok(None);
+        };
+        let side = classify_cap_side(points, u0, u1, v0, v1, side_tolerance);
+        let Some(side) = side else {
+            return Ok(None);
+        };
+        let slot = match side {
+            CapSide::U0 => 0,
+            CapSide::U1 => 1,
+            CapSide::V0 => 2,
+            CapSide::V1 => 3,
+        };
+        if sides[slot].replace((edge, trim.reversed)).is_some() {
+            return Ok(None);
+        }
+    }
+    // u 两侧必须存在；v 两侧可以缺省（球极/锥顶处退化成一个点，环里没有独立边）。
+    if sides[0].is_none() || sides[1].is_none() {
+        return Ok(None);
+    }
+    // v 边界必须退化为点：有边时检查边曲线；无边时检查曲面在 v 端的整条边退化。
+    for (position, v_value) in [(2usize, v0), (3usize, v1)] {
+        match sides[position] {
+            Some((edge, _)) => {
+                let Some(edge_object) = brep.edges.get(edge) else {
+                    return Ok(None);
+                };
+                let Some(curve) = brep.curves.get(edge_object.curve) else {
+                    return Ok(None);
+                };
+                if !curve_is_degenerate(curve, tolerance)? {
+                    return Ok(None);
+                }
+            }
+            None => {
+                if !surface_side_is_degenerate(surface, u0, u1, v_value, tolerance)? {
+                    return Ok(None);
+                }
+            }
+        }
+    }
+    let side_map: Vec<(CapSide, usize)> = [
+        (CapSide::U0, sides[0]),
+        (CapSide::U1, sides[1]),
+        (CapSide::V0, sides[2]),
+        (CapSide::V1, sides[3]),
+    ]
+    .into_iter()
+    .filter_map(|(side, entry)| entry.map(|(edge, _)| (side, edge)))
+    .collect();
+
+    // 补片域 [u1, u0+period] × [v0, v1]。
+    let (u_left, u_right) = (u1, u0 + period);
+    let mut cap_trims: Vec<SurfaceCapTrim> = Vec::with_capacity(loop_edges.len());
+    let mut cap_polygon: Vec<Uv> = Vec::new();
+    for item in loop_edges {
+        let Some((side, _)) = side_map.iter().find(|(_, edge)| *edge == item.edge) else {
+            return Ok(None);
+        };
+        let (first_uv, second_uv) = match side {
+            CapSide::U0 => ([u_right, v0], [u_right, v1]),
+            CapSide::U1 => ([u_left, v0], [u_left, v1]),
+            CapSide::V0 => ([u_left, v0], [u_right, v0]),
+            CapSide::V1 => ([u_left, v1], [u_right, v1]),
+        };
+        let start_point = brep
+            .vertices
+            .get(item.cap_start_vertex)
+            .map(|vertex| vertex.point);
+        let first_point = evaluate_surface(surface, first_uv[0], first_uv[1])?;
+        let second_point = evaluate_surface(surface, second_uv[0], second_uv[1])?;
+        let (start_uv, end_uv) = match start_point {
+            Some(point) if second_point.distance_to(point) < first_point.distance_to(point) => {
+                (second_uv, first_uv)
+            }
+            _ => (first_uv, second_uv),
+        };
+        let curve2d = uv_line(start_uv, end_uv);
+        let points = sample_pcurve(&curve2d, side_tolerance.max(tolerance * 1e-3))?;
+        append_uv_chain(&mut cap_polygon, &points, tolerance);
+        let Some(edge_object) = brep.edges.get(item.edge) else {
+            return Ok(None);
+        };
+        cap_trims.push(SurfaceCapTrim {
+            curve2d,
+            edge: item.edge,
+            edge_curve: edge_object.curve,
+            reversed: item.cap_reversed_vs_curve,
+        });
+    }
+    if cap_polygon.len() < 3 {
+        return Ok(None);
+    }
+    let input_signed = signed_area(&input_polygon);
+    let cap_signed = signed_area(&cap_polygon);
+    if input_signed.abs() <= 1e-12 * input_polygon.len() as f64
+        || cap_signed.abs() <= 1e-12 * cap_polygon.len() as f64
+    {
+        return Ok(None);
+    }
+    let input_orientation = input_signed.signum() * if face.reversed { -1.0 } else { 1.0 };
+    let face_reversed = (cap_signed.signum() * input_orientation) < 0.0;
+
+    Ok(Some(SurfaceCapPlan {
+        surface: surface.clone(),
+        natural_domain: NaturalDomain::new([u_left, u_right], [v0, v1]),
+        trims: cap_trims,
+        face_reversed,
+    }))
+}
+
+fn common_boundary_face(
+    loop_edges: &[LoopEdge],
+    using_trims: &[Vec<usize>],
+    trim_face: &[Option<usize>],
+) -> Option<usize> {
+    let mut face_index: Option<usize> = None;
+    for item in loop_edges {
+        let trim = *using_trims.get(item.edge)?.first()?;
+        let face = (*trim_face.get(trim)?)?;
+        match face_index {
+            None => face_index = Some(face),
+            Some(existing) if existing == face => {}
+            Some(_) => return None,
+        }
+    }
+    face_index
+}
+
+/// 单条 trim 在面使用方向上的 UV 点列（优先记录好的 2D pcurve）。
+fn cap_trim_uv_points(
+    brep: &Brep,
+    trim_index: usize,
+    surface: &Surface,
+    tolerance: f64,
+) -> OpsResult<Vec<Uv>> {
+    let trim = brep
+        .trims
+        .get(trim_index)
+        .ok_or_else(|| OpsError::new("cap.topology", format!("trim {trim_index} 越界")))?;
+    let chord = tolerance.max(1e-9) * 1e-3;
+    if let Some(curve_index) = trim.curve_2d {
+        let curve = brep.curves.get(curve_index).ok_or_else(|| {
+            OpsError::new("cap.topology", format!("trim {trim_index} curve2d 越界"))
+        })?;
+        let mut points = sample_pcurve(curve, chord)?;
+        if curve.reversed() {
+            points.reverse();
+        }
+        return Ok(points);
+    }
+    let curve_index = trim.curve_3d.ok_or_else(|| {
+        OpsError::new(
+            "cap.topology",
+            format!("trim {trim_index} 没有 pcurve/3D 曲线"),
+        )
+    })?;
+    let curve = brep
+        .curves
+        .get(curve_index)
+        .ok_or_else(|| OpsError::new("cap.topology", format!("trim {trim_index} curve3d 越界")))?;
+    let options = ProjectionOptions {
+        tolerance: tolerance.max(1e-9),
+        chord_tolerance: chord.max(1e-9),
+        require_on_surface: true,
+        intersection_seeds: false,
+        ..ProjectionOptions::default()
+    };
+    let mapped = curve_to_uv_curve(curve, surface, &options)?;
+    let mut points = sample_pcurve(&mapped, chord.max(1e-9))?;
+    if trim.reversed {
+        points.reverse();
+    }
+    Ok(points)
+}
+
+fn classify_cap_side(
+    points: &[Uv],
+    u0: f64,
+    u1: f64,
+    v0: f64,
+    v1: f64,
+    tolerance: f64,
+) -> Option<CapSide> {
+    if points
+        .iter()
+        .all(|point| (point[0] - u0).abs() <= tolerance)
+    {
+        return Some(CapSide::U0);
+    }
+    if points
+        .iter()
+        .all(|point| (point[0] - u1).abs() <= tolerance)
+    {
+        return Some(CapSide::U1);
+    }
+    if points
+        .iter()
+        .all(|point| (point[1] - v0).abs() <= tolerance)
+    {
+        return Some(CapSide::V0);
+    }
+    if points
+        .iter()
+        .all(|point| (point[1] - v1).abs() <= tolerance)
+    {
+        return Some(CapSide::V1);
+    }
+    None
+}
+
+fn append_uv_chain(polygon: &mut Vec<Uv>, points: &[Uv], tolerance: f64) {
+    for point in points {
+        if polygon
+            .last()
+            .is_some_and(|last| distance(*last, *point) <= tolerance.max(1e-12))
+        {
+            continue;
+        }
+        polygon.push(*point);
+    }
+}
+
+/// 曲面 `v = value` 整条参数边是否退化成一个点（球极/锥顶）。
+fn surface_side_is_degenerate(
+    surface: &Surface,
+    u0: f64,
+    u1: f64,
+    value: f64,
+    tolerance: f64,
+) -> OpsResult<bool> {
+    let start = evaluate_surface(surface, u0, value)?;
+    let threshold = tolerance.max(1e-9) * 10.0;
+    for index in 1..=8 {
+        let u = u0 + (u1 - u0) * index as f64 / 8.0;
+        if evaluate_surface(surface, u, value)?.distance_to(start) > threshold {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn curve_is_degenerate(curve: &Curve, tolerance: f64) -> OpsResult<bool> {
+    let Some(domain) = any_domain(curve) else {
+        return Ok(false);
+    };
+    let start = evaluate_any(curve, domain[0])?;
+    let threshold = tolerance.max(1e-9) * 10.0;
+    for index in 1..=8 {
+        let parameter = domain[0] + (domain[1] - domain[0]) * index as f64 / 8.0;
+        if evaluate_any(curve, parameter)?.distance_to(start) > threshold {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// 追加曲面盖 face：复用开口边界 edge，pcurve 为新生成的 UV 直线。
+fn add_surface_cap_face(brep: &mut Brep, plan: &SurfaceCapPlan, tolerance: f64) -> OpsResult<()> {
+    let surface_index = append_surface(brep, plan.surface.clone());
+    let mut trims = Vec::with_capacity(plan.trims.len());
+    for item in &plan.trims {
+        let curve_2d = append_curve(brep, item.curve2d.clone());
+        let trim = Trim {
+            curve_2d: Some(curve_2d),
+            curve_3d: Some(item.edge_curve),
+            edge: Some(item.edge),
+            reversed: item.reversed,
+            tolerance: tolerance.max(CONSTRUCT_TOLERANCE),
+            start: None,
+            end: None,
+        };
+        trims.push(append_trim(brep, trim));
+    }
+    let loop_index = append_loop(brep, LoopKind::Outer, trims);
+    let face = brep.faces.len();
+    brep.faces.push(geom_core::Face {
+        surface: surface_index,
+        loops: vec![loop_index],
+        reversed: plan.face_reversed,
+    });
+    brep.ensure_face_attributes();
+    brep.face_attributes[face] = FaceAttributes {
+        natural_domain: Some(plan.natural_domain),
+        trim_history: None,
+    };
+    Ok(())
 }
 
 /* ───────────────────────── 合并输入 Brep ───────────────────────── */
@@ -870,6 +1342,81 @@ struct LoopEdge {
     cap_end_vertex: usize,
     cap_reversed_vs_curve: bool,
     curve: usize,
+}
+
+/// 删除“退化边界 trim”：边界边在 3D 上是一个点（起止端点重合、曲线退化）。
+///
+/// 这类边是周期曲面极点/轴端的参数表示，不是可封盖的开口；把它们从所属
+/// 环里删除后，剩余边仍应闭合。每个环至少保留 2 条 trim，否则不删（保守）。
+fn remove_degenerate_boundary_trims(brep: &mut Brep, tolerance: f64) -> OpsResult<usize> {
+    let (usage, using_trims) = edge_usage(brep);
+    let mut loop_of_trim = vec![usize::MAX; brep.trims.len()];
+    for (loop_index, loop_) in brep.loops.iter().enumerate() {
+        for trim in &loop_.trims {
+            if let Some(slot) = loop_of_trim.get_mut(*trim) {
+                *slot = loop_index;
+            }
+        }
+    }
+    let threshold = tolerance.max(1e-9) * 10.0;
+    let mut candidates: Vec<(usize, usize)> = Vec::new();
+    for (edge_index, count) in usage.iter().enumerate() {
+        if *count != 1 {
+            continue;
+        }
+        let edge = &brep.edges[edge_index];
+        let Some(trim_index) = using_trims[edge_index].first().copied() else {
+            continue;
+        };
+        let Some(loop_index) = loop_of_trim.get(trim_index).copied() else {
+            continue;
+        };
+        if loop_index == usize::MAX {
+            continue;
+        }
+        let (Some(start), Some(end)) = (
+            edge.vertex_start.and_then(|index| brep.vertices.get(index)),
+            edge.vertex_end.and_then(|index| brep.vertices.get(index)),
+        ) else {
+            continue;
+        };
+        if start.point.distance_to(end.point) > threshold {
+            continue;
+        }
+        let Some(curve) = brep.curves.get(edge.curve) else {
+            continue;
+        };
+        if !curve_is_degenerate(curve, tolerance)? {
+            continue;
+        }
+        candidates.push((trim_index, loop_index));
+    }
+    if candidates.is_empty() {
+        return Ok(0);
+    }
+    // 按环检查保留数量，删除后至少 2 条 trim。
+    let mut per_loop: std::collections::BTreeMap<usize, Vec<usize>> =
+        std::collections::BTreeMap::new();
+    for (trim_index, loop_index) in &candidates {
+        per_loop.entry(*loop_index).or_default().push(*trim_index);
+    }
+    let mut removable: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+    for (loop_index, trims) in per_loop {
+        let Some(loop_) = brep.loops.get(loop_index) else {
+            continue;
+        };
+        if loop_.trims.len() <= trims.len() + 1 {
+            continue;
+        }
+        removable.extend(trims);
+    }
+    if removable.is_empty() {
+        return Ok(0);
+    }
+    for loop_ in brep.loops.iter_mut() {
+        loop_.trims.retain(|trim| !removable.contains(trim));
+    }
+    Ok(removable.len())
 }
 
 fn chain_boundary_loops(

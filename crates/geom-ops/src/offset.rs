@@ -17,12 +17,31 @@
 //!   `offset.self-intersection`；M4.2 不实现自交裁剪；
 //! - 报告同时给出偏移前后的长度与（闭合曲线的）围成面积（解析曲线精确，
 //!   NURBS 面积由采样折线估计，`is_approximate = true`）。
+//!
+//! ## M6.1 曲面 offset
+//!
+//! - [`offset_surface`]（默认选项用 [`offset_surface_default`]）/ [`offset_surface_report`]：
+//!   沿曲面法向偏移（正/负距离），输出**单面开放 Brep**；
+//! - plane/cylinder/cone/sphere/torus 保持类型：cylinder/sphere 半径 ±d、torus 管半径 ±d、
+//!   cone 同半顶角且顶点沿轴平移 `d/sinα`（v 参数同时平移 `d·cos²α/sinα`，保证几何对拍）；
+//! - NURBS/旋转/拉伸曲面采样法向后做张量积 B 样条插值，报告 `max_error` 与
+//!   `is_approximate`；
+//! - 自交/退化显式：半径不足 `offset.radius`、圆环 spindle `offset.self-intersection`、
+//!   一般曲面折叠 `offset.self-intersection`、法向退化 `offset.degenerate`、
+//!   无界参数域 `offset.domain`；零距离 `offset.distance`。
 
+use std::f64::consts::{FRAC_PI_2, TAU};
+
+use geom_core::brep::Brep;
 use geom_core::curve::{ArcCurve, Curve, EllipseCurve, LineCurve, PolyCurve, PolylineCurve};
 use geom_core::math::{Point3, Vec3};
+use geom_core::surface::{
+    ConeSurface, CylinderSurface, NurbsSurface, PlaneSurface, SphereSurface, TorusSurface,
+};
+use geom_core::Surface;
 use geom_nurbs::{
-    any_domain, arc_length, ellipse as ellipse_ops, evaluate_any, polycurve as polycurve_ops,
-    tangent_any,
+    any_domain, arc_length, ellipse as ellipse_ops, evaluate_any, evaluate_surface,
+    polycurve as polycurve_ops, surface_derivatives, tangent_any,
 };
 
 use crate::construct::{curve_scale, fit_plane, polyline_self_intersects, sample_curve_points};
@@ -989,6 +1008,750 @@ fn solve_linear_system(mut matrix: Vec<Vec<f64>>, rhs: &[[f64; 3]]) -> OpsResult
         }
     }
     Ok(result)
+}
+
+/* ───────────────────────── 曲面 offset（M6.1） ───────────────────────── */
+
+/// 曲面参数域 `(u, v)`。
+type SurfaceDomain = ([f64; 2], [f64; 2]);
+
+/// 曲面 offset 选项。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SurfaceOffsetOptions {
+    /// 输出面参数域；`None` 时用曲面自然域，无界方向取默认窗口并在报告里 warning。
+    pub domain: Option<([f64; 2], [f64; 2])>,
+    /// 容差（模型单位）：参数域校验 + NURBS 采样/拟合配置（拟合误差另行报告）。
+    pub tolerance: f64,
+    /// 一般曲面 u 方向采样数（>= 4）。
+    pub samples_u: usize,
+    /// 一般曲面 v 方向采样数（>= 4）。
+    pub samples_v: usize,
+    /// NURBS 拟合次数（每方向 clamp 到 `[1, samples - 1]`）。
+    pub fit_degree: usize,
+}
+
+impl Default for SurfaceOffsetOptions {
+    fn default() -> Self {
+        Self {
+            domain: None,
+            tolerance: 1e-6,
+            samples_u: 17,
+            samples_v: 17,
+            fit_degree: 3,
+        }
+    }
+}
+
+/// 曲面 offset 报告。
+#[derive(Clone, Debug, PartialEq)]
+pub struct SurfaceOffsetReport {
+    /// 单面、开放（无封盖）的 offset 结果 Brep。
+    pub brep: Brep,
+    /// 输出曲面（解析曲面保持类型；NURBS/一般曲面为拟合结果）。
+    pub surface: Surface,
+    /// 输出面参数域。
+    pub domain: ([f64; 2], [f64; 2]),
+    /// 是否为采样 + 拟合（解析曲面为 `false`）。
+    pub is_approximate: bool,
+    /// 拟合最大偏差（解析曲面为 0；在更密的检查网格上估计）。
+    pub max_error: f64,
+    /// 可读说明（无界参数域默认窗口、周期拟合等）。
+    pub warnings: Vec<String>,
+}
+
+/// 曲面沿法向偏移（带选项）；成功返回单面 Brep。
+///
+/// 正距离沿 `S_u × S_v` 方向（解析曲面即外法向）；负距离向内。解析曲面
+/// （plane/cylinder/cone/sphere/torus）保持类型与参数窗口；NURBS/旋转/拉伸曲面
+/// 采样偏移后用张量积 B 样条拟合，误差见 [`SurfaceOffsetReport::max_error`]。
+///
+/// 输出是**单面开放 Brep**（一个面 + 4 条边界 trim），不裁剪自交；自交/退化
+/// 显式返回 `offset.self-intersection` / `offset.degenerate` / `offset.radius`。
+pub fn offset_surface(
+    surface: &Surface,
+    distance: f64,
+    options: &SurfaceOffsetOptions,
+) -> OpsResult<Brep> {
+    Ok(offset_surface_report(surface, distance, options)?.brep)
+}
+
+/// 默认选项的曲面偏移便捷入口；语义与 [`offset_surface`] 相同。
+pub fn offset_surface_default(surface: &Surface, distance: f64) -> OpsResult<Brep> {
+    offset_surface(surface, distance, &SurfaceOffsetOptions::default())
+}
+
+/// 带选项的曲面偏移（[`offset_surface`] 的别名，保留既有命名习惯）。
+pub fn offset_surface_with_options(
+    surface: &Surface,
+    distance: f64,
+    options: &SurfaceOffsetOptions,
+) -> OpsResult<Brep> {
+    offset_surface(surface, distance, options)
+}
+
+/// 曲面偏移（带报告：类型、参数域、误差与 warning）。
+pub fn offset_surface_report(
+    surface: &Surface,
+    distance: f64,
+    options: &SurfaceOffsetOptions,
+) -> OpsResult<SurfaceOffsetReport> {
+    validate_surface_offset_inputs(surface, distance, options)?;
+    let (mut domain, mut warnings) = resolve_surface_offset_domain(surface, options)?;
+    let (offset, is_approximate, max_error) = match surface {
+        Surface::Plane(plane) => (offset_plane(plane, distance)?, false, 0.0),
+        Surface::Cylinder(cylinder) => (offset_cylinder(cylinder, distance)?, false, 0.0),
+        Surface::Cone(cone) => {
+            let (surface, shift) = offset_cone(cone, distance, domain)?;
+            // 锥面法向含轴向分量：offset 后同形锥的 v 参数整体平移 shift，
+            // 否则输出的参数窗口不对应原窗口的偏移面。
+            domain.1[0] += shift;
+            domain.1[1] += shift;
+            (surface, false, 0.0)
+        }
+        Surface::Sphere(sphere) => (offset_sphere(sphere, distance)?, false, 0.0),
+        Surface::Torus(torus) => (offset_torus(torus, distance)?, false, 0.0),
+        _ => {
+            let (offset, error) = offset_general_surface(surface, distance, domain, options)?;
+            if matches!(surface, Surface::Nurbs(_)) {
+                warnings.push(
+                    "NURBS 曲面 offset 为采样 + 张量积 B 样条近似拟合（is_approximate=true），不裁剪自交"
+                        .to_string(),
+                );
+            } else {
+                warnings.push(format!(
+                    "{} 曲面 offset 为采样 + 张量积 B 样条近似拟合（输出类型为 NURBS，is_approximate=true）",
+                    surface.kind()
+                ));
+            }
+            (offset, true, error)
+        }
+    };
+    let brep = build_surface_patch_brep(&offset, domain, options.tolerance)?;
+    Ok(SurfaceOffsetReport {
+        brep,
+        surface: offset,
+        domain,
+        is_approximate,
+        max_error,
+        warnings,
+    })
+}
+
+fn validate_surface_offset_inputs(
+    surface: &Surface,
+    distance: f64,
+    options: &SurfaceOffsetOptions,
+) -> OpsResult<()> {
+    let _ = surface;
+    if !distance.is_finite() || distance == 0.0 {
+        return Err(OpsError::new(
+            "offset.distance",
+            format!("曲面偏移距离必须是非零有限数，实际为 {distance}（零距离没有编辑意义）"),
+        ));
+    }
+    if !options.tolerance.is_finite() || options.tolerance <= 0.0 {
+        return Err(OpsError::new(
+            "offset.tolerance",
+            format!("曲面偏移容差必须是有限正数，实际为 {}", options.tolerance),
+        ));
+    }
+    if options.samples_u < 4 || options.samples_v < 4 {
+        return Err(OpsError::new(
+            "offset.samples",
+            format!(
+                "曲面偏移采样数每个方向至少 4，实际 u={} / v={}",
+                options.samples_u, options.samples_v
+            ),
+        ));
+    }
+    if options.fit_degree == 0 {
+        return Err(OpsError::new("offset.fit-degree", "曲面拟合次数必须 >= 1"));
+    }
+    if let Some((u, v)) = options.domain {
+        for range in [u, v] {
+            if !range[0].is_finite() || !range[1].is_finite() || range[0] >= range[1] {
+                return Err(OpsError::new(
+                    "offset.domain",
+                    format!(
+                        "曲面偏移参数域必须有限且递增，实际为 [{}, {}]",
+                        range[0], range[1]
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 解析输出参数域：显式选项优先，否则自然域；无界方向给默认窗口并 warning。
+fn resolve_surface_offset_domain(
+    surface: &Surface,
+    options: &SurfaceOffsetOptions,
+) -> OpsResult<(SurfaceDomain, Vec<String>)> {
+    let mut warnings = Vec::new();
+    if let Some(domain) = options.domain {
+        return Ok((domain, warnings));
+    }
+    if let Some((u, v)) = surface.natural_domain() {
+        if u[0].is_finite() && u[1].is_finite() && v[0].is_finite() && v[1].is_finite() {
+            return Ok(((u, v), warnings));
+        }
+    }
+    match surface {
+        Surface::Plane(_) => {
+            warnings.push(
+                "平面参数域无界：默认输出 [-1,1]×[-1,1] 方形面片；可用 SurfaceOffsetOptions::domain 指定"
+                    .to_string(),
+            );
+            Ok((([-1.0, 1.0], [-1.0, 1.0]), warnings))
+        }
+        Surface::Cylinder(_) => {
+            warnings.push(
+                "圆柱 v（轴向）无界：默认输出 u∈[0,2π]、v∈[0,1] 的柱面片；可用 SurfaceOffsetOptions::domain 指定"
+                    .to_string(),
+            );
+            Ok((([0.0, TAU], [0.0, 1.0]), warnings))
+        }
+        Surface::Cone(_) => {
+            warnings.push(
+                "圆锥 v（轴向）无界：默认输出单叶 u∈[0,2π]、v∈[0,1] 的锥面片；负 v 表示另一叶，显式拒绝"
+                    .to_string(),
+            );
+            Ok((([0.0, TAU], [0.0, 1.0]), warnings))
+        }
+        _ => Err(OpsError::new(
+            "offset.domain",
+            format!(
+                "曲面 {} 的参数域在至少一个方向无界，曲面 offset 需要显式 SurfaceOffsetOptions::domain",
+                surface.kind()
+            ),
+        )),
+    }
+}
+
+fn unit_vector(vector: Vec3, code: &'static str) -> OpsResult<Vec3> {
+    vector
+        .normalized()
+        .ok_or_else(|| OpsError::new(code, "曲面轴/法向退化（长度为 0）"))
+}
+
+fn offset_plane(plane: &PlaneSurface, distance: f64) -> OpsResult<Surface> {
+    let normal = unit_vector(plane.normal, "offset.plane")?;
+    Ok(Surface::Plane(PlaneSurface {
+        origin: plane.origin + normal * distance,
+        normal: plane.normal,
+        x_axis: plane.x_axis,
+    }))
+}
+
+fn offset_cylinder(cylinder: &CylinderSurface, distance: f64) -> OpsResult<Surface> {
+    let radius = cylinder.radius + distance;
+    if !radius.is_finite() || radius <= 0.0 {
+        return Err(OpsError::new(
+            "offset.radius",
+            format!(
+                "圆柱向内偏移后半径退化为 {radius}（原半径 {}，距离 {distance}）",
+                cylinder.radius
+            ),
+        ));
+    }
+    Ok(Surface::Cylinder(CylinderSurface {
+        radius,
+        ..cylinder.clone()
+    }))
+}
+
+fn offset_sphere(sphere: &SphereSurface, distance: f64) -> OpsResult<Surface> {
+    let radius = sphere.radius + distance;
+    if !radius.is_finite() || radius <= 0.0 {
+        return Err(OpsError::new(
+            "offset.radius",
+            format!(
+                "球面向内偏移后半径退化为 {radius}（原半径 {}，距离 {distance}）",
+                sphere.radius
+            ),
+        ));
+    }
+    Ok(Surface::Sphere(SphereSurface {
+        radius,
+        ..sphere.clone()
+    }))
+}
+
+fn offset_torus(torus: &TorusSurface, distance: f64) -> OpsResult<Surface> {
+    let minor = torus.minor_radius + distance;
+    if !minor.is_finite() || minor <= 0.0 {
+        return Err(OpsError::new(
+            "offset.radius",
+            format!(
+                "圆环管半径偏移后退化为 {minor}（原管半径 {}，距离 {distance}）",
+                torus.minor_radius
+            ),
+        ));
+    }
+    if minor >= torus.major_radius {
+        return Err(OpsError::new(
+            "offset.self-intersection",
+            format!(
+                "圆环管半径偏移到 {minor} ≥ 主半径 {}，结果自交（spindle/horn torus）",
+                torus.major_radius
+            ),
+        ));
+    }
+    Ok(Surface::Torus(TorusSurface {
+        minor_radius: minor,
+        ..torus.clone()
+    }))
+}
+
+fn offset_cone(
+    cone: &ConeSurface,
+    distance: f64,
+    domain: ([f64; 2], [f64; 2]),
+) -> OpsResult<(Surface, f64)> {
+    let half_angle = cone.half_angle;
+    if !half_angle.is_finite() || half_angle <= 0.0 || half_angle >= FRAC_PI_2 {
+        return Err(OpsError::new(
+            "offset.cone",
+            format!("圆锥半顶角必须在 (0, π/2) 内，实际 {half_angle}"),
+        ));
+    }
+    if domain.1[0] < -1e-9 {
+        return Err(OpsError::new(
+            "offset.cone-nappe",
+            "圆锥 offset 只支持单叶（v ≥ 0）；参数域跨到负 v 的另一叶时请拆分曲面",
+        ));
+    }
+    let sine = half_angle.sin();
+    if sine <= 1e-12 {
+        return Err(OpsError::new(
+            "offset.cone",
+            "圆锥半顶角过小（sin 半角 ≈ 0），法向 offset 退化",
+        ));
+    }
+    let axis = unit_vector(cone.axis, "offset.cone")?;
+    // 锥面沿外法向偏移 d：同半顶角、顶点沿 -axis 平移 d/sin(α)，且 v 参数
+    // 整体平移 d·cos²α/sin(α)（法向的轴向分量改变了 v 的零点）。
+    let apex = cone.apex - axis * (distance / sine);
+    if !apex.is_finite() {
+        return Err(OpsError::new("offset.cone", "圆锥偏移后顶点坐标非有限"));
+    }
+    let shift = distance * half_angle.cos() * half_angle.cos() / sine;
+    if !shift.is_finite() {
+        return Err(OpsError::new("offset.cone", "圆锥偏移后的参数平移量非有限"));
+    }
+    // 向内偏移超过该窗口的最小半径 → 参数平移把 v 推过顶点，锥面折叠（另一叶）。
+    let minimum_v = domain.1[0] + shift;
+    let scale = domain.1[1].abs().max(domain.1[0].abs()).max(1.0);
+    if minimum_v <= 1e-12 * scale {
+        return Err(OpsError::new(
+            "offset.self-intersection",
+            format!(
+                "圆锥向内偏移 {distance} 后 v 平移 {shift}，窗口最小 v 变为 {minimum_v}（≤0，越过顶点/另一叶），拒绝输出折叠面"
+            ),
+        ));
+    }
+    Ok((
+        Surface::Cone(ConeSurface {
+            apex,
+            ..cone.clone()
+        }),
+        shift,
+    ))
+}
+
+/// 一般曲面：采样法向 → 偏移点 → 张量积 B 样条拟合并报告最大偏差。
+fn offset_general_surface(
+    surface: &Surface,
+    distance: f64,
+    domain: ([f64; 2], [f64; 2]),
+    options: &SurfaceOffsetOptions,
+) -> OpsResult<(Surface, f64)> {
+    let (u_range, v_range) = domain;
+    let samples_u = options.samples_u.max(4);
+    let samples_v = options.samples_v.max(4);
+    let u_parameters: Vec<f64> = (0..samples_u)
+        .map(|index| u_range[0] + (u_range[1] - u_range[0]) * index as f64 / (samples_u - 1) as f64)
+        .collect();
+    let v_parameters: Vec<f64> = (0..samples_v)
+        .map(|index| v_range[0] + (v_range[1] - v_range[0]) * index as f64 / (samples_v - 1) as f64)
+        .collect();
+
+    let mut offset_points = Vec::with_capacity(samples_u);
+    let mut normals = Vec::with_capacity(samples_u);
+    for u in &u_parameters {
+        let mut row = Vec::with_capacity(samples_v);
+        let mut normal_row = Vec::with_capacity(samples_v);
+        for v in &v_parameters {
+            let (point, normal) = offset_point_and_normal(surface, *u, *v, distance)?;
+            row.push(point);
+            normal_row.push(normal);
+        }
+        offset_points.push(row);
+        normals.push(normal_row);
+    }
+
+    detect_offset_fold(surface, distance, &u_parameters, &v_parameters, &normals)?;
+
+    let fitted = fit_offset_nurbs(
+        &offset_points,
+        &u_parameters,
+        &v_parameters,
+        options.fit_degree,
+    )?;
+    let max_error = offset_fit_max_error(surface, distance, &fitted, domain, options.tolerance)?;
+    Ok((Surface::Nurbs(fitted), max_error))
+}
+
+fn offset_point_and_normal(
+    surface: &Surface,
+    u: f64,
+    v: f64,
+    distance: f64,
+) -> OpsResult<(Point3, Vec3)> {
+    let partials = surface_derivatives(surface, u, v)?;
+    let normal = partials.du.cross(partials.dv);
+    let length = normal.length();
+    let scale = partials.du.length().max(partials.dv.length()).max(1.0);
+    if !length.is_finite() || length <= 1e-12 * scale * scale {
+        return Err(OpsError::new(
+            "offset.degenerate",
+            format!(
+                "曲面 {} 在参数 ({u}, {v}) 处法向退化（|S_u×S_v| = {length}），无法定义 offset",
+                surface.kind()
+            ),
+        ));
+    }
+    let unit = normal / length;
+    Ok((partials.point + unit * distance, unit))
+}
+
+/// 偏移曲面在参数网格上折叠（曲率半径不足）→ 显式自交错误。
+///
+/// 平行曲面在对应参数点的单位法向不变（`P_u, P_v ⟂ n`），所以只要用偏移点的
+/// 差分叉积与原始法向点积 <= 0，就说明参数化 Jacobian 变号、曲面已经折叠。
+fn detect_offset_fold(
+    surface: &Surface,
+    distance: f64,
+    u_parameters: &[f64],
+    v_parameters: &[f64],
+    normals: &[Vec<Vec3>],
+) -> OpsResult<()> {
+    let samples_u = u_parameters.len();
+    let samples_v = v_parameters.len();
+    let u_span = u_parameters[samples_u - 1] - u_parameters[0];
+    let v_span = v_parameters[samples_v - 1] - v_parameters[0];
+    let u_step = u_span / (samples_u - 1).max(1) as f64 * 0.5;
+    let v_step = v_span / (samples_v - 1).max(1) as f64 * 0.5;
+    if u_step <= 0.0 || v_step <= 0.0 {
+        return Ok(());
+    }
+    for index_u in 0..samples_u {
+        for index_v in 0..samples_v {
+            let u = u_parameters[index_u];
+            let v = v_parameters[index_v];
+            let (u_a, u_b) = if index_u == 0 {
+                (u, u + u_step)
+            } else {
+                (u - u_step, u)
+            };
+            let (v_a, v_b) = if index_v == 0 {
+                (v, v + v_step)
+            } else {
+                (v - v_step, v)
+            };
+            let (point_ua, _) = offset_point_and_normal(surface, u_a, v, distance)?;
+            let (point_ub, _) = offset_point_and_normal(surface, u_b, v, distance)?;
+            let (point_va, _) = offset_point_and_normal(surface, u, v_a, distance)?;
+            let (point_vb, _) = offset_point_and_normal(surface, u, v_b, distance)?;
+            let tangent_u = point_ub - point_ua;
+            let tangent_v = point_vb - point_va;
+            let cross = tangent_u.cross(tangent_v);
+            let reference = normals[index_u][index_v];
+            if cross.dot(reference) <= 0.0 {
+                return Err(OpsError::new(
+                    "offset.self-intersection",
+                    format!(
+                        "曲面 offset 在参数 ({u}, {v}) 附近折叠（偏移距离 {distance} 超过局部曲率半径），拒绝输出自交面"
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 张量积 B 样条插值：先按 u 插值每一列，再按 v 插值中间控制点。
+fn fit_offset_nurbs(
+    points: &[Vec<Point3>],
+    u_parameters: &[f64],
+    v_parameters: &[f64],
+    fit_degree: usize,
+) -> OpsResult<NurbsSurface> {
+    let samples_u = points.len();
+    let samples_v = points.first().map_or(0, Vec::len);
+    if samples_u < 2 || samples_v < 2 || points.iter().any(|row| row.len() != samples_v) {
+        return Err(OpsError::new(
+            "offset.fit",
+            "曲面拟合点网格非法（不是至少 2×2 的矩形网格）",
+        ));
+    }
+    if u_parameters.len() != samples_u || v_parameters.len() != samples_v {
+        return Err(OpsError::new(
+            "offset.fit",
+            "曲面拟合参数数与采样点数不一致",
+        ));
+    }
+    let degree_u = fit_degree.clamp(1, samples_u - 1);
+    let degree_v = fit_degree.clamp(1, samples_v - 1);
+
+    // 1) 每一列（固定 v）沿 u 插值。
+    let mut knots_u: Option<Vec<f64>> = None;
+    let mut intermediate: Vec<Vec<Point3>> = Vec::with_capacity(samples_u);
+    for _ in 0..samples_u {
+        intermediate.push(Vec::with_capacity(samples_v));
+    }
+    let columns: Vec<Vec<Point3>> = (0..samples_v)
+        .map(|index_v| points.iter().map(|row| row[index_v]).collect())
+        .collect();
+    for column in columns {
+        let (knots, control) = interpolate_bspline(&column, u_parameters, degree_u)?;
+        match &knots_u {
+            None => knots_u = Some(knots),
+            Some(existing) if existing == &knots => {}
+            Some(_) => {
+                return Err(OpsError::new(
+                    "offset.fit",
+                    "u 方向插值得到了不同的结点向量（内部错误）",
+                ))
+            }
+        }
+        for index_u in 0..samples_u {
+            intermediate[index_u].push(control[index_u]);
+        }
+    }
+    let knots_u = knots_u.ok_or_else(|| OpsError::new("offset.fit", "u 方向插值没有结果"))?;
+
+    // 2) 每个中间控制点行沿 v 插值。
+    let mut knots_v: Option<Vec<f64>> = None;
+    let mut control_points: Vec<Vec<Point3>> = Vec::with_capacity(samples_u);
+    for row in &intermediate {
+        let (knots, control) = interpolate_bspline(row, v_parameters, degree_v)?;
+        match &knots_v {
+            None => knots_v = Some(knots),
+            Some(existing) if existing == &knots => {}
+            Some(_) => {
+                return Err(OpsError::new(
+                    "offset.fit",
+                    "v 方向插值得到了不同的结点向量（内部错误）",
+                ))
+            }
+        }
+        control_points.push(control);
+    }
+    let knots_v = knots_v.ok_or_else(|| OpsError::new("offset.fit", "v 方向插值没有结果"))?;
+
+    Ok(NurbsSurface {
+        degree_u,
+        degree_v,
+        knots_u,
+        knots_v,
+        control_points,
+        weights: Vec::new(),
+        rational: false,
+        periodic_u: false,
+        periodic_v: false,
+    })
+}
+
+/// 全局 B 样条插值（clamped、平均结点、实际参数轴）。
+fn interpolate_bspline(
+    points: &[Point3],
+    parameters: &[f64],
+    degree: usize,
+) -> OpsResult<(Vec<f64>, Vec<Point3>)> {
+    let count = points.len();
+    if count < 2 || parameters.len() != count {
+        return Err(OpsError::new(
+            "offset.fit",
+            "B 样条插值点数/参数数非法（至少 2 个且一一对应）",
+        ));
+    }
+    if parameters.windows(2).any(|pair| pair[1] <= pair[0]) {
+        return Err(OpsError::new("offset.fit", "B 样条插值参数必须严格递增"));
+    }
+    let degree = degree.clamp(1, count - 1);
+    let mut knots = Vec::with_capacity(count + degree + 1);
+    for _ in 0..=degree {
+        knots.push(parameters[0]);
+    }
+    let interior = count.saturating_sub(degree + 1);
+    for index in 1..=interior {
+        let average: f64 = parameters[index..(index + degree)].iter().sum::<f64>() / degree as f64;
+        knots.push(average);
+    }
+    for _ in 0..=degree {
+        knots.push(parameters[count - 1]);
+    }
+    if knots.len() != count + degree + 1 {
+        return Err(OpsError::new(
+            "offset.fit",
+            format!(
+                "B 样条结点数 {} 与控制点数 {count} / 次数 {degree} 不匹配",
+                knots.len()
+            ),
+        ));
+    }
+    let last = count - 1;
+    let mut matrix = vec![vec![0.0_f64; count]; count];
+    for (row, parameter) in parameters.iter().enumerate() {
+        let span = find_span(last, degree, *parameter, &knots);
+        let basis = basis_functions(span, *parameter, degree, &knots);
+        for (offset, value) in basis.iter().enumerate() {
+            matrix[row][span - degree + offset] += *value;
+        }
+    }
+    let rhs: Vec<[f64; 3]> = points.iter().map(|point| point.to_array()).collect();
+    let solution = solve_linear_system(matrix, &rhs)?;
+    let control_points: Vec<Point3> = solution
+        .iter()
+        .map(|value| Point3::new(value[0], value[1], value[2]))
+        .collect();
+    Ok((knots, control_points))
+}
+
+/// 在更密的参数网格上估计拟合最大偏差。
+fn offset_fit_max_error(
+    surface: &Surface,
+    distance: f64,
+    fitted: &NurbsSurface,
+    domain: ([f64; 2], [f64; 2]),
+    tolerance: f64,
+) -> OpsResult<f64> {
+    let fitted = Surface::Nurbs(fitted.clone());
+    let check_u = 2usize * 17 + 1;
+    let check_v = 2usize * 17 + 1;
+    let (u_range, v_range) = domain;
+    let mut maximum = 0.0_f64;
+    for index_u in 0..check_u {
+        let u = u_range[0] + (u_range[1] - u_range[0]) * index_u as f64 / (check_u - 1) as f64;
+        for index_v in 0..check_v {
+            let v = v_range[0] + (v_range[1] - v_range[0]) * index_v as f64 / (check_v - 1) as f64;
+            let (exact, _) = offset_point_and_normal(surface, u, v, distance)?;
+            let fitted_point = evaluate_surface(&fitted, u, v)?;
+            let error = fitted_point.distance_to(exact);
+            if !error.is_finite() {
+                return Err(OpsError::new(
+                    "offset.fit",
+                    format!("拟合误差在参数 ({u}, {v}) 处非有限"),
+                ));
+            }
+            maximum = maximum.max(error);
+        }
+    }
+    let _ = tolerance;
+    Ok(maximum)
+}
+
+/// 单面开放 Brep：4 条边界 trim（UV 直线 + 3D 折线），自然域显式记录。
+fn build_surface_patch_brep(
+    surface: &Surface,
+    domain: ([f64; 2], [f64; 2]),
+    tolerance: f64,
+) -> OpsResult<Brep> {
+    let (u_range, v_range) = domain;
+    if !u_range[0].is_finite()
+        || !u_range[1].is_finite()
+        || !v_range[0].is_finite()
+        || !v_range[1].is_finite()
+        || u_range[0] >= u_range[1]
+        || v_range[0] >= v_range[1]
+    {
+        return Err(OpsError::new(
+            "offset.domain",
+            format!("输出面参数域非法：u={u_range:?}, v={v_range:?}"),
+        ));
+    }
+    let evaluate = |u: f64, v: f64| -> OpsResult<Point3> {
+        let point = evaluate_surface(surface, u, v)?;
+        if !point.is_finite() {
+            return Err(OpsError::new(
+                "offset.output",
+                format!("offset 曲面在参数 ({u}, {v}) 处给出非有限点"),
+            ));
+        }
+        Ok(point)
+    };
+    let corner_00 = evaluate(u_range[0], v_range[0])?;
+    let corner_10 = evaluate(u_range[1], v_range[0])?;
+    let corner_11 = evaluate(u_range[1], v_range[1])?;
+    let corner_01 = evaluate(u_range[0], v_range[1])?;
+
+    let side_curve = |from: (f64, f64), to: (f64, f64)| -> OpsResult<Curve> {
+        const SIDE_SAMPLES: usize = 64;
+        let mut points = Vec::with_capacity(SIDE_SAMPLES + 1);
+        for index in 0..=SIDE_SAMPLES {
+            let fraction = index as f64 / SIDE_SAMPLES as f64;
+            let u = from.0 + (to.0 - from.0) * fraction;
+            let v = from.1 + (to.1 - from.1) * fraction;
+            points.push(evaluate(u, v)?);
+        }
+        Ok(Curve::Polyline(PolylineCurve {
+            reversed: false,
+            points,
+            closed: false,
+        }))
+    };
+    let bottom = side_curve((u_range[0], v_range[0]), (u_range[1], v_range[0]))?;
+    let right = side_curve((u_range[1], v_range[0]), (u_range[1], v_range[1]))?;
+    let top = side_curve((u_range[1], v_range[1]), (u_range[0], v_range[1]))?;
+    let left = side_curve((u_range[0], v_range[1]), (u_range[0], v_range[0]))?;
+
+    let mut builder = crate::construct::Builder::new();
+    let surface_index = builder.add_surface(surface.clone());
+    let vertex_00 = builder.add_vertex(corner_00);
+    let vertex_10 = builder.add_vertex(corner_10);
+    let vertex_11 = builder.add_vertex(corner_11);
+    let vertex_01 = builder.add_vertex(corner_01);
+
+    let bottom_curve = builder.add_curve(bottom);
+    let bottom_edge = builder.add_edge(bottom_curve, vertex_00, vertex_10);
+    let right_curve = builder.add_curve(right);
+    let right_edge = builder.add_edge(right_curve, vertex_10, vertex_11);
+    let top_curve = builder.add_curve(top);
+    let top_edge = builder.add_edge(top_curve, vertex_11, vertex_01);
+    let left_curve = builder.add_curve(left);
+    let left_edge = builder.add_edge(left_curve, vertex_01, vertex_00);
+
+    let bottom_uv = builder.add_curve(crate::construct::uv_line(
+        [u_range[0], v_range[0]],
+        [u_range[1], v_range[0]],
+    ));
+    let right_uv = builder.add_curve(crate::construct::uv_line(
+        [u_range[1], v_range[0]],
+        [u_range[1], v_range[1]],
+    ));
+    let top_uv = builder.add_curve(crate::construct::uv_line(
+        [u_range[1], v_range[1]],
+        [u_range[0], v_range[1]],
+    ));
+    let left_uv = builder.add_curve(crate::construct::uv_line(
+        [u_range[0], v_range[1]],
+        [u_range[0], v_range[0]],
+    ));
+    let trims = vec![
+        builder.add_trim(bottom_uv, bottom_edge, false),
+        builder.add_trim(right_uv, right_edge, false),
+        builder.add_trim(top_uv, top_edge, false),
+        builder.add_trim(left_uv, left_edge, false),
+    ];
+    let loop_index = builder.add_loop(geom_core::brep::LoopKind::Outer, trims);
+    let face = builder.add_face(surface_index, vec![loop_index]);
+    builder.set_natural_domain(face, geom_core::brep::NaturalDomain::new(u_range, v_range));
+    let brep = builder.finish();
+    crate::construct::validate_constructed(&brep, "offset")?;
+    let _ = tolerance;
+    Ok(brep)
 }
 
 /* ───────────────────────── 长度/面积 ───────────────────────── */

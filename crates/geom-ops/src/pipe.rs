@@ -34,21 +34,23 @@
 //!
 //! - 只检测**局部**曲率型自交；中心线自身打结/远处自交不检测（与 sweep 一致）；
 //! - 一般曲线用折线站近似，体积/面积随站数收敛；线/圆/圆台走精确路径；
-//! - 折线 rail 不做 miter；非共线折线显式 `pipe.sharp-corner`；
+//! - [`pipe_curve`] 默认不做 miter：非共线折线显式 `pipe.sharp-corner`；
+//!   [`pipe_curve_mitered`] 则对开放、等半径 Polyline 用斜接（每段精确有理 NURBS
+//!   柱面片 + 平面端盖，体积/面积解析对拍），闭合折线/渐变半径显式拒绝；
 //! - `up` 只影响采样路径的截面标架；圆截面几何与标架扭转无关，线/圆精确路径
 //!   不读取 `up` 取向（但仍校验其合法性）。
 
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 use geom_core::brep::{Brep, LoopKind, NaturalDomain, Shell};
-use geom_core::curve::{ArcCurve, Curve, LineCurve, PolylineCurve};
+use geom_core::curve::{ArcCurve, Curve, LineCurve, NurbsCurve, PolylineCurve};
 use geom_core::math::{plane_basis, Point3, Vec3};
 use geom_core::surface::{NurbsSurface, PlaneSurface};
 use geom_core::Surface;
 use geom_nurbs::{any_domain, evaluate_any, tangent_any, to_nurbs};
 
 use crate::construct::{
-    add_planar_cap, curve_endpoints, naked_edges, polyline_curve, validate_constructed,
+    add_planar_cap, curve_endpoints, naked_edges, polyline_curve, uv_line, validate_constructed,
     validate_solid, Builder, CONSTRUCT_TOLERANCE,
 };
 use crate::error::{OpsError, OpsResult};
@@ -297,6 +299,489 @@ pub fn pipe_curve(rail: &Curve, radius: f64, options: &PipeOptions) -> OpsResult
         tolerance,
         scale,
     )
+}
+
+/* ───────────────────────── M6.1 miter（Polyline 斜接） ───────────────────────── */
+
+/// 带 miter（斜接）的管道：Polyline 尖角处用两个柱面片共享斜接椭圆截面，
+/// 不把尖角圆滑掉、也不再用 `pipe.sharp-corner` 显式拒绝。
+///
+/// - 只支持**开放、等半径**的 Polyline；闭合折线/渐变半径显式错误
+///   （`pipe.miter-closed` / `pipe.miter-radius`）；
+/// - 每个直段用**精确有理 NURBS 曲面**表示（矩形参数域 `[0,4]×[0,1]`），
+///   u 方向是精确圆的二次有理参数、v（t）方向线性插值两端斜接高度；因此
+///   体/面积可用 `solid_volume` / `solid_area` 对矩形域正确积分；
+/// - 相邻段共享同一条斜接椭圆 edge；端部为平面圆盖；
+/// - 段太短（斜接面互相穿过）→ `pipe.miter-short`；接近反向/退化 →
+///   `pipe.miter-degenerate`；
+/// - 其它 rail（Line/Arc/NURBS…）直接委托 [`pipe_curve`]，行为完全不变。
+pub fn pipe_curve_mitered(rail: &Curve, radius: f64, options: &PipeOptions) -> OpsResult<Brep> {
+    if !matches!(rail, Curve::Polyline(_)) {
+        return pipe_curve(rail, radius, options);
+    }
+    match pipe_curve(rail, radius, options) {
+        Ok(brep) => Ok(brep),
+        Err(error) if error.code == "pipe.sharp-corner" => {
+            build_mitered_pipe(rail, radius, options)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// 一段直管：轴、径向基、半径/长度，以及两端斜接平面在 `(cos u, sin u)` 上的系数。
+#[derive(Clone, Debug)]
+struct MiterSegment {
+    origin: Point3,
+    axis: Vec3,
+    x_axis: Vec3,
+    y_axis: Vec3,
+    radius: f64,
+    length: f64,
+    /// 起点斜接 `v_start(u) = start_cos·cos u + start_sin·sin u`。
+    start_cos: f64,
+    start_sin: f64,
+    /// 终点斜接 `v_end(u) = length + end_cos·cos u + end_sin·sin u`。
+    end_cos: f64,
+    end_sin: f64,
+}
+
+impl MiterSegment {
+    fn start_point(&self, u: f64) -> Point3 {
+        self.origin
+            + self.x_axis * (self.radius * u.cos())
+            + self.y_axis * (self.radius * u.sin())
+            + self.axis * (self.start_cos * u.cos() + self.start_sin * u.sin())
+    }
+
+    fn end_point(&self, u: f64) -> Point3 {
+        self.origin
+            + self.x_axis * (self.radius * u.cos())
+            + self.y_axis * (self.radius * u.sin())
+            + self.axis * (self.length + self.end_cos * u.cos() + self.end_sin * u.sin())
+    }
+
+    /// 参数 `(cos 系数, sin 系数, 常数)`；t=0 起点、t=1 终点。
+    fn coefficients(&self, t: f64) -> (f64, f64, f64) {
+        (
+            self.start_cos * (1.0 - t) + self.end_cos * t,
+            self.start_sin * (1.0 - t) + self.end_sin * t,
+            self.length * t,
+        )
+    }
+
+    fn control_point(&self, cos_weight: f64, sin_weight: f64, t: f64) -> Point3 {
+        let (cos_coefficient, sin_coefficient, constant) = self.coefficients(t);
+        self.origin
+            + self.axis * constant
+            + (self.x_axis * self.radius + self.axis * cos_coefficient) * cos_weight
+            + (self.y_axis * self.radius + self.axis * sin_coefficient) * sin_weight
+    }
+
+    fn surface(&self) -> NurbsSurface {
+        let mut control_points = Vec::with_capacity(MITER_CIRCLE_POINTS.len());
+        let mut weights = Vec::with_capacity(MITER_CIRCLE_POINTS.len());
+        for (index, (cos_weight, sin_weight)) in MITER_CIRCLE_POINTS.iter().enumerate() {
+            control_points.push(vec![
+                self.control_point(*cos_weight, *sin_weight, 0.0),
+                self.control_point(*cos_weight, *sin_weight, 1.0),
+            ]);
+            weights.push(vec![
+                MITER_CIRCLE_WEIGHTS[index],
+                MITER_CIRCLE_WEIGHTS[index],
+            ]);
+        }
+        NurbsSurface {
+            degree_u: 2,
+            degree_v: 1,
+            knots_u: MITER_CIRCLE_KNOTS.to_vec(),
+            knots_v: vec![0.0, 0.0, 1.0, 1.0],
+            control_points,
+            weights,
+            rational: true,
+            periodic_u: true,
+            periodic_v: false,
+        }
+    }
+
+    fn boundary_curve(&self, t: f64) -> NurbsCurve {
+        let control_points: Vec<Point3> = MITER_CIRCLE_POINTS
+            .iter()
+            .map(|(cos_weight, sin_weight)| self.control_point(*cos_weight, *sin_weight, t))
+            .collect();
+        NurbsCurve {
+            reversed: false,
+            degree: 2,
+            knots: MITER_CIRCLE_KNOTS.to_vec(),
+            control_points,
+            weights: MITER_CIRCLE_WEIGHTS.to_vec(),
+            rational: true,
+            closed: true,
+            periodic: false,
+        }
+    }
+}
+
+/// 精确整圆的标准二次有理 NURBS 控制点/权重/结点（参数域 `[0,4]`）。
+const MITER_CIRCLE_POINTS: [(f64, f64); 9] = [
+    (1.0, 0.0),
+    (1.0, 1.0),
+    (0.0, 1.0),
+    (-1.0, 1.0),
+    (-1.0, 0.0),
+    (-1.0, -1.0),
+    (0.0, -1.0),
+    (1.0, -1.0),
+    (1.0, 0.0),
+];
+const MITER_CIRCLE_WEIGHTS: [f64; 9] = [
+    1.0,
+    std::f64::consts::FRAC_1_SQRT_2,
+    1.0,
+    std::f64::consts::FRAC_1_SQRT_2,
+    1.0,
+    std::f64::consts::FRAC_1_SQRT_2,
+    1.0,
+    std::f64::consts::FRAC_1_SQRT_2,
+    1.0,
+];
+const MITER_CIRCLE_KNOTS: [f64; 12] = [0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0];
+
+fn build_mitered_pipe(rail: &Curve, radius: f64, options: &PipeOptions) -> OpsResult<Brep> {
+    let Curve::Polyline(polyline) = rail else {
+        return Err(OpsError::new("pipe.miter", "miter 只支持 Polyline rail"));
+    };
+    if !radius.is_finite() || radius <= 0.0 {
+        return Err(OpsError::new(
+            "pipe.radius",
+            format!("管道半径必须是有限正数，实际 {radius}"),
+        ));
+    }
+    if !options.tolerance.is_finite() || options.tolerance <= 0.0 {
+        return Err(OpsError::new(
+            "pipe.tolerance",
+            format!("管道容差必须是有限正数，实际 {}", options.tolerance),
+        ));
+    }
+    let end_radius = options.radius_end.unwrap_or(radius);
+    let scale = crate::construct::curve_scale(rail)?.max(radius).max(1.0);
+    let tolerance = options.tolerance.max(scale * 1e-9);
+    if (end_radius - radius).abs() > tolerance {
+        return Err(OpsError::new(
+            "pipe.miter-radius",
+            format!(
+                "miter 折线管道只支持等半径（radius {radius} vs radius_end {end_radius}）；渐变半径请拆成多段"
+            ),
+        ));
+    }
+
+    let mut points = Vec::with_capacity(polyline.points.len());
+    for point in crate::construct::polyline_points(polyline) {
+        if points
+            .last()
+            .map_or(true, |last: &Point3| last.distance_to(point) > tolerance)
+        {
+            points.push(point);
+        }
+    }
+    if polyline.closed
+        || points
+            .first()
+            .zip(points.last())
+            .is_some_and(|(first, last)| first.distance_to(*last) <= tolerance)
+    {
+        return Err(OpsError::new(
+            "pipe.miter-closed",
+            "miter 管道只支持开放折线；闭合折线请在接缝处显式断开或改用 NURBS/Arc rail",
+        ));
+    }
+    if points.len() < 3 {
+        return Err(OpsError::new(
+            "pipe.miter-short",
+            format!(
+                "miter 管道至少需要 3 个折点（2 段）；实际去重后 {} 个点",
+                points.len()
+            ),
+        ));
+    }
+    let segment_count = points.len() - 1;
+    let mut directions = Vec::with_capacity(segment_count);
+    let mut lengths = Vec::with_capacity(segment_count);
+    for pair in points.windows(2) {
+        let vector = pair[1] - pair[0];
+        let length = vector.length();
+        if length <= tolerance {
+            return Err(OpsError::new(
+                "pipe.rail-degenerate",
+                "折线存在长度为零的段，无法构造 miter 管道",
+            ));
+        }
+        lengths.push(length);
+        directions.push(vector / length);
+    }
+
+    // 内折点的斜接平面：法向 = 两段方向的角平分线；b = cos(转角/2)。
+    let mut joint_normals = Vec::with_capacity(segment_count.saturating_sub(1));
+    let mut joint_cosines = Vec::with_capacity(segment_count.saturating_sub(1));
+    for index in 1..segment_count {
+        let sum = directions[index - 1] + directions[index];
+        let sum_length = sum.length();
+        if sum_length <= 1e-9 {
+            return Err(OpsError::new(
+                "pipe.miter-degenerate",
+                format!("折点 {index} 处两段接近反向（角平分线退化），无法构造斜接平面"),
+            ));
+        }
+        let normal = sum / sum_length;
+        let cosine = directions[index - 1].dot(normal);
+        if cosine <= 1e-9 {
+            return Err(OpsError::new(
+                "pipe.miter-degenerate",
+                format!("折点 {index} 处斜接平面与管轴夹角过于接近 90°，斜接退化"),
+            ));
+        }
+        joint_normals.push(normal);
+        joint_cosines.push(cosine);
+    }
+
+    // 逐段构造。x_axis 由上一折点的斜接椭圆接缝点决定，保证相邻面共享 seam 顶点。
+    let mut segments: Vec<MiterSegment> = Vec::with_capacity(segment_count);
+    let mut start_vertices: Vec<Point3> = Vec::with_capacity(segment_count);
+    let mut end_vertices: Vec<Point3> = Vec::with_capacity(segment_count);
+    let mut x_axis = arbitrary_perpendicular(directions[0]);
+    for index in 0..segment_count {
+        let origin = points[index];
+        let axis = directions[index];
+        let y_axis = axis
+            .cross(x_axis)
+            .normalized()
+            .ok_or_else(|| OpsError::new("pipe.miter", "miter 段径向基退化（x 轴与管轴平行）"))?;
+        let (start_cos, start_sin) = if index == 0 {
+            (0.0, 0.0)
+        } else {
+            let normal = joint_normals[index - 1];
+            let cosine = joint_cosines[index - 1];
+            (
+                -radius * x_axis.dot(normal) / cosine,
+                -radius * y_axis.dot(normal) / cosine,
+            )
+        };
+        let (end_cos, end_sin) = if index + 1 < segment_count {
+            let normal = joint_normals[index];
+            let cosine = joint_cosines[index];
+            (
+                -radius * x_axis.dot(normal) / cosine,
+                -radius * y_axis.dot(normal) / cosine,
+            )
+        } else {
+            (0.0, 0.0)
+        };
+        let segment = MiterSegment {
+            origin,
+            axis,
+            x_axis,
+            y_axis,
+            radius,
+            length: lengths[index],
+            start_cos,
+            start_sin,
+            end_cos,
+            end_sin,
+        };
+        // 斜接过短：两端平面在某个 u 上相交（v_end <= v_start）。
+        for sample in 0..=64 {
+            let u = TAU * sample as f64 / 64.0;
+            let start = segment.start_cos * u.cos() + segment.start_sin * u.sin();
+            let end = segment.length + segment.end_cos * u.cos() + segment.end_sin * u.sin();
+            if !start.is_finite() || !end.is_finite() || end - start <= tolerance * 10.0 {
+                return Err(OpsError::new(
+                    "pipe.miter-short",
+                    format!(
+                        "miter 段 {index} 过短：斜接面在 u={u:.4} 处相交（v_end - v_start = {}）",
+                        end - start
+                    ),
+                ));
+            }
+        }
+        let start_vertex = segment.start_point(0.0);
+        let end_vertex = segment.end_point(0.0);
+        if let Some(previous) = end_vertices.last() {
+            if previous.distance_to(start_vertex) > tolerance * 10.0 {
+                return Err(OpsError::new(
+                    "pipe.miter",
+                    format!(
+                        "miter 段 {index} 的接缝点与前一段终点不一致（{} vs {}）",
+                        previous, start_vertex
+                    ),
+                ));
+            }
+        }
+        start_vertices.push(start_vertex);
+        end_vertices.push(end_vertex);
+        segments.push(segment);
+
+        if index + 1 < segment_count {
+            let next_origin = points[index + 1];
+            let relative = end_vertex - next_origin;
+            let next_axis = directions[index + 1];
+            let radial = relative - next_axis * relative.dot(next_axis);
+            let radial_length = radial.length();
+            if (radial_length - radius).abs() > tolerance * 10.0 || radial_length <= tolerance {
+                return Err(OpsError::new(
+                    "pipe.miter",
+                    format!(
+                        "折点 {} 的斜接椭圆接缝点径向长度 {radial_length} 与管半径 {radius} 不一致",
+                        index + 1
+                    ),
+                ));
+            }
+            x_axis = radial / radial_length;
+        }
+    }
+
+    // 组装拓扑。曲面/边/顶点。
+    let mut builder = Builder::new();
+    let mut surface_indices = Vec::with_capacity(segment_count);
+    for segment in &segments {
+        surface_indices.push(builder.add_surface(Surface::Nurbs(segment.surface())));
+    }
+    let start_curve = {
+        let curve = Curve::Nurbs(segments[0].boundary_curve(0.0));
+        builder.add_curve(curve)
+    };
+    let end_curve = {
+        let curve = Curve::Nurbs(segments[segment_count - 1].boundary_curve(1.0));
+        builder.add_curve(curve)
+    };
+    let mut joint_curves = Vec::with_capacity(segment_count.saturating_sub(1));
+    for segment in segments.iter().take(segment_count.saturating_sub(1)) {
+        let curve = Curve::Nurbs(segment.boundary_curve(1.0));
+        joint_curves.push(builder.add_curve(curve));
+    }
+    let start_circle_vertex = builder.add_vertex(start_vertices[0]);
+    let end_circle_vertex = builder.add_vertex(end_vertices[segment_count - 1]);
+    let mut joint_vertices = Vec::with_capacity(joint_curves.len());
+    for segment in segments.iter().take(segment_count.saturating_sub(1)) {
+        joint_vertices.push(builder.add_vertex(segment.end_point(0.0)));
+    }
+    let start_edge = builder.add_edge(start_curve, start_circle_vertex, start_circle_vertex);
+    let end_edge = builder.add_edge(end_curve, end_circle_vertex, end_circle_vertex);
+    let mut joint_edges = Vec::with_capacity(joint_curves.len());
+    for (index, curve) in joint_curves.iter().enumerate() {
+        let vertex = joint_vertices[index];
+        joint_edges.push(builder.add_edge(*curve, vertex, vertex));
+    }
+
+    // 每个直段的 4 条 trim：起点截面、u=4 seam、终点截面、u=0 seam。
+    let mut face_indices = Vec::with_capacity(segment_count + 2);
+    for index in 0..segment_count {
+        let start_edge_index = if index == 0 {
+            start_edge
+        } else {
+            joint_edges[index - 1]
+        };
+        let end_edge_index = if index + 1 < segment_count {
+            joint_edges[index]
+        } else {
+            end_edge
+        };
+        let seam_start_vertex = if index == 0 {
+            start_circle_vertex
+        } else {
+            joint_vertices[index - 1]
+        };
+        let seam_end_vertex = if index + 1 < segment_count {
+            joint_vertices[index]
+        } else {
+            end_circle_vertex
+        };
+        let seam_curve = builder.add_curve(Curve::Line(LineCurve {
+            reversed: false,
+            start: start_vertices[index],
+            end: end_vertices[index],
+        }));
+        let seam_edge = builder.add_edge(seam_curve, seam_start_vertex, seam_end_vertex);
+
+        let start_uv = builder.add_curve(uv_line([0.0, 0.0], [4.0, 0.0]));
+        let top_uv = builder.add_curve(uv_line([4.0, 0.0], [4.0, 1.0]));
+        let end_uv = builder.add_curve(uv_line([4.0, 1.0], [0.0, 1.0]));
+        let bottom_uv = builder.add_curve(uv_line([0.0, 1.0], [0.0, 0.0]));
+        let trims = vec![
+            builder.add_trim(start_uv, start_edge_index, false),
+            builder.add_trim(top_uv, seam_edge, false),
+            builder.add_trim(end_uv, end_edge_index, true),
+            builder.add_trim(bottom_uv, seam_edge, true),
+        ];
+        let loop_index = builder.add_loop(LoopKind::Outer, trims);
+        let face = builder.add_face(surface_indices[index], vec![loop_index]);
+        builder.set_natural_domain(face, NaturalDomain::new([0.0, 4.0], [0.0, 1.0]));
+        face_indices.push(face);
+    }
+
+    if options.caps {
+        // 起点平面盖：法向 -axis、x 轴取该段径向基；pcurve 圆弧逆时针。
+        let start_plane = PlaneSurface {
+            origin: points[0],
+            normal: -directions[0],
+            x_axis: segments[0].x_axis,
+        };
+        let start_plane_index = builder.add_surface(Surface::Plane(start_plane));
+        let start_arc = builder.add_curve(Curve::Arc(ArcCurve {
+            reversed: false,
+            center: Point3::ORIGIN,
+            radius,
+            normal: Vec3::Z,
+            x_axis: Vec3::X,
+            start_angle: 0.0,
+            end_angle: TAU,
+        }));
+        let start_trim = builder.add_trim(start_arc, start_edge, true);
+        let start_loop = builder.add_loop(LoopKind::Outer, vec![start_trim]);
+        let start_face = builder.add_face(start_plane_index, vec![start_loop]);
+        builder.set_natural_domain(
+            start_face,
+            NaturalDomain::new([-radius, radius], [-radius, radius]),
+        );
+        face_indices.push(start_face);
+
+        let last = segment_count - 1;
+        let end_plane = PlaneSurface {
+            origin: points[segment_count],
+            normal: directions[last],
+            x_axis: segments[last].x_axis,
+        };
+        let end_plane_index = builder.add_surface(Surface::Plane(end_plane));
+        let end_arc = builder.add_curve(Curve::Arc(ArcCurve {
+            reversed: false,
+            center: Point3::ORIGIN,
+            radius,
+            normal: Vec3::Z,
+            x_axis: Vec3::X,
+            start_angle: 0.0,
+            end_angle: TAU,
+        }));
+        let end_trim = builder.add_trim(end_arc, end_edge, false);
+        let end_loop = builder.add_loop(LoopKind::Outer, vec![end_trim]);
+        let end_face = builder.add_face(end_plane_index, vec![end_loop]);
+        builder.set_natural_domain(
+            end_face,
+            NaturalDomain::new([-radius, radius], [-radius, radius]),
+        );
+        face_indices.push(end_face);
+    }
+
+    let mut brep = builder.finish();
+    if options.caps {
+        brep.shells.push(Shell {
+            faces: face_indices,
+            closed: true,
+        });
+        brep.flags.closed = true;
+        brep.flags.solid = true;
+        validate_solid(&brep, "pipe")?;
+    } else {
+        validate_constructed(&brep, "pipe")?;
+    }
+    Ok(brep)
 }
 
 /// 曲线类型级退化检查（不替代求值；只拦结构上不可能构造的 rail）。

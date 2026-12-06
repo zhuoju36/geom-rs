@@ -11,6 +11,13 @@
 //! - [`face_area`]：平面/圆柱走解析（Green 公式 / `R·ΔuΔv`），其它曲面走
 //!   参数多边形耳切 + Gauss 数值积分。
 //!
+//! ## M6.1 沿方向投影
+//!
+//! [`project_curve_to_surface_along`] 与最近点投影并列：对每个曲线点求
+//! `S(u, v) = C(t) + s·direction`（解析曲面闭式二次求根；圆环/NURBS/旋转/
+//! 拉伸曲面参数三角化 + 3×3 Newton），返回 UV 曲线/点、有符号距离与残差；
+//! 无交 / 相切 / 多解 / 平行 / 重合均显式（错误码或 `tangent`/warning）。
+//!
 //! 限制：UV 环不能跨周期 seam（会得到不连续参数多边形）；解析反解假定
 //! 曲面轴/参考轴在数值上正交（与 `geom-nurbs` 的解析参数化一致）。
 
@@ -23,10 +30,10 @@ use geom_core::{Curve, Surface};
 use geom_nurbs::curve_surface::{
     intersect_curve_surface_report, CurveSurfaceHit, IntersectOptions,
 };
-use geom_nurbs::surface::{normalize_parameters, surface_domain};
+use geom_nurbs::surface::{is_periodic, normalize_parameters, surface_domain};
 use geom_nurbs::{evaluate_any, evaluate_surface, surface_derivatives, to_nurbs};
 
-use crate::construct::{gauss4, gauss8};
+use crate::construct::{curve_scale, gauss4, gauss8};
 use crate::error::{OpsError, OpsResult};
 use crate::uv::{
     clean_polygon, dedupe_polygon, distance, distance_point_segment, point3_to_uv, polygon_area,
@@ -632,6 +639,961 @@ pub fn project_curve_to_surface(
     })
 }
 
+/* ───────────────────────── 沿方向投影（M6.1） ───────────────────────── */
+
+/// 沿方向投影选项。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AlongProjectionOptions {
+    /// 允许的最大 3D 残差 `|S(u, v) - (C(t) + s·direction)|`。
+    pub tolerance: f64,
+    /// 输出 UV 折线的弦高（参数平面单位）。
+    pub chord_tolerance: f64,
+    /// 数值反解的参数收敛容差。
+    pub parameter_tolerance: f64,
+    /// 数值反解最大迭代次数。
+    pub max_iterations: usize,
+    /// 曲线初始采样：每个非零结点区间均分数（>= 2）。
+    pub samples: usize,
+    /// 数值曲面（NURBS/旋转/拉伸/圆环）的 u/v 三角化网格采样数（>= 4）。
+    pub grid_samples: usize,
+    /// 同一曲线点有多个解时是否报错（默认取 `|distance|` 最小分支并 warning）。
+    pub require_unique: bool,
+    /// 是否要求横截（相切解报错；默认只标记 `tangent` 并 warning）。
+    pub require_transverse: bool,
+}
+
+impl Default for AlongProjectionOptions {
+    fn default() -> Self {
+        Self {
+            tolerance: 1e-7,
+            chord_tolerance: 1e-6,
+            parameter_tolerance: 1e-12,
+            max_iterations: 64,
+            samples: 8,
+            grid_samples: 16,
+            require_unique: false,
+            require_transverse: false,
+        }
+    }
+}
+
+/// 沿方向投影的一个解。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AlongProjectionHit {
+    /// 曲面上的命中点 `S(u, v)`。
+    pub point: Point3,
+    pub u: f64,
+    pub v: f64,
+    /// `S(u, v) = C(t) + distance·direction` 中的有符号距离。
+    pub distance: f64,
+    /// `|S(u, v) - (C(t) + distance·direction)|`。
+    pub residual: f64,
+    /// 该解是否相切（方向与曲面法向近似垂直）。
+    pub tangent: bool,
+}
+
+/// 一个曲线采样点的沿方向投影结果。
+#[derive(Clone, Debug, PartialEq)]
+pub struct AlongProjectionSample {
+    /// 曲线自然参数。
+    pub parameter: f64,
+    /// 曲线上的点 `C(t)`。
+    pub curve_point: Point3,
+    /// 按 `|distance|` 升序的全部解；无解时为空。
+    pub hits: Vec<AlongProjectionHit>,
+    /// 选中的分支下标（`hits` 为空时无意义）。
+    pub selected: usize,
+}
+
+impl AlongProjectionSample {
+    /// 选中分支（无解时 `None`）。
+    pub fn selected_hit(&self) -> Option<&AlongProjectionHit> {
+        self.hits.get(self.selected)
+    }
+}
+
+/// 沿给定方向把曲线投影到曲面参数域的报告。
+#[derive(Clone, Debug, PartialEq)]
+pub struct AlongProjectionReport {
+    /// 按曲线参数升序。
+    pub samples: Vec<AlongProjectionSample>,
+    /// 所有解的最大 3D 残差。
+    pub max_residual: f64,
+    /// 可读说明（多解、相切、分支跳变等）。
+    pub warnings: Vec<String>,
+}
+
+impl AlongProjectionReport {
+    /// 选中分支的 UV 点列。
+    pub fn uv_points(&self) -> Vec<Uv> {
+        self.samples
+            .iter()
+            .filter_map(|sample| sample.selected_hit().map(|hit| [hit.u, hit.v]))
+            .collect()
+    }
+
+    /// 选中分支的 UV 折线曲线（2D 坐标存在 `(x, y)`、`z = 0`）。
+    pub fn uv_curve(&self) -> OpsResult<Curve> {
+        let points: Vec<Point3> = self.uv_points().into_iter().map(uv_to_point3).collect();
+        if points.len() < 2 {
+            return Err(OpsError::new(
+                "project.uv-curve",
+                "沿方向投影的 UV 点数少于 2，无法构造 UV 曲线",
+            ));
+        }
+        let closed = points[0].distance_to(*points.last().unwrap()) <= 1e-9;
+        let mut points = points;
+        if closed && points.len() > 2 {
+            points.pop();
+        }
+        Ok(Curve::Polyline(PolylineCurve {
+            reversed: false,
+            points,
+            closed,
+        }))
+    }
+}
+
+/// 沿 `direction` 把曲线投影到曲面：对每个曲线点求解
+/// `S(u, v) = C(t) + s·direction`，返回 UV 曲线/点与残差。
+///
+/// - 解析曲面（plane/cylinder/cone/sphere）用闭式二次方程求根；
+/// - 圆环/NURBS/旋转/拉伸曲面用参数网格三角化 + 3×3 Newton 反解；
+/// - 无交 → `project.no-intersection`；相切标记 `tangent` 并 warning
+///   （`require_transverse` 时 `project.tangent`）；多解取 `|distance|` 最小
+///   分支并 warning（`require_unique` 时 `project.multiple-solutions`）；
+/// - 残差超过 `options.tolerance` → `project.residual`。
+pub fn project_curve_to_surface_along(
+    curve: &Curve,
+    surface: &Surface,
+    direction: Vec3,
+    options: &AlongProjectionOptions,
+) -> OpsResult<AlongProjectionReport> {
+    if !direction.is_finite() || direction.length_squared() <= 0.0 {
+        return Err(OpsError::new(
+            "project.direction",
+            "沿方向投影的 direction 必须是有限非零向量",
+        ));
+    }
+    if !options.tolerance.is_finite() || options.tolerance < 0.0 {
+        return Err(OpsError::new(
+            "project.tolerance",
+            format!("投影容差必须是非负有限数，实际为 {}", options.tolerance),
+        ));
+    }
+    if !options.chord_tolerance.is_finite() || options.chord_tolerance <= 0.0 {
+        return Err(OpsError::new(
+            "project.chord-tolerance",
+            format!(
+                "UV 弦高容差必须是有限正数，实际为 {}",
+                options.chord_tolerance
+            ),
+        ));
+    }
+    if options.samples < 2 {
+        return Err(OpsError::new(
+            "project.samples",
+            format!("曲线采样数至少为 2，实际为 {}", options.samples),
+        ));
+    }
+    let direction = direction
+        .normalized()
+        .ok_or_else(|| OpsError::new("project.direction", "direction 归一化失败（零向量）"))?;
+
+    let nurbs = to_nurbs(curve)?;
+    let parameters = projection_parameters(&nurbs, options.samples)?;
+    if parameters.len() < 2 {
+        return Err(OpsError::new(
+            "project.curve",
+            "曲线采样后少于 2 个点，无法沿方向投影",
+        ));
+    }
+    let numeric = AlongNumericData::new(surface, options.grid_samples)?;
+
+    let mut initial: Vec<AlongProjectionSample> = Vec::with_capacity(parameters.len());
+    for parameter in &parameters {
+        let curve_point = geom_nurbs::evaluate(&nurbs, *parameter)?;
+        let hits = solve_along_sample(surface, numeric.as_ref(), curve_point, direction, options)?;
+        initial.push(AlongProjectionSample {
+            parameter: *parameter,
+            curve_point,
+            hits,
+            selected: 0,
+        });
+    }
+    let mut refined: Vec<AlongProjectionSample> = Vec::with_capacity(initial.len() * 2);
+    refined.push(initial[0].clone());
+    for pair in initial.windows(2) {
+        refine_along_interval(
+            &nurbs,
+            surface,
+            numeric.as_ref(),
+            direction,
+            &pair[0],
+            &pair[1],
+            options.chord_tolerance.max(1e-12),
+            0,
+            options,
+            &mut refined,
+        )?;
+    }
+
+    // 明确无交 / 多解 / 相切 / 残差。
+    let mut missing = Vec::new();
+    let mut multiple = Vec::new();
+    let mut tangent_count = 0usize;
+    for sample in &refined {
+        if sample.hits.is_empty() {
+            missing.push(sample.parameter);
+        } else {
+            if sample.hits.len() > 1 {
+                multiple.push(sample.parameter);
+            }
+            if sample.selected_hit().is_some_and(|hit| hit.tangent) {
+                tangent_count += 1;
+            }
+        }
+    }
+    if !missing.is_empty() {
+        return Err(OpsError::new(
+            "project.no-intersection",
+            format!(
+                "沿方向投影无交点：{} 个曲线采样点未命中曲面（首个参数 {:.6e}）",
+                missing.len(),
+                missing[0]
+            ),
+        ));
+    }
+    if options.require_unique && !multiple.is_empty() {
+        return Err(OpsError::new(
+            "project.multiple-solutions",
+            format!(
+                "沿方向投影存在多解：{} 个采样点有多于 1 个交点（首个参数 {:.6e}），require_unique 要求唯一解",
+                multiple.len(),
+                multiple[0]
+            ),
+        ));
+    }
+    let mut warnings = Vec::new();
+    if !multiple.is_empty() {
+        warnings.push(format!(
+            "沿方向投影存在多解：{} 个采样点有多个交点，已取 |distance| 最小分支",
+            multiple.len()
+        ));
+    }
+    if tangent_count > 0 {
+        if options.require_transverse {
+            return Err(OpsError::new(
+                "project.tangent",
+                format!("沿方向投影存在 {tangent_count} 个相切采样点，require_transverse 要求横截"),
+            ));
+        }
+        warnings.push(format!(
+            "沿方向投影存在 {tangent_count} 个相切采样点（方向与曲面法向近似垂直）"
+        ));
+    }
+
+    let mut max_residual = 0.0_f64;
+    for sample in &refined {
+        for hit in &sample.hits {
+            max_residual = max_residual.max(hit.residual);
+        }
+    }
+    let scale = curve_scale(curve)?.max(1.0);
+    let residual_tolerance = options.tolerance.max(scale * 1e-12);
+    if max_residual > residual_tolerance {
+        return Err(OpsError::new(
+            "project.residual",
+            format!(
+                "沿方向投影残差 {max_residual} 超过容差 {residual_tolerance}（反解未收敛，拒绝伪造交点）"
+            ),
+        ));
+    }
+    // 分支跳变（选中分支在相邻采样点之间 UV 距离过大）显式 warning。
+    let mut jumps = 0usize;
+    for pair in refined.windows(2) {
+        let (Some(first), Some(second)) = (pair[0].selected_hit(), pair[1].selected_hit()) else {
+            continue;
+        };
+        if distance([first.u, first.v], [second.u, second.v]) > PI {
+            jumps += 1;
+        }
+    }
+    if jumps > 0 {
+        warnings.push(format!(
+            "选中分支在 {jumps} 处相邻采样点之间发生 UV 跳变（可能是周期 seam/多解分支切换）"
+        ));
+    }
+
+    Ok(AlongProjectionReport {
+        samples: refined,
+        max_residual,
+        warnings,
+    })
+}
+
+fn solve_along_sample(
+    surface: &Surface,
+    numeric: Option<&AlongNumericData>,
+    curve_point: Point3,
+    direction: Vec3,
+    options: &AlongProjectionOptions,
+) -> OpsResult<Vec<AlongProjectionHit>> {
+    if let Some(hits) = analytic_along_hits(surface, curve_point, direction, options)? {
+        return Ok(hits);
+    }
+    let data = numeric.ok_or_else(|| {
+        OpsError::new(
+            "project.unsupported",
+            format!("曲面 {} 没有对应的沿方向投影实现", surface.kind()),
+        )
+    })?;
+    data.hits(surface, curve_point, direction, options)
+}
+
+fn analytic_along_hits(
+    surface: &Surface,
+    curve_point: Point3,
+    direction: Vec3,
+    options: &AlongProjectionOptions,
+) -> OpsResult<Option<Vec<AlongProjectionHit>>> {
+    match surface {
+        Surface::Plane(plane) => Ok(Some(plane_along_hits(
+            surface,
+            plane,
+            curve_point,
+            direction,
+            options,
+        )?)),
+        Surface::Cylinder(cylinder) => Ok(Some(cylinder_along_hits(
+            surface,
+            cylinder,
+            curve_point,
+            direction,
+            options,
+        )?)),
+        Surface::Sphere(sphere) => Ok(Some(sphere_along_hits(
+            surface,
+            sphere,
+            curve_point,
+            direction,
+            options,
+        )?)),
+        Surface::Cone(cone) => Ok(Some(cone_along_hits(
+            surface,
+            cone,
+            curve_point,
+            direction,
+            options,
+        )?)),
+        _ => Ok(None),
+    }
+}
+
+fn plane_along_hits(
+    surface: &Surface,
+    plane: &geom_core::surface::PlaneSurface,
+    curve_point: Point3,
+    direction: Vec3,
+    options: &AlongProjectionOptions,
+) -> OpsResult<Vec<AlongProjectionHit>> {
+    let normal = plane.normal.normalized().ok_or_else(|| {
+        OpsError::new("project.plane", "平面法向退化（长度为 0），无法沿方向投影")
+    })?;
+    let offset = (plane.origin - curve_point).dot(normal);
+    if offset.abs() <= options.tolerance {
+        return Err(OpsError::new(
+            "project.coincident",
+            "曲线点落在平面上：沿方向投影有无限多解，拒绝伪造 UV",
+        ));
+    }
+    let denominator = direction.dot(normal);
+    if denominator.abs() <= 1e-12 {
+        return Err(OpsError::new(
+            "project.parallel",
+            "投影方向与平面平行，曲线与曲面没有唯一交点",
+        ));
+    }
+    let distance_along = offset / denominator;
+    let (u, v) = analytic_parameters(surface, curve_point + direction * distance_along)?
+        .ok_or_else(|| OpsError::new("project.plane", "平面上命中点反解参数失败"))?;
+    Ok(vec![along_hit_from_uv(
+        surface,
+        curve_point,
+        direction,
+        u,
+        v,
+        false,
+        options,
+    )?])
+}
+
+fn cylinder_along_hits(
+    surface: &Surface,
+    cylinder: &geom_core::surface::CylinderSurface,
+    curve_point: Point3,
+    direction: Vec3,
+    options: &AlongProjectionOptions,
+) -> OpsResult<Vec<AlongProjectionHit>> {
+    let axis = unit(cylinder.axis, "project.cylinder")?;
+    let x_axis = unit(cylinder.x_axis, "project.cylinder")?;
+    let y_axis = axis.cross(x_axis);
+    let relative = curve_point - cylinder.origin;
+    let radial = relative - axis * relative.dot(axis);
+    let direction_radial = direction - axis * direction.dot(axis);
+    let a = direction_radial.dot(direction_radial);
+    let b = 2.0 * direction_radial.dot(radial);
+    let c = radial.dot(radial) - cylinder.radius * cylinder.radius;
+    if a <= 1e-24 {
+        // 射线平行轴：整条射线在柱面上或不在柱面上。
+        if (radial.length() - cylinder.radius).abs() <= options.tolerance {
+            return Err(OpsError::new(
+                "project.coincident",
+                "投影方向与圆柱轴平行且曲线点落在柱面上：沿方向投影有无限多解",
+            ));
+        }
+        return Ok(Vec::new());
+    }
+    let Some((first, second, tangent_root)) = quadratic_roots(a, b, c) else {
+        return Ok(Vec::new());
+    };
+    let mut hits = Vec::new();
+    for (distance_along, tangent) in [
+        (first, tangent_root),
+        (second, tangent_root && first == second),
+    ] {
+        let hit_point = curve_point + direction * distance_along;
+        let Some((u, v)) = analytic_parameters(surface, hit_point)? else {
+            continue;
+        };
+        let (u, v) = normalize_parameters(surface, u, v);
+        hits.push(along_hit_from_uv(
+            surface,
+            curve_point,
+            direction,
+            u,
+            v,
+            tangent,
+            options,
+        )?);
+    }
+    let _ = y_axis;
+    Ok(dedupe_along_hits(hits, options.tolerance))
+}
+
+fn sphere_along_hits(
+    surface: &Surface,
+    sphere: &geom_core::surface::SphereSurface,
+    curve_point: Point3,
+    direction: Vec3,
+    options: &AlongProjectionOptions,
+) -> OpsResult<Vec<AlongProjectionHit>> {
+    let relative = curve_point - sphere.center;
+    let a = direction.dot(direction);
+    let b = 2.0 * direction.dot(relative);
+    let c = relative.dot(relative) - sphere.radius * sphere.radius;
+    let Some((first, second, tangent_root)) = quadratic_roots(a, b, c) else {
+        return Ok(Vec::new());
+    };
+    let mut hits = Vec::new();
+    for (distance_along, tangent) in [
+        (first, tangent_root),
+        (second, tangent_root && first == second),
+    ] {
+        let hit_point = curve_point + direction * distance_along;
+        let Some((u, v)) = analytic_parameters(surface, hit_point)? else {
+            continue;
+        };
+        let (u, v) = normalize_parameters(surface, u, v);
+        hits.push(along_hit_from_uv(
+            surface,
+            curve_point,
+            direction,
+            u,
+            v,
+            tangent,
+            options,
+        )?);
+    }
+    Ok(dedupe_along_hits(hits, options.tolerance))
+}
+
+fn cone_along_hits(
+    surface: &Surface,
+    cone: &geom_core::surface::ConeSurface,
+    curve_point: Point3,
+    direction: Vec3,
+    options: &AlongProjectionOptions,
+) -> OpsResult<Vec<AlongProjectionHit>> {
+    let axis = unit(cone.axis, "project.cone")?;
+    let cosine = cone.half_angle.cos();
+    if !cosine.is_finite() || cosine.abs() <= 1e-12 {
+        return Err(OpsError::new(
+            "project.cone",
+            format!(
+                "圆锥半顶角 {} 使 cos 半角退化，无法沿方向投影",
+                cone.half_angle
+            ),
+        ));
+    }
+    let inverse_cosine_squared = 1.0 / (cosine * cosine);
+    let relative = curve_point - cone.apex;
+    let a = direction.dot(direction)
+        - inverse_cosine_squared * direction.dot(axis) * direction.dot(axis);
+    let b = 2.0
+        * (relative.dot(direction)
+            - inverse_cosine_squared * relative.dot(axis) * direction.dot(axis));
+    let c =
+        relative.dot(relative) - inverse_cosine_squared * relative.dot(axis) * relative.dot(axis);
+    let Some((first, second, tangent_root)) = quadratic_roots(a, b, c) else {
+        return Ok(Vec::new());
+    };
+    let mut hits = Vec::new();
+    for (distance_along, tangent) in [
+        (first, tangent_root),
+        (second, tangent_root && first == second),
+    ] {
+        let hit_point = curve_point + direction * distance_along;
+        let Some((u, mut v)) = analytic_parameters(surface, hit_point)? else {
+            continue;
+        };
+        // 双叶锥：v < 0 时参数化径向方向与几何径向相反，需把 u 转 π。
+        let mut u = u;
+        if v < 0.0 {
+            u = (u + PI).rem_euclid(TAU);
+        }
+        let (normalized_u, _) = normalize_parameters(surface, u, v);
+        u = normalized_u;
+        if !v.is_finite() {
+            v = 0.0;
+        }
+        hits.push(along_hit_from_uv(
+            surface,
+            curve_point,
+            direction,
+            u,
+            v,
+            tangent,
+            options,
+        )?);
+    }
+    Ok(dedupe_along_hits(hits, options.tolerance))
+}
+
+fn along_hit_from_uv(
+    surface: &Surface,
+    curve_point: Point3,
+    direction: Vec3,
+    u: f64,
+    v: f64,
+    tangent_hint: bool,
+    options: &AlongProjectionOptions,
+) -> OpsResult<AlongProjectionHit> {
+    let point = evaluate_surface(surface, u, v)?;
+    let distance_along = (point - curve_point).dot(direction);
+    let projected = curve_point + direction * distance_along;
+    let residual = point.distance_to(projected);
+    let tangent = tangent_hint || surface_is_tangent(surface, u, v, direction)?;
+    let _ = options;
+    Ok(AlongProjectionHit {
+        point,
+        u,
+        v,
+        distance: distance_along,
+        residual,
+        tangent,
+    })
+}
+
+fn surface_is_tangent(surface: &Surface, u: f64, v: f64, direction: Vec3) -> OpsResult<bool> {
+    let partials = surface_derivatives(surface, u, v)?;
+    let normal = partials.du.cross(partials.dv);
+    match normal.normalized() {
+        Some(unit) => Ok(unit.dot(direction).abs() <= 1e-6),
+        None => Ok(true),
+    }
+}
+
+fn dedupe_along_hits(mut hits: Vec<AlongProjectionHit>, tolerance: f64) -> Vec<AlongProjectionHit> {
+    hits.sort_by(|first, second| {
+        first
+            .distance
+            .abs()
+            .partial_cmp(&second.distance.abs())
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let mut unique: Vec<AlongProjectionHit> = Vec::with_capacity(hits.len());
+    for hit in hits {
+        if unique.iter().any(|existing| {
+            existing.point.distance_to(hit.point) <= tolerance.max(1e-12)
+                || ((existing.u - hit.u).abs() <= 1e-9 && (existing.v - hit.v).abs() <= 1e-9)
+        }) {
+            continue;
+        }
+        unique.push(hit);
+    }
+    unique
+}
+
+/// 二次方程求根：返回 `(root1, root2, discriminant≈0)`；无实根返回 `None`。
+fn quadratic_roots(a: f64, b: f64, c: f64) -> Option<(f64, f64, bool)> {
+    let scale = a.abs().max(b.abs()).max(c.abs()).max(1e-30);
+    if a.abs() <= 1e-14 * scale {
+        if b.abs() <= 1e-14 * scale {
+            return None;
+        }
+        let root = -c / b;
+        return Some((root, root, false));
+    }
+    let discriminant = b * b - 4.0 * a * c;
+    let discriminant_scale = (b * b).max((4.0 * a * c).abs()).max(1e-30);
+    if discriminant < -1e-12 * discriminant_scale {
+        return None;
+    }
+    if discriminant <= 1e-12 * discriminant_scale {
+        let root = -b / (2.0 * a);
+        return Some((root, root, true));
+    }
+    let square_root = discriminant.sqrt();
+    let first = (-b - square_root) / (2.0 * a);
+    let second = (-b + square_root) / (2.0 * a);
+    if first <= second {
+        Some((first, second, false))
+    } else {
+        Some((second, first, false))
+    }
+}
+
+/// 数值曲面三角化数据：用于球面/NURBS/旋转/拉伸/圆环的射线求交种子。
+struct AlongNumericData {
+    domain: ([f64; 2], [f64; 2]),
+    periodic: (bool, bool),
+    triangles: Vec<([Point3; 3], [Uv; 3])>,
+}
+
+impl AlongNumericData {
+    fn new(surface: &Surface, grid_samples: usize) -> OpsResult<Option<Self>> {
+        if matches!(
+            surface,
+            Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_)
+        ) {
+            return Ok(None);
+        }
+        let (u_range, v_range) = surface_domain(surface).ok_or_else(|| {
+            OpsError::new(
+                "project.surface-domain",
+                format!("曲面 {} 没有可用的参数域，无法数值三角化", surface.kind()),
+            )
+        })?;
+        if !u_range[0].is_finite()
+            || !u_range[1].is_finite()
+            || !v_range[0].is_finite()
+            || !v_range[1].is_finite()
+            || u_range[1] <= u_range[0]
+            || v_range[1] <= v_range[0]
+        {
+            return Err(OpsError::new(
+                "project.surface-domain",
+                format!(
+                    "曲面 {} 的参数域非法/无界（u={u_range:?}, v={v_range:?}），沿方向数值投影需要有限参数域",
+                    surface.kind()
+                ),
+            ));
+        }
+        let grid = grid_samples.clamp(4, 64);
+        let mut corners: Vec<Vec<(Point3, Uv)>> = Vec::with_capacity(grid + 1);
+        for index_u in 0..=grid {
+            let u = u_range[0] + (u_range[1] - u_range[0]) * index_u as f64 / grid as f64;
+            let mut row = Vec::with_capacity(grid + 1);
+            for index_v in 0..=grid {
+                let v = v_range[0] + (v_range[1] - v_range[0]) * index_v as f64 / grid as f64;
+                let point = evaluate_surface(surface, u, v)?;
+                row.push((point, [u, v]));
+            }
+            corners.push(row);
+        }
+        let mut triangles = Vec::with_capacity(2 * grid * grid);
+        for index_u in 0..grid {
+            for index_v in 0..grid {
+                let p00 = corners[index_u][index_v];
+                let p10 = corners[index_u + 1][index_v];
+                let p11 = corners[index_u + 1][index_v + 1];
+                let p01 = corners[index_u][index_v + 1];
+                triangles.push(([p00.0, p10.0, p11.0], [p00.1, p10.1, p11.1]));
+                triangles.push(([p00.0, p11.0, p01.0], [p00.1, p11.1, p01.1]));
+            }
+        }
+        Ok(Some(Self {
+            domain: (u_range, v_range),
+            periodic: is_periodic(surface),
+            triangles,
+        }))
+    }
+
+    fn hits(
+        &self,
+        surface: &Surface,
+        curve_point: Point3,
+        direction: Vec3,
+        options: &AlongProjectionOptions,
+    ) -> OpsResult<Vec<AlongProjectionHit>> {
+        let mut raw: Vec<(f64, f64, f64, f64)> = Vec::new();
+        for (points, uvs) in &self.triangles {
+            let Some((distance_along, barycentric)) = ray_triangle(curve_point, direction, points)
+            else {
+                continue;
+            };
+            let u_seed = barycentric[0] * uvs[0][0]
+                + barycentric[1] * uvs[1][0]
+                + barycentric[2] * uvs[2][0];
+            let v_seed = barycentric[0] * uvs[0][1]
+                + barycentric[1] * uvs[1][1]
+                + barycentric[2] * uvs[2][1];
+            if raw
+                .iter()
+                .any(|existing| (existing.0 - distance_along).abs() <= options.tolerance.max(1e-12))
+            {
+                continue;
+            }
+            raw.push((distance_along, u_seed, v_seed, 0.0));
+            if raw.len() > 64 {
+                break;
+            }
+        }
+        let mut hits = Vec::new();
+        for (distance_along, u_seed, v_seed, _) in raw {
+            let refined = refine_along_hit(
+                surface,
+                curve_point,
+                direction,
+                u_seed,
+                v_seed,
+                distance_along,
+                self.domain,
+                self.periodic,
+                options,
+            )?;
+            if let Some(hit) = refined {
+                hits.push(hit);
+            }
+        }
+        Ok(dedupe_along_hits(hits, options.tolerance.max(1e-12)))
+    }
+}
+
+fn ray_triangle(point: Point3, direction: Vec3, triangle: &[Point3; 3]) -> Option<(f64, [f64; 3])> {
+    let [a, b, c] = *triangle;
+    let edge1 = b - a;
+    let edge2 = c - a;
+    let h = direction.cross(edge2);
+    let determinant = edge1.dot(h);
+    let scale = edge1.length().max(edge2.length()).max(1e-30);
+    if determinant.abs() <= 1e-14 * scale * scale {
+        return None;
+    }
+    let inverse = 1.0 / determinant;
+    let s = point - a;
+    let barycentric_u = s.dot(h) * inverse;
+    if !(-1e-9..=1.0 + 1e-9).contains(&barycentric_u) {
+        return None;
+    }
+    let q = s.cross(edge1);
+    let barycentric_v = direction.dot(q) * inverse;
+    if barycentric_v < -1e-9 || barycentric_u + barycentric_v > 1.0 + 1e-9 {
+        return None;
+    }
+    let distance_along = edge2.dot(q) * inverse;
+    Some((
+        distance_along,
+        [
+            1.0 - barycentric_u - barycentric_v,
+            barycentric_u,
+            barycentric_v,
+        ],
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn refine_along_hit(
+    surface: &Surface,
+    curve_point: Point3,
+    direction: Vec3,
+    u_seed: f64,
+    v_seed: f64,
+    distance_seed: f64,
+    domain: ([f64; 2], [f64; 2]),
+    periodic: (bool, bool),
+    options: &AlongProjectionOptions,
+) -> OpsResult<Option<AlongProjectionHit>> {
+    let mut u = u_seed;
+    let mut v = v_seed;
+    let mut distance_along = distance_seed;
+    let mut best: Option<AlongProjectionHit> = None;
+    let mut best_residual = f64::INFINITY;
+    for _ in 0..options.max_iterations.max(1) {
+        let partials = surface_derivatives(surface, u, v)?;
+        let target = curve_point + direction * distance_along;
+        let residual = partials.point - target;
+        let magnitude = residual.length();
+        if magnitude < best_residual {
+            best_residual = magnitude;
+            let (normalized_u, normalized_v) = normalize_parameters(surface, u, v);
+            best = Some(along_hit_from_uv(
+                surface,
+                curve_point,
+                direction,
+                normalized_u,
+                normalized_v,
+                false,
+                options,
+            )?);
+        }
+        if magnitude <= options.tolerance.max(1e-14) * 0.1 {
+            break;
+        }
+        let matrix = [
+            [partials.du.x, partials.dv.x, -direction.x],
+            [partials.du.y, partials.dv.y, -direction.y],
+            [partials.du.z, partials.dv.z, -direction.z],
+        ];
+        let rhs = [-residual.x, -residual.y, -residual.z];
+        let Some(step) = solve_3x3(matrix, rhs) else {
+            break;
+        };
+        if !step.iter().all(|value| value.is_finite()) {
+            break;
+        }
+        u += step[0];
+        v += step[1];
+        distance_along += step[2];
+        u = wrap_or_clamp(u, domain.0, periodic.0);
+        v = wrap_or_clamp(v, domain.1, periodic.1);
+        let parameter_step = (step[0] / (domain.0[1] - domain.0[0]).abs().max(1e-12))
+            .abs()
+            .max((step[1] / (domain.1[1] - domain.1[0]).abs().max(1e-12)).abs());
+        if parameter_step <= options.parameter_tolerance {
+            break;
+        }
+    }
+    match best {
+        Some(hit) if hit.residual <= options.tolerance.max(1e-9) * 1e3 => Ok(Some(hit)),
+        Some(_) => Ok(None),
+        None => Ok(None),
+    }
+}
+
+/// 三阶线性方程组（部分主元高斯消元）。
+fn solve_3x3(mut matrix: [[f64; 3]; 3], mut rhs: [f64; 3]) -> Option<[f64; 3]> {
+    for column in 0..3 {
+        let mut pivot = column;
+        for row in (column + 1)..3 {
+            if matrix[row][column].abs() > matrix[pivot][column].abs() {
+                pivot = row;
+            }
+        }
+        if matrix[pivot][column].abs() <= 1e-14 {
+            return None;
+        }
+        if pivot != column {
+            matrix.swap(pivot, column);
+            rhs.swap(pivot, column);
+        }
+        let divisor = matrix[column][column];
+        for value in matrix[column].iter_mut().skip(column) {
+            *value /= divisor;
+        }
+        rhs[column] /= divisor;
+        let pivot_row = matrix[column];
+        let pivot_rhs = rhs[column];
+        for row in 0..3 {
+            if row == column {
+                continue;
+            }
+            let factor = matrix[row][column];
+            if factor == 0.0 {
+                continue;
+            }
+            for (value, pivot_value) in matrix[row].iter_mut().zip(pivot_row.iter()) {
+                *value -= factor * pivot_value;
+            }
+            rhs[row] -= factor * pivot_rhs;
+        }
+    }
+    Some(rhs)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn refine_along_interval(
+    nurbs: &geom_core::NurbsCurve,
+    surface: &Surface,
+    numeric: Option<&AlongNumericData>,
+    direction: Vec3,
+    start: &AlongProjectionSample,
+    end: &AlongProjectionSample,
+    tolerance: f64,
+    depth: usize,
+    options: &AlongProjectionOptions,
+    output: &mut Vec<AlongProjectionSample>,
+) -> OpsResult<()> {
+    if depth >= 8 || start.hits.is_empty() || end.hits.is_empty() {
+        output.push(end.clone());
+        return Ok(());
+    }
+    let middle_parameter = 0.5 * (start.parameter + end.parameter);
+    let middle_point = geom_nurbs::evaluate(nurbs, middle_parameter)?;
+    let hits = solve_along_sample(surface, numeric, middle_point, direction, options)?;
+    if hits.is_empty() {
+        output.push(end.clone());
+        return Ok(());
+    }
+    let middle = AlongProjectionSample {
+        parameter: middle_parameter,
+        curve_point: middle_point,
+        hits,
+        selected: 0,
+    };
+    let (Some(start_hit), Some(end_hit), Some(middle_hit)) = (
+        start.selected_hit(),
+        end.selected_hit(),
+        middle.selected_hit(),
+    ) else {
+        output.push(end.clone());
+        return Ok(());
+    };
+    let chord = [
+        0.5 * (start_hit.u + end_hit.u),
+        0.5 * (start_hit.v + end_hit.v),
+    ];
+    if distance([middle_hit.u, middle_hit.v], chord) <= tolerance {
+        output.push(end.clone());
+        return Ok(());
+    }
+    refine_along_interval(
+        nurbs,
+        surface,
+        numeric,
+        direction,
+        start,
+        &middle,
+        tolerance,
+        depth + 1,
+        options,
+        output,
+    )?;
+    refine_along_interval(
+        nurbs,
+        surface,
+        numeric,
+        direction,
+        &middle,
+        end,
+        tolerance,
+        depth + 1,
+        options,
+        output,
+    )
+}
+
 /* ───────────────────────── UV 环提取 ───────────────────────── */
 
 /// 一个面环在 UV 平面的多边形表示。
@@ -781,6 +1743,18 @@ fn trim_uv_points(
     ))
 }
 
+/// 环在 3D 端点意义下是否闭合（忽略 UV 在周期 seam/退化极点处的跳变）。
+fn loop_is_closed_in_3d(brep: &Brep, loop_: &geom_core::Loop, tolerance: f64) -> bool {
+    let (Some(first), Some(last)) = (loop_.trims.first(), loop_.trims.last()) else {
+        return false;
+    };
+    let (Some(start), Some(end)) = (brep.trim_start_point(*first), brep.trim_end_point(*last))
+    else {
+        return false;
+    };
+    start.distance_to(end) <= tolerance
+}
+
 /// 把面的所有环采样成 UV 多边形。
 ///
 /// 环按 trim 顺序拼接，相邻 trim 的重复端点会在 `chord_tolerance` 容差内去掉；
@@ -852,6 +1826,11 @@ pub fn face_uv_loops(
         let gap = distance(points[0], *points.last().unwrap());
         if gap <= tolerance * 10.0 {
             points.pop();
+        } else if loop_is_closed_in_3d(brep, loop_, tolerance * 10.0) {
+            // 周期曲面的退化极点/接缝：3D 上环闭合，但 UV 首末参数相差一个
+            // 参数跨度（如球极在 UV 是一条边、3D 是一个点）。补上首点把退化
+            // 边显式闭合，供面积/体积积分使用。
+            points.push(points[0]);
         } else {
             return Err(OpsError::new(
                 "loop.not-closed",

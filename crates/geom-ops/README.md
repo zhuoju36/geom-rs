@@ -7,6 +7,17 @@
 变换、控制点/节点/权重编辑、trim/延伸/join/split/explode、基础 2D 曲线偏移、
 拉伸/旋转/loft 构造与封盖实体、子对象选择、不可变编辑模型。
 
+## M6.1 状态：一般曲面编辑（已实现）
+
+| API | 行为 |
+|---|---|
+| `offset_surface(surface, distance, &SurfaceOffsetOptions)` / `offset_surface_default` / `offset_surface_report` | 沿曲面法向偏移（正/负）：plane/cylinder/cone/sphere/torus 解析保型（球/柱半径、环管半径、锥顶点与 v 平移）；NURBS/旋转/拉伸采样 + 张量积 B 样条拟合，报告 `max_error`/`is_approximate`；折叠/半径不足/无界域/零距离显式错误；输出单面开放 Brep |
+| `project_curve_to_surface_along(curve, surface, direction, &AlongProjectionOptions)` | 沿方向投影：解析曲面闭式二次求根，圆环/NURBS/旋转/拉伸用参数三角化 + 3×3 Newton；返回 UV 曲线/点、有符号距离、残差；无交/相切/多解/平行/重合显式 |
+| `cap_boundaries`（扩展） | 非平面开口若为周期解析曲面（球面/旋转面）补片，生成曲面盖并复用边界 edge；封盖前清理退化极点 trim、合并重合顶点；其它非平面开口 `cap.unsupported` |
+| `pipe_curve_mitered(rail, radius, &PipeOptions)` | 开放、等半径 Polyline 的 miter 斜接管道：每段精确有理 NURBS 柱面片 + 平面端盖，相邻段共享斜接椭圆；体积 `πr²ΣL`、面积 `2πrΣL+2πr²`；闭合折线/渐变半径/过短/近反向显式错误；`pipe_curve` 默认仍 `pipe.sharp-corner` |
+
+详细语义、公式、误差码与测试见 `docs/m6.1-surface-editing.md`。
+
 ## M4.2 状态：extrude/revolve/loft 构造 + 封盖实体 + 曲线 offset（已实现）
 
 在 M4.1 面编辑与 M3.5 网格之上，新增纯 Rust 的构造几何与平面曲线偏移（不依赖
