@@ -84,3 +84,38 @@ mod tests {
         assert!((value - 2.0).abs() < 1e-14);
     }
 }
+
+#[cfg(test)]
+mod boundary_tests {
+    use super::*;
+
+    #[test]
+    fn zero_order_legendre_is_constant_one() {
+        assert_eq!(legendre(0, 0.3), (1.0, 1.0));
+        assert_eq!(legendre(0, -7.0), (1.0, 1.0));
+    }
+
+    #[test]
+    fn single_node_rule_integrates_constant_exactly() {
+        let nodes = gauss_legendre(1);
+        assert_eq!(nodes.len(), 1);
+        let (node, weight) = nodes[0];
+        assert!(node.abs() < 1e-15, "node = {node}");
+        assert!((weight - 2.0).abs() < 1e-15, "weight = {weight}");
+        // 常数函数在 [a,b] 上的积分 = 常数 × 长度；反向区间符号相反。
+        let value = integrate(&nodes, 0.0, 6.0, |_| 3.0);
+        assert!((value - 18.0).abs() < 1e-12, "value = {value}");
+        let reversed = integrate(&nodes, 6.0, 0.0, |_| 3.0);
+        assert!((reversed + 18.0).abs() < 1e-12, "reversed = {reversed}");
+    }
+
+    #[test]
+    fn three_node_rule_is_exact_for_quintics() {
+        let nodes = gauss_legendre(3);
+        // 5 次多项式（2n-1=5）精确：∫_{-1}^{1} x^5 dx = 0，∫ x^4 = 2/5。
+        let odd = integrate(&nodes, -1.0, 1.0, |x| x.powi(5));
+        assert!(odd.abs() < 1e-14, "odd = {odd}");
+        let even = integrate(&nodes, -1.0, 1.0, |x| x.powi(4));
+        assert!((even - 0.4).abs() < 1e-14, "even = {even}");
+    }
+}
