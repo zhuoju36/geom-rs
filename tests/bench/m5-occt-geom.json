@@ -1,0 +1,132 @@
+{
+  "cases": [
+    {
+      "area": 33.7564669040229,
+      "faces": 19,
+      "id": "box-cyl-r1.2-h1-union",
+      "ms": 31.652494000000004,
+      "naked_edges": 0,
+      "status": "ok",
+      "volume": 12.720246217930786
+    },
+    {
+      "area": 14.831122304392174,
+      "faces": 10,
+      "id": "box-cyl-r1.2-h1-intersection",
+      "ms": 33.900772,
+      "naked_edges": 0,
+      "status": "ok",
+      "volume": 3.803642830845189
+    },
+    {
+      "area": 36.21792816021684,
+      "faces": 12,
+      "id": "box-cyl-r1.2-h1-difference",
+      "ms": 26.744051000000002,
+      "naked_edges": 0,
+      "status": "ok",
+      "volume": 8.196357169154808
+    },
+    {
+      "area": 33.88506204035025,
+      "faces": 8,
+      "id": "box-cyl-r0.6-h2.5-union",
+      "ms": 8.852250000000002,
+      "naked_edges": 0,
+      "status": "ok",
+      "volume": 12.565529848267952
+    },
+    {
+      "area": 9.801648437483458,
+      "faces": 3,
+      "id": "box-cyl-r0.6-h2.5-intersection",
+      "ms": 9.502116999999998,
+      "naked_edges": 0,
+      "status": "ok",
+      "volume": 2.2619064966790865
+    },
+    {
+      "area": 39.53992881681186,
+      "faces": 8,
+      "id": "box-cyl-r0.6-h2.5-difference",
+      "ms": 9.782874,
+      "naked_edges": 0,
+      "status": "ok",
+      "volume": 9.738111244686975
+    },
+    {
+      "area": 52.90869520868306,
+      "faces": 10,
+      "id": "sphere-box-r0.75-cap-union",
+      "ms": 36.724632,
+      "naked_edges": 0,
+      "status": "ok",
+      "volume": 17.636226734114743
+    },
+    {
+      "area": 2.1597242125339764,
+      "faces": 5,
+      "id": "sphere-box-r0.75-cap-intersection",
+      "ms": 17.598422,
+      "naked_edges": 0,
+      "status": "ok",
+      "volume": 0.1308946635443657
+    },
+    {
+      "area": 6.871993456284408,
+      "faces": 5,
+      "id": "sphere-box-r0.75-cap-difference",
+      "ms": 38.50331,
+      "naked_edges": 0,
+      "status": "ok",
+      "volume": 1.6361834495204421
+    },
+    {
+      "area": 33.98211069806005,
+      "faces": 14,
+      "id": "sphere-box-r1.0-corner-union",
+      "ms": 34.507089,
+      "naked_edges": 0,
+      "status": "ok",
+      "volume": 12.084555609918125
+    },
+    {
+      "area": 11.584248229602085,
+      "faces": 6,
+      "id": "sphere-box-r1.0-corner-intersection",
+      "ms": 26.54307,
+      "naked_edges": 0,
+      "status": "ok",
+      "volume": 3.3542265852912694
+    },
+    {
+      "area": 8.44264401521983,
+      "faces": 10,
+      "id": "sphere-box-r1.0-corner-difference",
+      "ms": 32.166895000000004,
+      "naked_edges": 0,
+      "status": "ok",
+      "volume": 0.8345556114790345
+    },
+    {
+      "area": 3.999799200368404,
+      "faces": 5,
+      "id": "cyl-cyl-r0.5-steinmetz-intersection",
+      "ms": 25.731147,
+      "naked_edges": 0,
+      "status": "ok",
+      "volume": 0.6666332000614005
+    },
+    {
+      "area": 2.5598714882357796,
+      "faces": 5,
+      "id": "cyl-cyl-r0.4-steinmetz-intersection",
+      "ms": 27.751658,
+      "naked_edges": 0,
+      "status": "ok",
+      "volume": 0.3413161984314373
+    }
+  ],
+  "release": true,
+  "suite": "m5-occt-geom"
+}

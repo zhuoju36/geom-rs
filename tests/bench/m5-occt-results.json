@@ -1,0 +1,389 @@
+{
+  "suite": "m5-occt-compare",
+  "generated_at": "2026-12-06T08:49:58.860Z",
+  "machine": "linux x64 Intel(R) Xeon(R) CPU E5-2620 v4 @ 2.10GHz",
+  "node": "v24.19.0",
+  "occt_version": "7.9.1",
+  "sidecar_bin": "/tmp/bio-occt-sidecar-build/bio-occt-sidecar",
+  "volume_tolerance": 0.0001,
+  "summary": {
+    "total": 14,
+    "pass": 14,
+    "fail": 0,
+    "errors": 0
+  },
+  "cases": [
+    {
+      "id": "box-cyl-r1.2-h1-union",
+      "category": "box-cylinder",
+      "op": "union",
+      "occt": {
+        "status": "ok",
+        "volume": 12.720248898028869,
+        "area": 33.75647934867776,
+        "ms": 37.763300000000015,
+        "valid": true,
+        "faces": 19
+      },
+      "geom": {
+        "area": 33.7564669040229,
+        "faces": 19,
+        "id": "box-cyl-r1.2-h1-union",
+        "ms": 31.652494000000004,
+        "naked_edges": 0,
+        "status": "ok",
+        "volume": 12.720246217930786
+      },
+      "rel_volume": 2.1069541205550954e-7,
+      "rel_area": 3.686597387213375e-7,
+      "status": "PASS"
+    },
+    {
+      "id": "box-cyl-r1.2-h1-intersection",
+      "category": "box-cylinder",
+      "op": "intersection",
+      "occt": {
+        "status": "ok",
+        "volume": 3.803644523140433,
+        "area": 14.831129862276361,
+        "ms": 31.88960300000008,
+        "valid": true,
+        "faces": 10
+      },
+      "geom": {
+        "area": 14.831122304392174,
+        "faces": 10,
+        "id": "box-cyl-r1.2-h1-intersection",
+        "ms": 33.900772,
+        "naked_edges": 0,
+        "status": "ok",
+        "volume": 3.803642830845189
+      },
+      "rel_volume": 4.449141431704475e-7,
+      "rel_area": 5.095959820405236e-7,
+      "status": "PASS"
+    },
+    {
+      "id": "box-cyl-r1.2-h1-difference",
+      "category": "box-cylinder",
+      "op": "difference",
+      "occt": {
+        "status": "ok",
+        "volume": 8.196355476859567,
+        "area": 36.217930533139075,
+        "ms": 35.73485800000003,
+        "valid": true,
+        "faces": 12
+      },
+      "geom": {
+        "area": 36.21792816021684,
+        "faces": 12,
+        "id": "box-cyl-r1.2-h1-difference",
+        "ms": 26.744051000000002,
+        "naked_edges": 0,
+        "status": "ok",
+        "volume": 8.196357169154808
+      },
+      "rel_volume": 2.064692344795384e-7,
+      "rel_area": 6.551788567461128e-8,
+      "status": "PASS"
+    },
+    {
+      "id": "box-cyl-r0.6-h2.5-union",
+      "category": "box-cylinder",
+      "op": "union",
+      "occt": {
+        "status": "ok",
+        "volume": 12.565486677646163,
+        "area": 33.88495559215388,
+        "ms": 11.329522999999995,
+        "valid": true,
+        "faces": 8
+      },
+      "geom": {
+        "area": 33.88506204035025,
+        "faces": 8,
+        "id": "box-cyl-r0.6-h2.5-union",
+        "ms": 8.852250000000002,
+        "naked_edges": 0,
+        "status": "ok",
+        "volume": 12.565529848267952
+      },
+      "rel_volume": 0.000003435650595634375,
+      "rel_area": 0.0000031414589309410585,
+      "status": "PASS"
+    },
+    {
+      "id": "box-cyl-r0.6-h2.5-intersection",
+      "category": "box-cylinder",
+      "op": "intersection",
+      "occt": {
+        "status": "ok",
+        "volume": 2.2619467105846507,
+        "area": 9.801769079200156,
+        "ms": 8.413319999999999,
+        "valid": true,
+        "faces": 3
+      },
+      "geom": {
+        "area": 9.801648437483458,
+        "faces": 3,
+        "id": "box-cyl-r0.6-h2.5-intersection",
+        "ms": 9.502116999999998,
+        "naked_edges": 0,
+        "status": "ok",
+        "volume": 2.2619064966790865
+      },
+      "rel_volume": 0.000017778449587698808,
+      "rel_area": 0.000012308157407457392,
+      "status": "PASS"
+    },
+    {
+      "id": "box-cyl-r0.6-h2.5-difference",
+      "category": "box-cylinder",
+      "op": "difference",
+      "occt": {
+        "status": "ok",
+        "volume": 9.73805328941535,
+        "area": 39.5398223686155,
+        "ms": 9.955484999999953,
+        "valid": true,
+        "faces": 8
+      },
+      "geom": {
+        "area": 39.53992881681186,
+        "faces": 8,
+        "id": "box-cyl-r0.6-h2.5-difference",
+        "ms": 9.782874,
+        "naked_edges": 0,
+        "status": "ok",
+        "volume": 9.738111244686975
+      },
+      "rel_volume": 0.000005951422723094511,
+      "rel_area": 0.0000026921768985941306,
+      "status": "PASS"
+    },
+    {
+      "id": "sphere-box-r0.75-cap-union",
+      "category": "sphere-box",
+      "op": "union",
+      "occt": {
+        "status": "ok",
+        "volume": 17.63624617374468,
+        "area": 52.908738521234056,
+        "ms": 13.343969000000016,
+        "valid": true,
+        "faces": 7
+      },
+      "geom": {
+        "area": 52.90869520868306,
+        "faces": 10,
+        "id": "sphere-box-r0.75-cap-union",
+        "ms": 36.724632,
+        "naked_edges": 0,
+        "status": "ok",
+        "volume": 17.636226734114743
+      },
+      "rel_volume": 0.00000110225439961927,
+      "rel_area": 8.18627550069016e-7,
+      "status": "PASS"
+    },
+    {
+      "id": "sphere-box-r0.75-cap-intersection",
+      "category": "sphere-box",
+      "op": "intersection",
+      "occt": {
+        "status": "ok",
+        "volume": 0.13089969389957468,
+        "area": 2.1598449493429825,
+        "ms": 11.80633499999999,
+        "valid": true,
+        "faces": 2
+      },
+      "geom": {
+        "area": 2.1597242125339764,
+        "faces": 5,
+        "id": "sphere-box-r0.75-cap-intersection",
+        "ms": 17.598422,
+        "naked_edges": 0,
+        "status": "ok",
+        "volume": 0.1308946635443657
+      },
+      "rel_volume": 0.00003842908305669385,
+      "rel_area": 0.00005590068353882428,
+      "status": "PASS"
+    },
+    {
+      "id": "sphere-box-r0.75-cap-difference",
+      "category": "sphere-box",
+      "op": "difference",
+      "occt": {
+        "status": "ok",
+        "volume": 1.6362461737446843,
+        "area": 6.872233929727674,
+        "ms": 11.650354000000107,
+        "valid": true,
+        "faces": 2
+      },
+      "geom": {
+        "area": 6.871993456284408,
+        "faces": 5,
+        "id": "sphere-box-r0.75-cap-difference",
+        "ms": 38.50331,
+        "naked_edges": 0,
+        "status": "ok",
+        "volume": 1.6361834495204421
+      },
+      "rel_volume": 0.00003833422210460502,
+      "rel_area": 0.000034992033991376364,
+      "status": "PASS"
+    },
+    {
+      "id": "sphere-box-r1.0-corner-union",
+      "category": "sphere-box",
+      "op": "union",
+      "occt": {
+        "status": "ok",
+        "volume": 12.084485548609788,
+        "area": 33.9817477042468,
+        "ms": 20.867293000000018,
+        "valid": true,
+        "faces": 8
+      },
+      "geom": {
+        "area": 33.98211069806005,
+        "faces": 14,
+        "id": "sphere-box-r1.0-corner-union",
+        "ms": 34.507089,
+        "naked_edges": 0,
+        "status": "ok",
+        "volume": 12.084555609918125
+      },
+      "rel_volume": 0.0000057976244048840095,
+      "rel_area": 0.000010682023079180979,
+      "status": "PASS"
+    },
+    {
+      "id": "sphere-box-r1.0-corner-intersection",
+      "category": "sphere-box",
+      "op": "intersection",
+      "occt": {
+        "status": "ok",
+        "volume": 3.3543046561766023,
+        "area": 11.584622910112364,
+        "ms": 15.147099000000026,
+        "valid": true,
+        "faces": 3
+      },
+      "geom": {
+        "area": 11.584248229602085,
+        "faces": 6,
+        "id": "sphere-box-r1.0-corner-intersection",
+        "ms": 26.54307,
+        "naked_edges": 0,
+        "status": "ok",
+        "volume": 3.3542265852912694
+      },
+      "rel_volume": 0.00002327483438011507,
+      "rel_area": 0.00003234291812391764,
+      "status": "PASS"
+    },
+    {
+      "id": "sphere-box-r1.0-corner-difference",
+      "category": "sphere-box",
+      "op": "difference",
+      "occt": {
+        "status": "ok",
+        "volume": 0.8344855486097871,
+        "area": 8.443030256522563,
+        "ms": 18.898349000000053,
+        "valid": true,
+        "faces": 4
+      },
+      "geom": {
+        "area": 8.44264401521983,
+        "faces": 10,
+        "id": "sphere-box-r1.0-corner-difference",
+        "ms": 32.166895000000004,
+        "naked_edges": 0,
+        "status": "ok",
+        "volume": 0.8345556114790345
+      },
+      "rel_volume": 0.0000839593559937611,
+      "rel_area": 0.000045746762832543395,
+      "status": "PASS"
+    },
+    {
+      "id": "cyl-cyl-r0.5-steinmetz-intersection",
+      "category": "cylinder-cylinder",
+      "op": "intersection",
+      "occt": {
+        "status": "ok",
+        "volume": 0.6666666658058249,
+        "area": 3.9999999948349516,
+        "ms": 33.5020219999999,
+        "valid": true,
+        "faces": 6
+      },
+      "geom": {
+        "area": 3.999799200368404,
+        "faces": 5,
+        "id": "cyl-cyl-r0.5-steinmetz-intersection",
+        "ms": 25.731147,
+        "naked_edges": 0,
+        "status": "ok",
+        "volume": 0.6666332000614005
+      },
+      "rel_volume": 0.00005019861670145154,
+      "rel_area": 0.00005019861670172907,
+      "status": "PASS"
+    },
+    {
+      "id": "cyl-cyl-r0.4-steinmetz-intersection",
+      "category": "cylinder-cylinder",
+      "op": "intersection",
+      "occt": {
+        "status": "ok",
+        "volume": 0.34133333289261053,
+        "area": 2.559999996694582,
+        "ms": 29.369881999999734,
+        "valid": true,
+        "faces": 6
+      },
+      "geom": {
+        "area": 2.5598714882357796,
+        "faces": 5,
+        "id": "cyl-cyl-r0.4-steinmetz-intersection",
+        "ms": 27.751658,
+        "naked_edges": 0,
+        "status": "ok",
+        "volume": 0.3413161984314373
+      },
+      "rel_volume": 0.00005019861678329339,
+      "rel_area": 0.000050198616784464265,
+      "status": "PASS"
+    }
+  ],
+  "na": [
+    {
+      "capability": "pipe / sweep / shell",
+      "reason": "该 sidecar（OCCT 7.9.1 最小构建）握手能力表没有 pipe/sweep/shell 方法；body 核心只有 create/boolean/transform/tessellate/query/import/export。无可对拍 API，N/A。"
+    },
+    {
+      "capability": "brepFillet（变半径/定半径圆角）",
+      "reason": "该 sidecar 没有 `brepFillet` 方法；有 filletBox（自建盒）与 filletBrepEdges/blendBrepEdges（输入 BREP 文本字节），但 geom-rs 没有 BREP 文本读取器，无法把 geom-rs 圆角实体送进 OCCT 做同一实体对拍；仅能比较各自解析值，不构成真实对拍。N/A。"
+    },
+    {
+      "capability": "S-S 曲线长度/拓扑",
+      "reason": "sidecar 没有曲面-曲面求交 API（没有 S-S 方法，只有 blendBrepSurfaces 建过渡面），曲线长度/闭环/分支拓扑无外部参照。N/A。"
+    }
+  ],
+  "findings": [
+    {
+      "id": "sphere-slice-seam-phase",
+      "severity": "medium",
+      "summary": "同一 corner 球/盒几何，sphere_slices_brep phase=0.0 或 0.27 时 boolean_curved 三个 op 都显式返回 boolean.curved-non-manifold；phase=0.14711199234250705（压力测试同相位）全部成功。OCCT 球旋转对称、无此相位概念，说明 geom-rs 球切片接缝表示会影响布尔装配，属表示敏感点。",
+      "repro": "把 m5-occt-cases.json 里 sphere-box-r1.0-corner-* 的 phase 改成 0.0/0.27，重跑 tests/bench/m5-occt-compare.sh 的 geom 侧命令，即可看到显式错误（不是 panic）。"
+    }
+  ]
+}

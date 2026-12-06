@@ -9,6 +9,7 @@ dependencies = [
  "geom-core",
  "geom-nurbs",
  "geom-ops",
+ "serde_json",
 ]
 
 [[package]]

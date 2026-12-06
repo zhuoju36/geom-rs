@@ -1,0 +1,1 @@
+{"suite":"pipe-sew-cap","pipe_cases":34,"sew_cap_cases":8,"elapsed_s":2.800,"buckets":[{"category":"arc","cases":10,"median_ms":0.2800},{"category":"frustum","cases":2,"median_ms":0.0261},{"category":"line","cases":16,"median_ms":0.0189},{"category":"open","cases":2,"median_ms":0.0198},{"category":"torus","cases":4,"median_ms":0.0852}]}

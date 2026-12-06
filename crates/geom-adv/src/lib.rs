@@ -34,6 +34,10 @@ pub mod error;
 pub mod fillet;
 pub mod fillet_corner;
 pub mod fillet_variable;
+#[cfg(test)]
+mod m5_occt_compare_tests;
+#[cfg(test)]
+mod m5_stress_tests;
 pub mod planar;
 pub mod shell;
 mod shell_general;
