@@ -6,6 +6,8 @@ pub mod curve;
 pub mod error;
 pub mod face;
 pub mod offset;
+pub mod pipe;
+pub mod sew;
 pub mod surface_edit;
 pub mod sweep;
 pub mod uv;
@@ -29,6 +31,8 @@ pub use face::{
 pub use offset::{
     offset_curve, offset_curve_with_options, OffsetOptions, OffsetReport, OffsetSide,
 };
+pub use pipe::{pipe_curve, ClosedMode, PipeOptions};
+pub use sew::{cap_boundaries, sew_faces, CapOptions};
 pub use surface_edit::{
     curve_to_uv_curve, face_area, face_natural_domain, face_outer_uv_loop, face_uv_loops,
     natural_domain_from_polygon, project_curve_to_surface, sample_pcurve, sample_surface_segment,

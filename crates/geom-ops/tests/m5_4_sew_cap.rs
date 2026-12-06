@@ -1,0 +1,691 @@
+//! M5.4 sew_faces / cap_boundaries 测试：缝合两半盒、6 面重建、方向/间隙/G0/
+//! 非流形错误、开口盒/开口圆柱/挤出侧面封盖、非平面边界拒绝。
+
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
+
+use geom_core::brep::{Brep, Face, Loop, NaturalDomain, Trim};
+use geom_core::curve::{Curve, LineCurve, PolylineCurve};
+use geom_core::surface::{PlaneSurface, Surface};
+use geom_core::{Edge, Point3, Vec3, Vertex};
+use geom_ops::{
+    cap_boundaries, edge_trim_counts, explode, extrude_solid, extrude_surface, naked_edges,
+    pipe_curve, revolve_surface, sew_faces, solid_area, solid_volume, sweep1, CapOptions,
+    ClosedMode, PipeOptions, ProjectionOptions, SweepOptions,
+};
+
+/* ───────────────────────── 辅助 ───────────────────────── */
+
+fn point(x: f64, y: f64, z: f64) -> Point3 {
+    Point3::new(x, y, z)
+}
+
+fn line(start: Point3, end: Point3) -> Curve {
+    Curve::Line(LineCurve {
+        reversed: false,
+        start,
+        end,
+    })
+}
+
+fn assert_close(actual: f64, expected: f64, tolerance: f64, label: &str) {
+    assert!(
+        (actual - expected).abs() <= tolerance,
+        "{label}: 实际 {actual}，期望 {expected}，差 {} 超过容差 {tolerance}",
+        (actual - expected).abs()
+    );
+}
+
+fn assert_watertight(brep: &Brep) {
+    brep.validate().expect("Brep::validate 必须通过");
+    let naked = naked_edges(brep);
+    assert!(naked.is_empty(), "存在裸边：{naked:?}");
+    assert!(edge_trim_counts(brep).iter().all(|count| *count == 2));
+    assert!(!brep.shells.is_empty(), "实体必须有 shell");
+    assert!(brep.shells.iter().all(|shell| shell.closed));
+    assert!(brep.flags.closed && brep.flags.solid);
+}
+
+fn error_code<T: std::fmt::Debug>(result: Result<T, geom_ops::OpsError>) -> &'static str {
+    match result {
+        Ok(value) => panic!("期望错误，实际成功：{value:?}"),
+        Err(error) => error.code,
+    }
+}
+
+/// 删除一个面**以及它独占的 loop/trim**（保留共享 edge/vertex），用于从闭合
+/// 实体构造“去一面”的开口盒。删除后 shells 清空、flags 置开放。
+fn remove_face_complete(brep: &mut Brep, face_index: usize) {
+    let face = brep.faces[face_index].clone();
+    let mut trim_remove = std::collections::BTreeSet::new();
+    let mut loop_remove = std::collections::BTreeSet::new();
+    for loop_index in &face.loops {
+        loop_remove.insert(*loop_index);
+        for trim in &brep.loops[*loop_index].trims {
+            trim_remove.insert(*trim);
+        }
+    }
+    let mut trim_map = vec![usize::MAX; brep.trims.len()];
+    let mut trims = Vec::new();
+    for (index, trim) in brep.trims.iter().enumerate() {
+        if trim_remove.contains(&index) {
+            continue;
+        }
+        trim_map[index] = trims.len();
+        trims.push(trim.clone());
+    }
+    let mut loop_map = vec![usize::MAX; brep.loops.len()];
+    let mut loops = Vec::new();
+    for (index, loop_) in brep.loops.iter().enumerate() {
+        if loop_remove.contains(&index) {
+            continue;
+        }
+        loop_map[index] = loops.len();
+        loops.push(Loop {
+            kind: loop_.kind,
+            trims: loop_.trims.iter().map(|trim| trim_map[*trim]).collect(),
+        });
+    }
+    let mut faces = Vec::new();
+    let mut attributes = Vec::new();
+    for (index, other) in brep.faces.iter().enumerate() {
+        if index == face_index {
+            continue;
+        }
+        faces.push(Face {
+            surface: other.surface,
+            loops: other
+                .loops
+                .iter()
+                .map(|loop_index| loop_map[*loop_index])
+                .collect(),
+            reversed: other.reversed,
+        });
+        let mut attribute = brep.face_attributes.get(index).cloned().unwrap_or_default();
+        attribute.trim_history = None;
+        attributes.push(attribute);
+    }
+    brep.trims = trims;
+    brep.loops = loops;
+    brep.faces = faces;
+    brep.face_attributes = attributes;
+    brep.shells.clear();
+    brep.flags.closed = false;
+    brep.flags.solid = false;
+}
+
+/// 构造一个单面（4 条边、闭合环）平面矩形 Brep，供 6 面盒子拼接测试用。
+fn planar_quad_face(origin: Point3, normal: Vec3, x_axis: Vec3, mut corners: [Point3; 4]) -> Brep {
+    let normal = normal.normalized().expect("face normal");
+    let x_axis = x_axis.normalized().expect("face x axis");
+    let y_axis = normal.cross(x_axis);
+    let uv = |corner: Point3| {
+        let relative = corner - origin;
+        [relative.dot(x_axis), relative.dot(y_axis)]
+    };
+    let polygon: Vec<[f64; 2]> = corners.iter().map(|corner| uv(*corner)).collect();
+    if geom_ops::uv::signed_area(&polygon) < 0.0 {
+        corners.reverse();
+    }
+    let mut brep = Brep::new(1e-6);
+    brep.flags.topology_complete = true;
+    let plane = PlaneSurface {
+        origin,
+        normal,
+        x_axis,
+    };
+    brep.surfaces.push(Surface::Plane(plane.clone()));
+    let options = ProjectionOptions {
+        tolerance: 1e-9,
+        chord_tolerance: 1e-9,
+        require_on_surface: true,
+        intersection_seeds: false,
+        ..ProjectionOptions::default()
+    };
+    for index in 0..4 {
+        brep.vertices.push(Vertex {
+            point: corners[index],
+            tolerance: 1e-6,
+        });
+        brep.curves.push(Curve::Line(LineCurve {
+            reversed: false,
+            start: corners[index],
+            end: corners[(index + 1) % 4],
+        }));
+    }
+    for index in 0..4 {
+        brep.edges.push(Edge {
+            curve: index,
+            vertex_start: Some(index),
+            vertex_end: Some((index + 1) % 4),
+            tolerance: 1e-6,
+            domain: None,
+        });
+    }
+    for index in 0..4 {
+        let mapped = geom_ops::curve_to_uv_curve(
+            &brep.curves[index].clone(),
+            &Surface::Plane(plane.clone()),
+            &options,
+        )
+        .expect("pcurve");
+        let curve_2d = brep.curves.len();
+        brep.curves.push(mapped);
+        brep.trims.push(Trim {
+            curve_2d: Some(curve_2d),
+            curve_3d: Some(index),
+            edge: Some(index),
+            reversed: false,
+            tolerance: 1e-6,
+            start: None,
+            end: None,
+        });
+    }
+    brep.loops.push(Loop {
+        kind: geom_core::LoopKind::Outer,
+        trims: vec![0, 1, 2, 3],
+    });
+    brep.faces.push(Face {
+        surface: 0,
+        loops: vec![0],
+        reversed: false,
+    });
+    let polygon: Vec<[f64; 2]> = corners.iter().map(|corner| uv(*corner)).collect();
+    let domain = geom_ops::natural_domain_from_polygon(&polygon).expect("natural domain");
+    brep.face_attributes.push(geom_core::FaceAttributes {
+        natural_domain: Some(NaturalDomain::new(domain.u, domain.v)),
+        trim_history: None,
+    });
+    brep
+}
+
+/// 6 个独立面拼成的 2×2×2 立方体（每面自带一份边界，交给 sew_faces 配对）。
+fn box_faces(size: f64) -> Vec<Brep> {
+    let s = size;
+    let v = |x: f64, y: f64, z: f64| Point3::new(x * s, y * s, z * s);
+    vec![
+        // 0: bottom z=0 (normal -Z)
+        planar_quad_face(
+            v(0.0, 0.0, 0.0),
+            -Vec3::Z,
+            Vec3::X,
+            [
+                v(0.0, 0.0, 0.0),
+                v(1.0, 0.0, 0.0),
+                v(1.0, 1.0, 0.0),
+                v(0.0, 1.0, 0.0),
+            ],
+        ),
+        // 1: top z=1 (normal +Z)
+        planar_quad_face(
+            v(0.0, 0.0, 1.0),
+            Vec3::Z,
+            Vec3::X,
+            [
+                v(0.0, 0.0, 1.0),
+                v(1.0, 0.0, 1.0),
+                v(1.0, 1.0, 1.0),
+                v(0.0, 1.0, 1.0),
+            ],
+        ),
+        // 2: x=0 (normal -X)
+        planar_quad_face(
+            v(0.0, 0.0, 0.0),
+            -Vec3::X,
+            Vec3::Y,
+            [
+                v(0.0, 0.0, 0.0),
+                v(0.0, 1.0, 0.0),
+                v(0.0, 1.0, 1.0),
+                v(0.0, 0.0, 1.0),
+            ],
+        ),
+        // 3: x=1 (normal +X)
+        planar_quad_face(
+            v(1.0, 0.0, 0.0),
+            Vec3::X,
+            Vec3::Y,
+            [
+                v(1.0, 0.0, 0.0),
+                v(1.0, 1.0, 0.0),
+                v(1.0, 1.0, 1.0),
+                v(1.0, 0.0, 1.0),
+            ],
+        ),
+        // 4: y=0 (normal -Y)
+        planar_quad_face(
+            v(0.0, 0.0, 0.0),
+            -Vec3::Y,
+            Vec3::Z,
+            [
+                v(0.0, 0.0, 0.0),
+                v(0.0, 0.0, 1.0),
+                v(1.0, 0.0, 1.0),
+                v(1.0, 0.0, 0.0),
+            ],
+        ),
+        // 5: y=1 (normal +Y)
+        planar_quad_face(
+            v(0.0, 1.0, 0.0),
+            Vec3::Y,
+            Vec3::Z,
+            [
+                v(0.0, 1.0, 0.0),
+                v(0.0, 1.0, 1.0),
+                v(1.0, 1.0, 1.0),
+                v(1.0, 1.0, 0.0),
+            ],
+        ),
+    ]
+}
+
+/* ───────────────────────── sew_faces ───────────────────────── */
+
+#[test]
+fn sew_two_open_half_boxes_is_full_box() {
+    // 左半：x∈[0,1] 的 1×2×2 盒子，去掉 x=1 的端盖。
+    let left_profile = Curve::Polyline(PolylineCurve {
+        reversed: false,
+        points: vec![
+            point(0.0, 0.0, 0.0),
+            point(0.0, 2.0, 0.0),
+            point(0.0, 2.0, 2.0),
+            point(0.0, 0.0, 2.0),
+        ],
+        closed: true,
+    });
+    let mut left = extrude_solid(&left_profile, Vec3::X).expect("左半盒");
+    assert_eq!(left.faces.len(), 3);
+    remove_face_complete(&mut left, 2);
+    // 右半：x∈[1,2]，去掉 x=1 的起始端盖。
+    let right_profile = Curve::Polyline(PolylineCurve {
+        reversed: false,
+        points: vec![
+            point(1.0, 0.0, 0.0),
+            point(1.0, 2.0, 0.0),
+            point(1.0, 2.0, 2.0),
+            point(1.0, 0.0, 2.0),
+        ],
+        closed: true,
+    });
+    let mut right = extrude_solid(&right_profile, Vec3::X).expect("右半盒");
+    remove_face_complete(&mut right, 1);
+    assert_eq!(naked_edges(&left).len(), 1);
+    assert_eq!(naked_edges(&right).len(), 1);
+
+    let brep = sew_faces(&[left, right], 1e-6).expect("缝合两个半盒");
+    assert_watertight(&brep);
+    // 每个拉伸端只有一个顶点（闭合截面 seam 共用），共享的 x=1 顶点被合并：
+    // 2 + 2 → 3（x=0 / x=1 / x=2 各 1 个）。
+    assert_eq!(brep.vertices.len(), 3, "共享截面顶点应合并");
+    let volume = solid_volume(&brep, 1e-9).expect("体积");
+    assert_close(volume, 8.0, 1e-9, "完整盒体积");
+    let area = solid_area(&brep, 1e-9).expect("面积");
+    assert_close(area, 24.0, 1e-9, "完整盒面积");
+}
+
+#[test]
+fn sew_exploded_box_pieces_reassembles() {
+    let box_profile = Curve::Polyline(PolylineCurve {
+        reversed: false,
+        points: vec![
+            point(0.0, 0.0, 0.0),
+            point(2.0, 0.0, 0.0),
+            point(2.0, 2.0, 0.0),
+            point(0.0, 2.0, 0.0),
+        ],
+        closed: true,
+    });
+    let solid = extrude_solid(&box_profile, Vec3::new(0.0, 0.0, 2.0)).expect("盒子");
+    let pieces = explode(&solid).expect("拆面");
+    assert_eq!(pieces.len(), 3);
+    let brep = sew_faces(&pieces, 1e-6).expect("重新缝合");
+    assert_watertight(&brep);
+    assert_close(solid_volume(&brep, 1e-9).unwrap(), 8.0, 1e-9, "体积");
+    assert_close(solid_area(&brep, 1e-9).unwrap(), 24.0, 1e-9, "面积");
+}
+
+#[test]
+fn sew_six_planar_faces_builds_box() {
+    let faces = box_faces(2.0);
+    let brep = sew_faces(&faces, 1e-6).expect("6 面缝合成盒");
+    assert_watertight(&brep);
+    assert_eq!(brep.faces.len(), 6);
+    assert_close(solid_volume(&brep, 1e-9).unwrap(), 8.0, 1e-9, "6 面盒体积");
+    assert_close(solid_area(&brep, 1e-9).unwrap(), 24.0, 1e-9, "6 面盒面积");
+}
+
+#[test]
+fn sew_direction_conflict_is_explicit() {
+    let profile = Curve::Polyline(PolylineCurve {
+        reversed: false,
+        points: vec![
+            point(0.0, 0.0, 0.0),
+            point(0.0, 2.0, 0.0),
+            point(0.0, 2.0, 2.0),
+            point(0.0, 0.0, 2.0),
+        ],
+        closed: true,
+    });
+    let mut half = extrude_solid(&profile, Vec3::X).expect("半盒");
+    remove_face_complete(&mut half, 2);
+    assert_eq!(
+        error_code(sew_faces(&[half.clone(), half], 1e-6)),
+        "sew.direction"
+    );
+}
+
+#[test]
+fn sew_gap_beyond_tolerance_is_explicit() {
+    let profile = Curve::Polyline(PolylineCurve {
+        reversed: false,
+        points: vec![
+            point(0.0, 0.0, 0.0),
+            point(0.0, 2.0, 0.0),
+            point(0.0, 2.0, 2.0),
+            point(0.0, 0.0, 2.0),
+        ],
+        closed: true,
+    });
+    let mut left = extrude_solid(&profile, Vec3::X).expect("左半盒");
+    remove_face_complete(&mut left, 2);
+    let shifted_profile = Curve::Polyline(PolylineCurve {
+        reversed: false,
+        points: vec![
+            point(1.001, 0.0, 0.0),
+            point(1.001, 2.0, 0.0),
+            point(1.001, 2.0, 2.0),
+            point(1.001, 0.0, 2.0),
+        ],
+        closed: true,
+    });
+    let mut right = extrude_solid(&shifted_profile, Vec3::X).expect("错位右半盒");
+    remove_face_complete(&mut right, 1);
+    assert_eq!(error_code(sew_faces(&[left, right], 1e-6)), "sew.gap");
+}
+
+#[test]
+fn sew_g0_shape_mismatch_is_explicit() {
+    // 左半盒的开放边界是 x=1 的闭合矩形折线；把其中一段改成外凸的折线，
+    // 端点不变、形状偏离 1e-3 → 端点贴合但 G0 超差。
+    let profile = Curve::Polyline(PolylineCurve {
+        reversed: false,
+        points: vec![
+            point(0.0, 0.0, 0.0),
+            point(0.0, 2.0, 0.0),
+            point(0.0, 2.0, 2.0),
+            point(0.0, 0.0, 2.0),
+        ],
+        closed: true,
+    });
+    let mut left = extrude_solid(&profile, Vec3::X).expect("左半盒");
+    remove_face_complete(&mut left, 2);
+    let boundary_edge = naked_edges(&left)[0];
+    let curve_index = left.edges[boundary_edge].curve;
+    left.curves[curve_index] = Curve::Polyline(PolylineCurve {
+        reversed: false,
+        points: vec![
+            point(1.0, 0.0, 0.0),
+            point(1.0, 1.0, 1e-3),
+            point(1.0, 2.0, 0.0),
+            point(1.0, 2.0, 2.0),
+            point(1.0, 0.0, 2.0),
+        ],
+        closed: true,
+    });
+    let right_profile = Curve::Polyline(PolylineCurve {
+        reversed: false,
+        points: vec![
+            point(1.0, 0.0, 0.0),
+            point(1.0, 2.0, 0.0),
+            point(1.0, 2.0, 2.0),
+            point(1.0, 0.0, 2.0),
+        ],
+        closed: true,
+    });
+    let mut right = extrude_solid(&right_profile, Vec3::X).expect("右半盒");
+    remove_face_complete(&mut right, 1);
+    assert_eq!(error_code(sew_faces(&[left, right], 1e-6)), "sew.g0");
+}
+
+#[test]
+fn sew_non_manifold_is_explicit() {
+    let faces = box_faces(2.0);
+    let mut brep = sew_faces(&faces, 1e-6).expect("6 面盒");
+    // 复制 face 0（新增 trim 引用同一批 edge）→ 这些 edge 使用次数变 3。
+    let face = brep.faces[0].clone();
+    let source_loop = brep.loops[face.loops[0]].clone();
+    let mut trims = Vec::new();
+    for trim in &source_loop.trims {
+        let mut copy = brep.trims[*trim].clone();
+        copy.start = None;
+        copy.end = None;
+        trims.push(brep.trims.len());
+        brep.trims.push(copy);
+    }
+    let loop_index = brep.loops.len();
+    brep.loops.push(Loop {
+        kind: source_loop.kind,
+        trims,
+    });
+    brep.faces.push(Face {
+        surface: face.surface,
+        loops: vec![loop_index],
+        reversed: face.reversed,
+    });
+    brep.face_attributes.push(Default::default());
+    assert_eq!(error_code(sew_faces(&[brep], 1e-6)), "sew.non-manifold");
+}
+
+#[test]
+fn sew_argument_errors_are_explicit() {
+    let faces = box_faces(2.0);
+    assert_eq!(error_code(sew_faces(&[], 1e-6)), "sew.empty");
+    assert_eq!(error_code(sew_faces(&faces, 0.0)), "sew.tolerance");
+    assert_eq!(error_code(sew_faces(&faces, f64::NAN)), "sew.tolerance");
+}
+
+/* ───────────────────────── cap_boundaries ───────────────────────── */
+
+#[test]
+fn cap_box_missing_one_face_closes_it() {
+    let profile = Curve::Polyline(PolylineCurve {
+        reversed: false,
+        points: vec![
+            point(0.0, 0.0, 0.0),
+            point(2.0, 0.0, 0.0),
+            point(2.0, 2.0, 0.0),
+            point(0.0, 2.0, 0.0),
+        ],
+        closed: true,
+    });
+    let mut open = extrude_solid(&profile, Vec3::new(0.0, 0.0, 2.0)).expect("盒子");
+    remove_face_complete(&mut open, 2);
+    assert_eq!(
+        naked_edges(&open).len(),
+        1,
+        "开口盒应有一条裸边（闭合截面边界）"
+    );
+    let capped = cap_boundaries(&open, CapOptions::default()).expect("加盖");
+    assert_watertight(&capped);
+    assert_close(solid_volume(&capped, 1e-9).unwrap(), 8.0, 1e-9, "加盖体积");
+    assert_close(solid_area(&capped, 1e-9).unwrap(), 24.0, 1e-9, "加盖面积");
+}
+
+#[test]
+fn cap_extruded_sheet_both_open_ends() {
+    let profile = Curve::Polyline(PolylineCurve {
+        reversed: false,
+        points: vec![
+            point(0.0, 0.0, 0.0),
+            point(2.0, 0.0, 0.0),
+            point(2.0, 3.0, 0.0),
+            point(0.0, 3.0, 0.0),
+        ],
+        closed: true,
+    });
+    let sheet = extrude_surface(&profile, Vec3::new(0.0, 0.0, 4.0)).expect("挤出侧面");
+    assert_eq!(naked_edges(&sheet).len(), 2);
+    let capped = cap_boundaries(&sheet, CapOptions::default()).expect("两端加盖");
+    assert_watertight(&capped);
+    assert_close(
+        solid_volume(&capped, 1e-9).unwrap(),
+        24.0,
+        1e-9,
+        "挤出盒体积",
+    );
+    assert_close(solid_area(&capped, 1e-9).unwrap(), 52.0, 1e-9, "挤出盒面积");
+}
+
+#[test]
+fn cap_open_cylinder_gets_two_planar_caps() {
+    // 开放母线（半径 r、沿轴 z∈[0,h]）整周旋转 = 圆柱侧面，边界是两个圆。
+    let profile = line(point(2.0, 0.0, 0.0), point(2.0, 0.0, 5.0));
+    let sheet = revolve_surface(&profile, Point3::ORIGIN, Vec3::Z, TAU).expect("开口圆柱");
+    assert_eq!(naked_edges(&sheet).len(), 2);
+    let capped = cap_boundaries(&sheet, CapOptions::default()).expect("圆柱加盖");
+    assert_watertight(&capped);
+    let volume = solid_volume(&capped, 1e-9).unwrap();
+    assert_close(volume, PI * 4.0 * 5.0, 1e-9, "圆柱体积");
+    let area = solid_area(&capped, 1e-9).unwrap();
+    assert_close(area, TAU * 2.0 * 5.0 + TAU * 4.0, 1e-9, "圆柱面积");
+}
+
+#[test]
+fn cap_box_missing_one_face_from_six_planar_faces() {
+    let faces = box_faces(2.0);
+    let mut box_brep = sew_faces(&faces, 1e-6).expect("6 面盒");
+    // face 1 是 top（+Z）；去掉它 → 4 条边的矩形开口。
+    remove_face_complete(&mut box_brep, 1);
+    assert_eq!(naked_edges(&box_brep).len(), 4);
+    let capped = cap_boundaries(&box_brep, CapOptions::default()).expect("4 边开口加盖");
+    assert_watertight(&capped);
+    assert_close(
+        solid_volume(&capped, 1e-9).unwrap(),
+        8.0,
+        1e-9,
+        "4 边开口体积",
+    );
+    assert_close(
+        solid_area(&capped, 1e-9).unwrap(),
+        24.0,
+        1e-9,
+        "4 边开口面积",
+    );
+}
+
+#[test]
+fn cap_non_planar_boundary_is_unsupported() {
+    // 开口 profile 沿圆弧 sweep1 → 单张非平面条带，边界不共面。
+    let rail = Curve::Arc(geom_core::ArcCurve {
+        reversed: false,
+        center: Point3::ORIGIN,
+        radius: 5.0,
+        normal: Vec3::Z,
+        x_axis: Vec3::X,
+        start_angle: 0.0,
+        end_angle: FRAC_PI_2,
+    });
+    let profile = Curve::Line(LineCurve {
+        reversed: false,
+        start: point(5.0, 0.0, 0.0),
+        end: point(5.0, 0.0, 1.0),
+    });
+    let sheet = sweep1(&profile, &rail, &SweepOptions::default()).expect("圆弧条带");
+    assert_eq!(
+        error_code(cap_boundaries(&sheet, CapOptions::default())),
+        "cap.unsupported"
+    );
+}
+
+#[test]
+fn cap_already_closed_is_identity() {
+    let profile = Curve::Polyline(PolylineCurve {
+        reversed: false,
+        points: vec![
+            point(0.0, 0.0, 0.0),
+            point(2.0, 0.0, 0.0),
+            point(2.0, 2.0, 0.0),
+            point(0.0, 2.0, 0.0),
+        ],
+        closed: true,
+    });
+    let solid = extrude_solid(&profile, Vec3::new(0.0, 0.0, 2.0)).expect("盒子");
+    let capped = cap_boundaries(&solid, CapOptions::default()).expect("已闭合应恒等返回");
+    assert_watertight(&capped);
+    assert_close(solid_volume(&capped, 1e-9).unwrap(), 8.0, 1e-9, "体积不变");
+    assert_close(solid_area(&capped, 1e-9).unwrap(), 24.0, 1e-9, "面积不变");
+}
+
+#[test]
+fn cap_argument_errors_are_explicit() {
+    let profile = Curve::Polyline(PolylineCurve {
+        reversed: false,
+        points: vec![
+            point(0.0, 0.0, 0.0),
+            point(2.0, 0.0, 0.0),
+            point(2.0, 2.0, 0.0),
+            point(0.0, 2.0, 0.0),
+        ],
+        closed: true,
+    });
+    let solid = extrude_solid(&profile, Vec3::new(0.0, 0.0, 2.0)).expect("盒子");
+    assert_eq!(
+        error_code(cap_boundaries(&solid, CapOptions::new(0.0))),
+        "cap.tolerance"
+    );
+    let empty = Brep::default();
+    assert_eq!(
+        error_code(cap_boundaries(&empty, CapOptions::default())),
+        "cap.empty"
+    );
+}
+
+/* ───────────────────────── pipe 与 cap 联动 ───────────────────────── */
+
+#[test]
+fn cap_pipe_missing_cap_reattaches() {
+    // 采样路径的管道有 3 张面（侧面 + 两个端盖）；去掉终点端盖后用
+    // cap_boundaries 补回，体积应与补盖前一致。
+    let rail = Curve::Ellipse(geom_core::EllipseCurve {
+        reversed: false,
+        center: Point3::ORIGIN,
+        normal: Vec3::Z,
+        x_axis: Vec3::X,
+        major_radius: 3.0,
+        minor_radius: 2.5,
+        start_angle: 0.0,
+        end_angle: FRAC_PI_2,
+    });
+    let options = PipeOptions {
+        tolerance: 1e-4,
+        ..PipeOptions::default()
+    };
+    let pipe = pipe_curve(&rail, 0.2, &options).expect("椭圆弧管道");
+    assert_eq!(pipe.faces.len(), 3);
+    let volume_before = solid_volume(&pipe, 1e-9).expect("补盖前体积");
+    let mut open = pipe.clone();
+    remove_face_complete(&mut open, 2);
+    assert_eq!(naked_edges(&open).len(), 1);
+    let capped = cap_boundaries(&open, CapOptions::default()).expect("补回端盖");
+    assert_watertight(&capped);
+    let volume_after = solid_volume(&capped, 1e-9).expect("补盖后体积");
+    assert!(
+        (volume_after - volume_before).abs() <= volume_before.abs() * 1e-9,
+        "补盖体积应不变：{volume_before} vs {volume_after}"
+    );
+}
+
+/* ───────────────────────── 编译期覆盖：ClosedMode 变体 ───────────────────────── */
+
+#[test]
+fn closed_mode_variants_are_public() {
+    let options = PipeOptions {
+        caps: true,
+        radius_end: None,
+        up: None,
+        tolerance: 1e-6,
+        closed: ClosedMode::Auto,
+    };
+    let rail = line(Point3::ORIGIN, point(0.0, 0.0, 1.0));
+    assert!(pipe_curve(&rail, 0.5, &options).is_ok());
+}
