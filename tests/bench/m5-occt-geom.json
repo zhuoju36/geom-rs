@@ -4,7 +4,7 @@
       "area": 33.7564705438605,
       "faces": 19,
       "id": "box-cyl-r1.2-h1-union",
-      "ms": 43.540169,
+      "ms": 14.26694,
       "naked_edges": 0,
       "status": "ok",
       "volume": 12.720247423923775
@@ -13,7 +13,7 @@
       "area": 14.831124479337632,
       "faces": 10,
       "id": "box-cyl-r1.2-h1-intersection",
-      "ms": 43.976639999999996,
+      "ms": 12.966344,
       "naked_edges": 0,
       "status": "ok",
       "volume": 3.8036436326195466
@@ -22,7 +22,7 @@
       "area": 36.21793171239775,
       "faces": 12,
       "id": "box-cyl-r1.2-h1-difference",
-      "ms": 37.349927,
+      "ms": 14.756713,
       "naked_edges": 0,
       "status": "ok",
       "volume": 8.196356367380451
@@ -31,7 +31,7 @@
       "area": 33.88495846394905,
       "faces": 8,
       "id": "box-cyl-r0.6-h2.5-union",
-      "ms": 19.121872000000003,
+      "ms": 7.144671,
       "naked_edges": 0,
       "status": "ok",
       "volume": 12.565486691434131
@@ -40,7 +40,7 @@
       "area": 9.801752013884832,
       "faces": 3,
       "id": "box-cyl-r0.6-h2.5-intersection",
-      "ms": 19.308408,
+      "ms": 5.432214,
       "naked_edges": 0,
       "status": "ok",
       "volume": 2.261941022146179
@@ -49,7 +49,7 @@
       "area": 39.53982524041097,
       "faces": 8,
       "id": "box-cyl-r0.6-h2.5-difference",
-      "ms": 20.784346,
+      "ms": 5.849977999999999,
       "naked_edges": 0,
       "status": "ok",
       "volume": 9.73805945648636
@@ -58,7 +58,7 @@
       "area": 52.9088382621881,
       "faces": 10,
       "id": "sphere-box-r0.75-cap-union",
-      "ms": 60.106711,
+      "ms": 34.121416,
       "naked_edges": 0,
       "status": "ok",
       "volume": 17.636287493687117
@@ -67,7 +67,7 @@
       "area": 2.1598181492321364,
       "faces": 5,
       "id": "sphere-box-r0.75-cap-intersection",
-      "ms": 41.030825,
+      "ms": 11.640545000000001,
       "naked_edges": 0,
       "status": "ok",
       "volume": 0.1308985703647362
@@ -76,7 +76,7 @@
       "area": 6.872324422326252,
       "faces": 5,
       "id": "sphere-box-r0.75-cap-difference",
-      "ms": 65.182345,
+      "ms": 35.47692,
       "naked_edges": 0,
       "status": "ok",
       "volume": 1.6362630784311931
@@ -85,7 +85,7 @@
       "area": 33.981767242776485,
       "faces": 14,
       "id": "sphere-box-r1.0-corner-union",
-      "ms": 80.857394,
+      "ms": 25.233284,
       "naked_edges": 0,
       "status": "ok",
       "volume": 12.084488891455155
@@ -94,7 +94,7 @@
       "area": 11.584599556239297,
       "faces": 6,
       "id": "sphere-box-r1.0-corner-intersection",
-      "ms": 72.421483,
+      "ms": 19.337581999999998,
       "naked_edges": 0,
       "status": "ok",
       "volume": 3.3542997654096522
@@ -103,7 +103,7 @@
       "area": 8.443002924931905,
       "faces": 10,
       "id": "sphere-box-r1.0-corner-difference",
-      "ms": 92.12037500000001,
+      "ms": 25.115992,
       "naked_edges": 0,
       "status": "ok",
       "volume": 0.8344888745953543
@@ -112,7 +112,7 @@
       "area": 3.999978259120719,
       "faces": 3,
       "id": "cyl-cyl-r0.5-steinmetz-intersection",
-      "ms": 51.818669,
+      "ms": 8.587665,
       "naked_edges": 0,
       "status": "ok",
       "volume": 0.6666630431867865
@@ -121,7 +121,7 @@
       "area": 2.5599851465716994,
       "faces": 3,
       "id": "cyl-cyl-r0.4-steinmetz-intersection",
-      "ms": 51.299919,
+      "ms": 8.320376000000001,
       "naked_edges": 0,
       "status": "ok",
       "volume": 0.3413313544254856
@@ -130,7 +130,7 @@
       "area": 33.98161367934082,
       "faces": 14,
       "id": "sphere-box-r1.0-corner-union-phase0.0",
-      "ms": 79.780993,
+      "ms": 30.057779,
       "naked_edges": 0,
       "status": "ok",
       "volume": 12.084437696744988
@@ -139,7 +139,7 @@
       "area": 11.584599559107566,
       "faces": 6,
       "id": "sphere-box-r1.0-corner-intersection-phase0.0",
-      "ms": 72.402761,
+      "ms": 21.637134,
       "naked_edges": 0,
       "status": "ok",
       "volume": 3.3542997661761076
@@ -148,7 +148,7 @@
       "area": 8.442849364266543,
       "faces": 10,
       "id": "sphere-box-r1.0-corner-difference-phase0.0",
-      "ms": 82.582398,
+      "ms": 27.178639,
       "naked_edges": 0,
       "status": "ok",
       "volume": 0.8344376873555297
@@ -157,7 +157,7 @@
       "area": 33.981782480179035,
       "faces": 14,
       "id": "sphere-box-r1.0-corner-union-phase0.27",
-      "ms": 87.095891,
+      "ms": 19.958949999999998,
       "naked_edges": 0,
       "status": "ok",
       "volume": 12.084493953474354
@@ -166,7 +166,7 @@
       "area": 11.58459949682014,
       "faces": 6,
       "id": "sphere-box-r1.0-corner-intersection-phase0.27",
-      "ms": 69.177103,
+      "ms": 18.594012,
       "naked_edges": 0,
       "status": "ok",
       "volume": 3.354299749589293
@@ -175,7 +175,7 @@
       "area": 8.443018101628175,
       "faces": 10,
       "id": "sphere-box-r1.0-corner-difference-phase0.27",
-      "ms": 81.146944,
+      "ms": 19.995791,
       "naked_edges": 0,
       "status": "ok",
       "volume": 0.8344939495380588
@@ -184,7 +184,7 @@
       "area": 33.98175318223953,
       "faces": 14,
       "id": "sphere-box-r1.0-corner-union-phase0.4",
-      "ms": 79.556631,
+      "ms": 23.057904,
       "naked_edges": 0,
       "status": "ok",
       "volume": 12.084484517999355
@@ -193,7 +193,7 @@
       "area": 11.584599578091105,
       "faces": 6,
       "id": "sphere-box-r1.0-corner-intersection-phase0.4",
-      "ms": 71.894127,
+      "ms": 19.893053000000002,
       "naked_edges": 0,
       "status": "ok",
       "volume": 3.3542997712453912
@@ -202,7 +202,7 @@
       "area": 8.442988886983136,
       "faces": 10,
       "id": "sphere-box-r1.0-corner-difference-phase0.4",
-      "ms": 69.987335,
+      "ms": 25.456395999999998,
       "naked_edges": 0,
       "status": "ok",
       "volume": 0.8344841336809286
@@ -211,7 +211,7 @@
       "area": 11.707965295605662,
       "faces": 7,
       "id": "cyl-cyl-r0.5-steinmetz-union",
-      "ms": 52.192966,
+      "ms": 18.651838,
       "naked_edges": 0,
       "status": "ok",
       "volume": 2.4749230393287958
@@ -220,7 +220,7 @@
       "area": 7.853939165968887,
       "faces": 6,
       "id": "cyl-cyl-r0.5-steinmetz-difference",
-      "ms": 50.401978,
+      "ms": 11.318111,
       "naked_edges": 0,
       "status": "ok",
       "volume": 0.904129998070995
@@ -229,7 +229,7 @@
       "area": 9.503718026750663,
       "faces": 7,
       "id": "cyl-cyl-r0.4-steinmetz-union",
-      "ms": 54.72958,
+      "ms": 14.316699999999999,
       "naked_edges": 0,
       "status": "ok",
       "volume": 1.6692837399337423
@@ -238,7 +238,7 @@
       "area": 6.031834876545662,
       "faces": 6,
       "id": "cyl-cyl-r0.4-steinmetz-difference",
-      "ms": 53.287468999999994,
+      "ms": 17.570902,
       "naked_edges": 0,
       "status": "ok",
       "volume": 0.663976191979493
