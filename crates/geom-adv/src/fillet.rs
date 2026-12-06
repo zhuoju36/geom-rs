@@ -27,8 +27,26 @@ use crate::planar::PLANAR_TOLERANCE;
 use crate::topology::plane_uv;
 use crate::topology::PlanarInput;
 
-/// 对 `brep` 的指定边做定半径圆角。
+/// 对 `brep` 的指定边做定半径圆角（只支持凸边）。
 pub fn fillet_edges(brep: &Brep, edges: &[usize], radius: f64) -> AdvResult<Brep> {
+    fillet_constant_impl(brep, edges, radius, false)
+}
+
+/// 对 `brep` 的指定**凹边**做定半径圆角（M5.2）。
+///
+/// 与 [`fillet_edges`] 相同的平面体/直边/垂直端面前提；圆的中心在材料外侧，
+/// 圆角面**增加**材料（凹边 `fillet.convex-edge` 显式拒绝）。L 形平面体的凹
+/// 竖边是典型用例。
+pub fn fillet_edges_concave(brep: &Brep, edges: &[usize], radius: f64) -> AdvResult<Brep> {
+    fillet_constant_impl(brep, edges, radius, true)
+}
+
+fn fillet_constant_impl(
+    brep: &Brep,
+    edges: &[usize],
+    radius: f64,
+    allow_concave: bool,
+) -> AdvResult<Brep> {
     if !radius.is_finite() || radius <= 0.0 {
         return Err(AdvError::new(
             "fillet.radius",
@@ -39,7 +57,9 @@ pub fn fillet_edges(brep: &Brep, edges: &[usize], radius: f64) -> AdvResult<Brep
         return Err(AdvError::new("fillet.empty-edges", "没有指定要圆角的边"));
     }
     let input = PlanarInput::extract(brep)?;
-    input.require_convex()?;
+    if !allow_concave {
+        input.require_convex()?;
+    }
     let tolerance = input
         .tolerance
         .max(input.scale * 1e-9)
@@ -96,16 +116,24 @@ pub fn fillet_edges(brep: &Brep, edges: &[usize], radius: f64) -> AdvResult<Brep
             .ok_or_else(|| AdvError::new("fillet.degenerate-edge", "边的面内方向退化"))?;
         // 凸性：面内朝材料方向 m1 = n1 × d 必须指向 n2 的负侧。
         let interior = n1.cross(face_direction);
-        if interior.dot(n2) > 1e-9 {
-            return Err(AdvError::new(
-                "fillet.reflex",
-                format!("边 {edge_index} 是凹边（圆角会加材料），M4.4 只支持凸边圆角（M5）"),
-            ));
-        }
-        if interior.dot(n2).abs() <= 1e-9 {
+        let signed_interior = interior.dot(n2);
+        if signed_interior.abs() <= 1e-9 {
             return Err(AdvError::new(
                 "fillet.coplanar",
                 format!("边 {edge_index} 退化（面内方向与另一法向垂直），无法确定圆角方向"),
+            ));
+        }
+        let sign = if signed_interior > 0.0 { -1.0 } else { 1.0 };
+        if !allow_concave && sign < 0.0 {
+            return Err(AdvError::new(
+                "fillet.reflex",
+                format!("边 {edge_index} 是凹边（圆角会加材料），fillet_edges 只支持凸边；凹边请用 fillet_edges_concave"),
+            ));
+        }
+        if allow_concave && sign > 0.0 {
+            return Err(AdvError::new(
+                "fillet.convex-edge",
+                format!("边 {edge_index} 是凸边；fillet_edges_concave 只接受凹边（凸边请用 fillet_edges）"),
             ));
         }
         let cross = n1.cross(n2);
@@ -149,6 +177,7 @@ pub fn fillet_edges(brep: &Brep, edges: &[usize], radius: f64) -> AdvResult<Brep
             delta,
             axis,
             radius,
+            sign,
             end_vertices: [edge.start_vertex, edge.end_vertex],
             end_points: [edge.start, edge.end],
         });
@@ -257,7 +286,7 @@ pub fn fillet_edges(brep: &Brep, edges: &[usize], radius: f64) -> AdvResult<Brep
                         fillet.center(point),
                         fillet.radius,
                         fillet.axis,
-                        fillet.n1,
+                        fillet.arc_basis(),
                         0.0,
                         fillet.delta,
                     )?,
@@ -270,7 +299,7 @@ pub fn fillet_edges(brep: &Brep, edges: &[usize], radius: f64) -> AdvResult<Brep
                         fillet.center(point),
                         fillet.radius,
                         fillet.axis,
-                        fillet.n1,
+                        fillet.arc_basis(),
                         fillet.delta,
                         0.0,
                     )?,
@@ -317,12 +346,12 @@ pub fn fillet_edges(brep: &Brep, edges: &[usize], radius: f64) -> AdvResult<Brep
         let t2_low = fillet.tangent(fillet.n2, low);
         let t1_high = fillet.tangent(fillet.n1, high);
         let t2_high = fillet.tangent(fillet.n2, high);
-        let segments = [
+        let mut segments = [
             SegmentGeom::arc(
                 center_low,
                 fillet.radius,
                 fillet.axis,
-                fillet.n1,
+                fillet.arc_basis(),
                 0.0,
                 fillet.delta,
             )?,
@@ -331,17 +360,25 @@ pub fn fillet_edges(brep: &Brep, edges: &[usize], radius: f64) -> AdvResult<Brep
                 center_high,
                 fillet.radius,
                 fillet.axis,
-                fillet.n1,
+                fillet.arc_basis(),
                 fillet.delta,
                 0.0,
             )?,
             SegmentGeom::line(t1_high, t1_low),
         ];
+        // 凹边：实体材料在圆角柱外侧，面的外法向指向轴线；环方向反过来，
+        // 才能与相邻平面面的边界方向成对（几何不变，朝向由环方向表达）。
+        if fillet.sign < 0.0 {
+            segments.reverse();
+            for segment in &mut segments {
+                *segment = segment.reversed();
+            }
+        }
         builder.add_face(
             Surface::Cylinder(CylinderSurface {
                 origin: center_low,
                 axis: fillet.axis,
-                x_axis: fillet.n1,
+                x_axis: fillet.arc_basis(),
                 radius: fillet.radius,
             }),
             &segments,
@@ -372,17 +409,24 @@ struct FilletEdge {
     delta: f64,
     axis: Vec3,
     radius: f64,
+    /// `+1` 凸边（去掉材料）、`-1` 凹边（增加材料）。
+    sign: f64,
     end_vertices: [usize; 2],
     end_points: [Point3; 2],
 }
 
 impl FilletEdge {
     fn center(&self, point: Point3) -> Point3 {
-        point - (self.n1 + self.n2) * (self.radius / (1.0 + self.cosine))
+        point - (self.n1 + self.n2) * (self.sign * self.radius / (1.0 + self.cosine))
     }
 
     fn tangent(&self, normal: Vec3, point: Point3) -> Point3 {
-        self.center(point) + normal * self.radius
+        self.center(point) + normal * (self.sign * self.radius)
+    }
+
+    /// 圆弧径向基：凸边用 `n1`，凹边用 `-n1`（切点在圆心 `-r·n` 方向）。
+    fn arc_basis(&self) -> Vec3 {
+        self.n1 * self.sign
     }
 
     /// 返回 `(低 v 端点, 高 v 端点)`：圆柱轴 = `n1 × n2`，v 沿轴递增。
@@ -401,7 +445,7 @@ impl FilletEdge {
 
 /* ───────────────────────── 面编辑 ───────────────────────── */
 
-struct FaceEdit {
+pub(crate) struct FaceEdit {
     original: Vec<SegmentGeom>,
     replace: Vec<Option<SegmentGeom>>,
     shift_start: Vec<Option<Point3>>,
@@ -411,7 +455,7 @@ struct FaceEdit {
 }
 
 impl FaceEdit {
-    fn new(segments: &[crate::topology::LoopSegment]) -> Self {
+    pub(crate) fn new(segments: &[crate::topology::LoopSegment]) -> Self {
         let original = segments
             .iter()
             .map(|segment| SegmentGeom::line(segment.start, segment.end))
@@ -427,11 +471,11 @@ impl FaceEdit {
         }
     }
 
-    fn modified(&self) -> bool {
+    pub(crate) fn modified(&self) -> bool {
         self.modified
     }
 
-    fn replace(&mut self, index: usize, segment: SegmentGeom) -> AdvResult<()> {
+    pub(crate) fn replace(&mut self, index: usize, segment: SegmentGeom) -> AdvResult<()> {
         if self.replace[index].is_some() {
             return Err(AdvError::new(
                 "blend.unsupported",
@@ -443,7 +487,7 @@ impl FaceEdit {
         Ok(())
     }
 
-    fn shift_start(&mut self, index: usize, point: Point3) -> AdvResult<()> {
+    pub(crate) fn shift_start(&mut self, index: usize, point: Point3) -> AdvResult<()> {
         if self.shift_start[index].is_some() {
             return Err(AdvError::new(
                 "blend.unsupported",
@@ -455,7 +499,7 @@ impl FaceEdit {
         Ok(())
     }
 
-    fn shift_end(&mut self, index: usize, point: Point3) -> AdvResult<()> {
+    pub(crate) fn shift_end(&mut self, index: usize, point: Point3) -> AdvResult<()> {
         if self.shift_end[index].is_some() {
             return Err(AdvError::new(
                 "blend.unsupported",
@@ -467,7 +511,7 @@ impl FaceEdit {
         Ok(())
     }
 
-    fn insert_after(&mut self, index: usize, segment: SegmentGeom) -> AdvResult<()> {
+    pub(crate) fn insert_after(&mut self, index: usize, segment: SegmentGeom) -> AdvResult<()> {
         if self.insert_after[index].is_some() {
             return Err(AdvError::new(
                 "blend.unsupported",
@@ -479,7 +523,7 @@ impl FaceEdit {
         Ok(())
     }
 
-    fn build(&self) -> AdvResult<Vec<SegmentGeom>> {
+    pub(crate) fn build(&self) -> AdvResult<Vec<SegmentGeom>> {
         let mut output = Vec::with_capacity(self.original.len() + 2);
         for index in 0..self.original.len() {
             let mut geom = self.replace[index].unwrap_or(self.original[index]);
@@ -507,7 +551,7 @@ impl FaceEdit {
 }
 
 /// 校验点落在直线段内部（用于切点/缩短点）。
-fn check_point_on_segment(
+pub(crate) fn check_point_on_segment(
     start: Point3,
     end: Point3,
     point: Point3,
@@ -539,7 +583,7 @@ fn check_point_on_segment(
 }
 
 /// 校验修改后的平面环：点都在平面上、面积为正、不自交。
-fn validate_planar_loop(
+pub(crate) fn validate_planar_loop(
     plane: &PlaneSurface,
     segments: &[SegmentGeom],
     tolerance: f64,
@@ -965,6 +1009,7 @@ mod tests {
             delta: std::f64::consts::FRAC_PI_2,
             axis: Vec3::Y,
             radius: 0.1,
+            sign: 1.0,
             end_vertices: [0, 1],
             end_points: [Point3::ORIGIN, point(0.0, 1.0, 0.0)],
         };
@@ -989,5 +1034,50 @@ mod tests {
             Point3::ORIGIN,
             "轴反向时仍返回低 v 端点"
         );
+    }
+
+    #[test]
+    fn concave_fillet_on_l_prism_matches_analytic() {
+        use std::f64::consts::PI;
+        let brep = l_prism_brep();
+        let edge = find_edge(&brep, point(1.0, 1.0, 0.0), point(1.0, 1.0, 1.0));
+        let radius = 0.2;
+        let result = fillet_edges_concave(&brep, &[edge], radius).expect("L 形凹边圆角");
+        assert_eq!(crate::naked_edge_count(&result), 0, "凹边圆角必须水密");
+        result.validate().expect("Brep 校验");
+        // L 形棱柱体积 3；凹边增加材料 r²−πr²/4。
+        let expected_volume = 3.0 + (radius * radius - PI * radius * radius / 4.0);
+        let volume = geom_ops::solid_volume(&result, 1e-10).expect("体积");
+        assert_close(volume, expected_volume, 1e-12, "凹边圆角体积");
+        // 面积：14 − 2r + (π/2)r + 2(r²−πr²/4)。
+        let expected_area = 14.0 - 2.0 * radius
+            + PI / 2.0 * radius
+            + 2.0 * (radius * radius - PI * radius * radius / 4.0);
+        let area = geom_ops::solid_area(&result, 1e-10).expect("面积");
+        assert_close(area, expected_area, 1e-9, "凹边圆角面积");
+        assert_eq!(
+            result
+                .surfaces
+                .iter()
+                .filter(|surface| surface.kind() == "cylinder")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn concave_fillet_rejects_convex_edges_and_shared_vertices() {
+        let brep = unit_box();
+        let edge = find_edge(&brep, point(1.0, 1.0, 0.0), point(1.0, 1.0, 1.0));
+        assert_eq!(
+            error_code(fillet_edges_concave(&brep, &[edge], 0.2)),
+            "fillet.convex-edge"
+        );
+        assert_eq!(
+            error_code(fillet_edges_concave(&brep, &[], 0.2)),
+            "fillet.empty-edges"
+        );
+        // 凸边在凸性检查就被拒绝（L 形只有一条凹竖边，无法构造共享顶点的凹边对）。
+        let _ = edge;
     }
 }

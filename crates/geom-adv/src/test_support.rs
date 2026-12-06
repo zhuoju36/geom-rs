@@ -238,3 +238,201 @@ pub(crate) fn pyramid_brep() -> Brep {
         .to_brep()
         .expect("四棱锥 Brep 应可装配")
 }
+
+/* ───────── M5.2 解析曲面测试实体（圆柱 / 半球 / D 形柱） ───────── */
+
+use geom_core::surface::{CylinderSurface, SphereSurface};
+
+use crate::curved::{CurvedSolidBuilder, SegmentGeom};
+
+/// 解析圆柱实体：侧面 `Surface::Cylinder` + 上下平面盘。
+pub(crate) fn analytic_cylinder_brep(radius: f64, height: f64) -> Brep {
+    use std::f64::consts::TAU;
+    let mut builder = CurvedSolidBuilder::new(1e-9);
+    builder.allow_single_edge_loops();
+    let bottom =
+        SegmentGeom::arc(Point3::ORIGIN, radius, Vec3::Z, Vec3::X, 0.0, TAU).expect("底圆");
+    let top = SegmentGeom::arc(point(0.0, 0.0, height), radius, Vec3::Z, Vec3::X, TAU, 0.0)
+        .expect("顶圆");
+    let seam_up = SegmentGeom::line(point(radius, 0.0, 0.0), point(radius, 0.0, height));
+    let seam_down = seam_up.reversed();
+    builder
+        .add_face(
+            geom_core::Surface::Cylinder(CylinderSurface {
+                origin: Point3::ORIGIN,
+                axis: Vec3::Z,
+                x_axis: Vec3::X,
+                radius,
+            }),
+            &[bottom, seam_up, top, seam_down],
+        )
+        .expect("圆柱侧面");
+    let bottom_loop =
+        SegmentGeom::arc(Point3::ORIGIN, radius, Vec3::Z, Vec3::X, TAU, 0.0).expect("底盘边界");
+    builder
+        .add_face(
+            geom_core::Surface::Plane(PlaneSurface {
+                origin: Point3::ORIGIN,
+                normal: Vec3::new(0.0, 0.0, -1.0),
+                x_axis: Vec3::X,
+            }),
+            &[bottom_loop],
+        )
+        .expect("底盘");
+    let top_loop = SegmentGeom::arc(point(0.0, 0.0, height), radius, Vec3::Z, Vec3::X, 0.0, TAU)
+        .expect("顶盘边界");
+    builder
+        .add_face(
+            geom_core::Surface::Plane(PlaneSurface {
+                origin: point(0.0, 0.0, height),
+                normal: Vec3::Z,
+                x_axis: Vec3::X,
+            }),
+            &[top_loop],
+        )
+        .expect("顶盘");
+    builder.finish(true).expect("圆柱实体应水密")
+}
+
+/// 解析球体：两个半球面（同一 `Surface::Sphere` 几何、各自一个赤道环）。
+pub(crate) fn analytic_sphere_brep(radius: f64) -> Brep {
+    use std::f64::consts::{FRAC_PI_2, TAU};
+    let mut builder = CurvedSolidBuilder::new(1e-9);
+    builder.allow_single_edge_loops();
+    let surface = geom_core::Surface::Sphere(SphereSurface {
+        center: Point3::ORIGIN,
+        radius,
+    });
+    let equator_ccw = SegmentGeom::arc(Point3::ORIGIN, radius, Vec3::Z, Vec3::X, 0.0, TAU)
+        .expect("赤道（北半球环）");
+    let equator_cw = SegmentGeom::arc(Point3::ORIGIN, radius, Vec3::Z, Vec3::X, TAU, 0.0)
+        .expect("赤道（南半球环）");
+    builder
+        .add_face_with(
+            surface.clone(),
+            &[equator_ccw],
+            None,
+            false,
+            Some(geom_core::brep::NaturalDomain::new(
+                [0.0, TAU],
+                [0.0, FRAC_PI_2],
+            )),
+        )
+        .expect("北半球");
+    builder
+        .add_face_with(
+            surface,
+            &[equator_cw],
+            None,
+            false,
+            Some(geom_core::brep::NaturalDomain::new(
+                [0.0, TAU],
+                [-FRAC_PI_2, 0.0],
+            )),
+        )
+        .expect("南半球");
+    builder.finish(true).expect("球体应水密")
+}
+
+/// D 形柱（平面 + 圆柱混合）：半圆 x≤0 沿 z 拉伸高度 `height`。
+pub(crate) fn d_shape_brep(radius: f64, height: f64) -> Brep {
+    use std::f64::consts::FRAC_PI_2;
+    let mut builder = CurvedSolidBuilder::new(1e-9);
+    builder.allow_single_edge_loops();
+    let cylinder_surface = geom_core::Surface::Cylinder(CylinderSurface {
+        origin: Point3::ORIGIN,
+        axis: Vec3::Z,
+        x_axis: Vec3::X,
+        radius,
+    });
+    let bottom_arc = SegmentGeom::arc(
+        Point3::ORIGIN,
+        radius,
+        Vec3::Z,
+        Vec3::X,
+        FRAC_PI_2,
+        3.0 * FRAC_PI_2,
+    )
+    .expect("半圆柱底弧");
+    let top_arc = SegmentGeom::arc(
+        point(0.0, 0.0, height),
+        radius,
+        Vec3::Z,
+        Vec3::X,
+        3.0 * FRAC_PI_2,
+        FRAC_PI_2,
+    )
+    .expect("半圆柱顶弧");
+    let line_minus = SegmentGeom::line(point(0.0, -radius, 0.0), point(0.0, -radius, height));
+    let line_plus = SegmentGeom::line(point(0.0, radius, height), point(0.0, radius, 0.0));
+    builder
+        .add_face(
+            cylinder_surface,
+            &[bottom_arc, line_minus, top_arc, line_plus],
+        )
+        .expect("半圆柱面");
+    // 平面 x=0（外法向 +X；material x<0）。
+    let flat_loop = vec![
+        SegmentGeom::line(point(0.0, radius, 0.0), point(0.0, radius, height)),
+        SegmentGeom::line(point(0.0, radius, height), point(0.0, -radius, height)),
+        SegmentGeom::line(point(0.0, -radius, height), point(0.0, -radius, 0.0)),
+        SegmentGeom::line(point(0.0, -radius, 0.0), point(0.0, radius, 0.0)),
+    ];
+    builder
+        .add_face(
+            geom_core::Surface::Plane(PlaneSurface {
+                origin: Point3::ORIGIN,
+                normal: Vec3::X,
+                x_axis: Vec3::Z,
+            }),
+            &flat_loop,
+        )
+        .expect("平面 x=0");
+    // 底盖 z=0（外法向 -Z）。
+    let bottom_cap = vec![
+        SegmentGeom::arc(
+            Point3::ORIGIN,
+            radius,
+            Vec3::Z,
+            Vec3::X,
+            3.0 * FRAC_PI_2,
+            FRAC_PI_2,
+        )
+        .expect("底盖弧"),
+        SegmentGeom::line(point(0.0, radius, 0.0), point(0.0, -radius, 0.0)),
+    ];
+    builder
+        .add_face(
+            geom_core::Surface::Plane(PlaneSurface {
+                origin: Point3::ORIGIN,
+                normal: Vec3::new(0.0, 0.0, -1.0),
+                x_axis: Vec3::X,
+            }),
+            &bottom_cap,
+        )
+        .expect("底盖");
+    // 顶盖 z=H（外法向 +Z）。
+    let top_cap = vec![
+        SegmentGeom::arc(
+            point(0.0, 0.0, height),
+            radius,
+            Vec3::Z,
+            Vec3::X,
+            FRAC_PI_2,
+            3.0 * FRAC_PI_2,
+        )
+        .expect("顶盖弧"),
+        SegmentGeom::line(point(0.0, -radius, height), point(0.0, radius, height)),
+    ];
+    builder
+        .add_face(
+            geom_core::Surface::Plane(PlaneSurface {
+                origin: point(0.0, 0.0, height),
+                normal: Vec3::Z,
+                x_axis: Vec3::X,
+            }),
+            &top_cap,
+        )
+        .expect("顶盖");
+    builder.finish(true).expect("D 形柱应水密")
+}

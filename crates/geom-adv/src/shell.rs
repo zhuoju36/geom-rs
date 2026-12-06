@@ -20,6 +20,7 @@
 use geom_core::brep::Brep;
 use geom_core::math::Point3;
 use geom_core::surface::PlaneSurface;
+use geom_core::Surface;
 
 use crate::error::{AdvError, AdvResult};
 use crate::planar::{PlanarFace, PlanarSolid, PLANAR_TOLERANCE};
@@ -27,6 +28,13 @@ use crate::topology::PlanarInput;
 
 /// 抽壳：`thickness` 为壁厚（正 = 向内，负 = 向外），`open_faces` 为开口面。
 pub fn shell_solid(brep: &Brep, thickness: f64, open_faces: &[usize]) -> AdvResult<Brep> {
+    let all_planar = brep
+        .faces
+        .iter()
+        .all(|face| matches!(brep.surfaces.get(face.surface), Some(Surface::Plane(_))));
+    if !all_planar {
+        return crate::shell_general::shell_solid_analytic(brep, thickness, open_faces);
+    }
     if !thickness.is_finite() || thickness == 0.0 {
         return Err(AdvError::new(
             "shell.thickness",

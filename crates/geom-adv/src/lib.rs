@@ -7,8 +7,12 @@
 //!   所有面必须是平面，面片用 [`PlanarSolid`] 表示（可从 Brep 提取/导出）；
 //! - M4.4 的圆角/倒角/抽壳针对**凸平面多面体**：`fillet_edges` 生成
 //!   「平面 + 圆柱」混合实体，`chamfer_edges`/`shell_solid` 仍输出平面体；
-//! - 解析不支持时（NURBS 布尔、变半径/角部圆角、凹多面体/带孔面抽壳等）返回
-//!   显式 `unsupported` 错误码，由上层回退 OCCT（M5）；
+//! - M5.2 追加：`fillet_edges_variable`（沿直边线性变半径，斜圆锥有理 NURBS）、
+//!   `fillet_edges_corner`（三边正交盒子角的球面八分片）、`fillet_edges_concave`
+//!   （平面体凹边定半径圆角），以及 `shell_solid` 对 plane/cylinder/sphere 解析
+//!   面片的一般抽壳（闭合正/负厚度 + 平面开口面 rim）；
+//! - 解析不支持时（NURBS 布尔、NURBS/旋转/拉伸偏移、曲面开口等）返回显式
+//!   `unsupported` 错误码，由上层回退 OCCT；
 //! - 失败/退化（非流形、零体积、非水密）返回可读错误，不伪造拓扑。
 //!
 //! 实际用法见 [`union`] / [`intersection`] / [`difference`]，输入用
@@ -21,11 +25,15 @@ pub mod chamfer;
 mod curved;
 pub mod error;
 pub mod fillet;
+pub mod fillet_corner;
+pub mod fillet_variable;
 pub mod planar;
 pub mod shell;
+mod shell_general;
 #[cfg(test)]
 mod test_support;
 mod topology;
+pub mod volume;
 
 pub use boolean::{
     boolean, count_face_pair_lines, difference, intersection, naked_edge_count, solid_reference,
@@ -33,6 +41,9 @@ pub use boolean::{
 };
 pub use chamfer::chamfer_edges;
 pub use error::{AdvError, AdvResult};
-pub use fillet::fillet_edges;
+pub use fillet::{fillet_edges, fillet_edges_concave};
+pub use fillet_corner::fillet_edges_corner;
+pub use fillet_variable::{fillet_edges_variable, VariableFilletOptions};
 pub use planar::{PlanarFace, PlanarSolid, PLANAR_TOLERANCE};
 pub use shell::shell_solid;
+pub use volume::{solid_area_analytic, solid_volume_analytic};

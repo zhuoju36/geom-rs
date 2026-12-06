@@ -21,7 +21,7 @@ use geom_core::brep::{
 };
 use geom_core::curve::{ArcCurve, Curve, LineCurve};
 use geom_core::math::{Point3, Vec3};
-use geom_core::surface::{CylinderSurface, PlaneSurface};
+use geom_core::surface::{CylinderSurface, PlaneSurface, SphereSurface};
 use geom_core::Surface;
 
 use crate::error::{AdvError, AdvResult};
@@ -134,6 +134,83 @@ impl SegmentGeom {
         self.point_at(0.5)
     }
 
+    /// 不夹取参数的采样（接缝向外抽壳时内顶点可能在原边延长线上）。
+    pub(crate) fn point_at_unclamped(&self, fraction: f64) -> Point3 {
+        match self {
+            Self::Line { start, end } => start.lerp(*end, fraction),
+            Self::Arc {
+                center,
+                radius,
+                normal,
+                x_axis,
+                start_angle,
+                end_angle,
+            } => {
+                let angle = start_angle + (end_angle - start_angle) * fraction;
+                arc_point(*center, *radius, *normal, *x_axis, angle)
+            }
+        }
+    }
+
+    /// 反向遍历同一段几何（起止点互换；圆弧扫掠角取反）。
+    pub(crate) fn reversed(&self) -> Self {
+        match *self {
+            Self::Line { start, end } => Self::Line {
+                start: end,
+                end: start,
+            },
+            Self::Arc {
+                center,
+                radius,
+                normal,
+                x_axis,
+                start_angle,
+                end_angle,
+            } => Self::Arc {
+                center,
+                radius,
+                normal,
+                x_axis,
+                start_angle: end_angle,
+                end_angle: start_angle,
+            },
+        }
+    }
+
+    /// 圆弧：从球/圆上的 `start` 到 `end`，法向 `normal`（用来定有符号扫掠角）。
+    ///
+    /// 只用于「两者都在以 `center` 为心、`normal` 为轴、`radius` 为半径的圆上」
+    /// 的调用点；若 `start`/`end` 不满足会返回 `blend.arc`。
+    pub(crate) fn arc_between(
+        center: Point3,
+        radius: f64,
+        normal: Vec3,
+        start: Point3,
+        end: Point3,
+    ) -> AdvResult<Self> {
+        let normal = normal
+            .normalized()
+            .ok_or_else(|| AdvError::new("blend.arc", "圆弧平面法向退化（零向量）"))?;
+        let start_radial = start - center;
+        let end_radial = end - center;
+        if (start_radial.length() - radius).abs() > radius.abs() * 1e-6 + 1e-12
+            || (end_radial.length() - radius).abs() > radius.abs() * 1e-6 + 1e-12
+        {
+            return Err(AdvError::new("blend.arc", "arc_between：端点不在指定圆上"));
+        }
+        let x_axis = start_radial
+            .normalized()
+            .ok_or_else(|| AdvError::new("blend.arc", "圆弧起点径向退化"))?;
+        let sweep = start_radial
+            .cross(end_radial)
+            .dot(normal)
+            .atan2(start_radial.dot(end_radial));
+        if !sweep.is_finite() || sweep.abs() <= 1e-12 {
+            return Err(AdvError::new("blend.arc", "arc_between：扫掠角为零"));
+        }
+        Self::arc(center, radius, normal, x_axis, 0.0, sweep)
+    }
+
     pub(crate) fn with_start(&self, point: Point3) -> AdvResult<Self> {
         match self {
             Self::Line { end, .. } => Ok(Self::Line {
@@ -199,11 +276,15 @@ struct EdgeTemplate {
     curve: usize,
     start: usize,
     end: usize,
+    /// 1/4 参数点：闭合边（整圆）判定使用方向用，避免依赖可能非法的
+    /// 反向圆弧参数域。
+    quarter: Point3,
 }
 
 /// 由「曲面 + 弓形环」装配 Brep。
 pub(crate) struct CurvedSolidBuilder {
     tolerance: f64,
+    min_loop_segments: usize,
     vertices: Vec<Point3>,
     /// 只用于边匹配的中点键（不进入 `vertices` 表）。
     key_points: Vec<Point3>,
@@ -222,6 +303,7 @@ impl CurvedSolidBuilder {
     pub(crate) fn new(tolerance: f64) -> Self {
         Self {
             tolerance,
+            min_loop_segments: 3,
             vertices: Vec::new(),
             key_points: Vec::new(),
             curves: Vec::new(),
@@ -234,6 +316,11 @@ impl CurvedSolidBuilder {
             attributes: Vec::new(),
             uses: Vec::new(),
         }
+    }
+
+    /// 允许 1 条闭合边构成的面（整圆边界：盘子、半球等）。
+    pub(crate) fn allow_single_edge_loops(&mut self) {
+        self.min_loop_segments = 1;
     }
 
     fn weld(&mut self, point: Point3) -> AdvResult<usize> {
@@ -269,125 +356,258 @@ impl CurvedSolidBuilder {
         surface: Surface,
         segments: &[SegmentGeom],
     ) -> AdvResult<usize> {
-        if segments.len() < 3 {
-            return Err(AdvError::new(
-                "blend.loop",
-                format!("面至少需要 3 段边界，实际 {}", segments.len()),
-            ));
+        self.add_face_with(surface, segments, None, false, None)
+    }
+
+    /// 加入一张面（可显式给 pcurve / 面反转标志 / 自然域）。
+    ///
+    /// - `pcurves` 与 `segments` 等长，按环方向给出；`None` 时由曲面类型从 3D
+    ///   段解析生成；
+    /// - `reversed` 写进 `face.reversed`（抽壳的内腔面 / 反转面用）；
+    /// - `natural_domain` 显式给出时优先（抽壳复制输入参数域）。
+    pub(crate) fn add_face_with(
+        &mut self,
+        surface: Surface,
+        segments: &[SegmentGeom],
+        pcurves: Option<&[Curve]>,
+        reversed: bool,
+        natural_domain: Option<NaturalDomain>,
+    ) -> AdvResult<usize> {
+        self.add_face_loops(
+            surface,
+            &[(LoopKind::Outer, segments.to_vec())],
+            pcurves.map(|pcurves| vec![pcurves.to_vec()]),
+            reversed,
+            natural_domain,
+        )
+    }
+
+    /// 多环面（外环 + 内环）：抽壳开口 rim 用。
+    pub(crate) fn add_face_multi(
+        &mut self,
+        surface: Surface,
+        loops: &[(LoopKind, Vec<SegmentGeom>)],
+        reversed: bool,
+        natural_domain: Option<NaturalDomain>,
+    ) -> AdvResult<usize> {
+        self.add_face_loops(surface, loops, None, reversed, natural_domain)
+    }
+
+    fn add_face_loops(
+        &mut self,
+        surface: Surface,
+        loops: &[(LoopKind, Vec<SegmentGeom>)],
+        pcurves: Option<Vec<Vec<Curve>>>,
+        reversed: bool,
+        natural_domain: Option<NaturalDomain>,
+    ) -> AdvResult<usize> {
+        if loops.is_empty() {
+            return Err(AdvError::new("blend.loop", "面至少需要 1 个环"));
         }
-        for index in 0..segments.len() {
-            let current = segments[index];
-            let next = segments[(index + 1) % segments.len()];
-            let gap = current.end().distance_to(next.start());
-            if gap > self.tolerance.max(1e-9) {
+        if let Some(pcurves) = &pcurves {
+            if pcurves.len() != loops.len() {
                 return Err(AdvError::new(
-                    "blend.loop-not-closed",
-                    format!("环在段 {index} 处不闭合（间隙 {gap}）"),
+                    "blend.pcurve",
+                    "pcurve 环数量与边界环数量不一致",
                 ));
             }
+            for (loop_pcurves, (_, segments)) in pcurves.iter().zip(loops.iter()) {
+                if loop_pcurves.len() != segments.len() {
+                    return Err(AdvError::new(
+                        "blend.pcurve",
+                        format!(
+                            "pcurve 数量 {} 与边界段数量 {} 不一致",
+                            loop_pcurves.len(),
+                            segments.len()
+                        ),
+                    ));
+                }
+            }
+        }
+        let mut all_segments: Vec<SegmentGeom> = Vec::new();
+        for (_, segments) in loops {
+            if segments.len() < self.min_loop_segments || segments.is_empty() {
+                return Err(AdvError::new(
+                    "blend.loop",
+                    format!(
+                        "每个环至少需要 {} 段边界，实际 {}",
+                        self.min_loop_segments,
+                        segments.len()
+                    ),
+                ));
+            }
+            for index in 0..segments.len() {
+                let current = segments[index];
+                let next = segments[(index + 1) % segments.len()];
+                let gap = current.end().distance_to(next.start());
+                if gap > self.tolerance.max(1e-9) {
+                    return Err(AdvError::new(
+                        "blend.loop-not-closed",
+                        format!("环在段 {index} 处不闭合（间隙 {gap}）"),
+                    ));
+                }
+            }
+            all_segments.extend_from_slice(segments);
         }
         let surface_index = self.surfaces.len();
         self.surfaces.push(surface.clone());
-        let mut trim_indices = Vec::with_capacity(segments.len());
-        for segment in segments {
-            let start_vertex = self.weld(segment.start())?;
-            let end_vertex = self.weld(segment.end())?;
-            // 中点键只用于区分优弧/劣弧，不进入 vertices 表（否则会留下死顶点）。
-            let mid_key = self.weld_key_point(segment.midpoint())?;
-            if start_vertex == end_vertex {
-                return Err(AdvError::new(
-                    "blend.degenerate-edge",
-                    "边界段起止点重合（退化段）",
-                ));
-            }
-            let key = (
-                start_vertex.min(end_vertex),
-                start_vertex.max(end_vertex),
-                mid_key,
-            );
-            let edge_index = match self.edge_map.get(&key).copied() {
-                Some(edge_index) => edge_index,
-                None => {
-                    let curve = self.curves.len();
-                    self.curves.push(segment.to_curve());
-                    let edge_index = self.edges.len();
-                    self.edges.push(EdgeTemplate {
-                        curve,
-                        start: start_vertex,
-                        end: end_vertex,
-                    });
-                    self.edge_map.insert(key, edge_index);
-                    self.uses.push(Vec::new());
-                    edge_index
+        let mut loop_indices = Vec::with_capacity(loops.len());
+        for (loop_position, (kind, segments)) in loops.iter().enumerate() {
+            let mut trim_indices = Vec::with_capacity(segments.len());
+            for (position, segment) in segments.iter().enumerate() {
+                let start_vertex = self.weld(segment.start())?;
+                let end_vertex = self.weld(segment.end())?;
+                let mid_key = self.weld_key_point(segment.midpoint())?;
+                let degenerate = segment.start().distance_to(segment.end()) <= self.tolerance
+                    && segment.midpoint().distance_to(segment.start()) <= self.tolerance;
+                if degenerate {
+                    return Err(AdvError::new(
+                        "blend.degenerate-edge",
+                        "边界段起止点与中点重合（退化段）",
+                    ));
                 }
-            };
-            let reversed = self.edges[edge_index].start != start_vertex;
-            let curve_3d = self.edges[edge_index].curve;
-            let curve_2d = self.curve_to_uv(&surface, segment)?;
-            let curve_2d_index = self.curves.len();
-            self.curves.push(curve_2d);
-            let trim = self.trims.len();
-            self.trims.push(Trim {
-                curve_2d: Some(curve_2d_index),
-                curve_3d: Some(curve_3d),
-                edge: Some(edge_index),
-                reversed,
-                tolerance: self.tolerance,
-                start: None,
-                end: None,
+                let key = (
+                    start_vertex.min(end_vertex),
+                    start_vertex.max(end_vertex),
+                    mid_key,
+                );
+                let edge_index = match self.edge_map.get(&key).copied() {
+                    Some(edge_index) => edge_index,
+                    None => {
+                        let curve = self.curves.len();
+                        self.curves.push(segment.to_curve());
+                        let edge_index = self.edges.len();
+                        self.edges.push(EdgeTemplate {
+                            curve,
+                            start: start_vertex,
+                            end: end_vertex,
+                            quarter: segment.point_at(0.25),
+                        });
+                        self.edge_map.insert(key, edge_index);
+                        self.uses.push(Vec::new());
+                        edge_index
+                    }
+                };
+                let reversed_to_edge = if start_vertex != end_vertex {
+                    self.edges[edge_index].start != start_vertex
+                } else {
+                    self.edges[edge_index]
+                        .quarter
+                        .distance_to(segment.point_at(0.25))
+                        > self.tolerance
+                };
+                let curve_3d = self.edges[edge_index].curve;
+                let curve_2d = match &pcurves {
+                    Some(pcurves) => pcurves[loop_position][position].clone(),
+                    None => self.curve_to_uv(&surface, segment)?,
+                };
+                let curve_2d_index = self.curves.len();
+                self.curves.push(curve_2d);
+                let trim = self.trims.len();
+                self.trims.push(Trim {
+                    curve_2d: Some(curve_2d_index),
+                    curve_3d: Some(curve_3d),
+                    edge: Some(edge_index),
+                    reversed: reversed_to_edge,
+                    tolerance: self.tolerance,
+                    start: None,
+                    end: None,
+                });
+                self.uses[edge_index]
+                    .push((self.faces.len(), if reversed_to_edge { 1 } else { 0 }));
+                trim_indices.push(trim);
+            }
+            loop_indices.push(self.loops.len());
+            self.loops.push(Loop {
+                kind: *kind,
+                trims: trim_indices,
             });
-            self.uses[edge_index].push((self.faces.len(), if reversed { 1 } else { 0 }));
-            trim_indices.push(trim);
         }
-        let loop_index = self.loops.len();
-        self.loops.push(Loop {
-            kind: LoopKind::Outer,
-            trims: trim_indices,
-        });
         let face_index = self.faces.len();
         self.faces.push(Face {
             surface: surface_index,
-            loops: vec![loop_index],
-            reversed: false,
+            loops: loop_indices,
+            reversed,
         });
         self.attributes.push(FaceAttributes {
-            natural_domain: self.natural_domain(&surface, segments),
+            natural_domain: natural_domain.or_else(|| self.natural_domain(&surface, &all_segments)),
             trim_history: None,
         });
         Ok(face_index)
     }
 
-    /// 面的 2D pcurve：平面精确映射，圆柱上的等 v 弧/母线映射成 UV 直线。
+    /// 面的 2D pcurve：平面精确映射，圆柱上的等 v 弧/母线映射成 UV 直线，
+    /// 球面上的等 u/等 v 大圆弧映射成 UV 直线。
     fn curve_to_uv(&self, surface: &Surface, segment: &SegmentGeom) -> AdvResult<Curve> {
         match surface {
             Surface::Plane(plane) => segment_to_plane_uv(plane, segment),
             Surface::Cylinder(cylinder) => segment_to_cylinder_uv(cylinder, segment),
+            Surface::Sphere(sphere) => segment_to_sphere_uv(sphere, segment),
             other => Err(AdvError::new(
                 "blend.unsupported",
                 format!(
-                    "圆角/倒角 MVP 只支持平面/圆柱面片，实际 {} 曲面",
+                    "圆角/倒角/抽壳 MVP 只支持平面/圆柱/球面片，实际 {} 曲面",
                     other.kind()
                 ),
             )),
         }
     }
 
+    /// 由采样点推导自然参数域；周期方向沿采样顺序 unwrap，避免整圆跨 seam。
     fn natural_domain(&self, surface: &Surface, segments: &[SegmentGeom]) -> Option<NaturalDomain> {
+        let periodic_u = matches!(
+            surface,
+            Surface::Cylinder(_) | Surface::Sphere(_) | Surface::Cone(_) | Surface::Torus(_)
+        );
         let mut minimum = [f64::INFINITY; 2];
         let mut maximum = [f64::NEG_INFINITY; 2];
+        let mut u_reference: Option<f64> = None;
+        let tolerance = self.tolerance.max(1e-9);
+        let has_closed = segments.iter().any(|segment| {
+            segment.start().distance_to(segment.end()) <= tolerance
+                && segment.midpoint().distance_to(segment.start()) > tolerance
+        });
         for segment in segments {
-            for sample in 0..=8 {
-                let point = segment.point_at(sample as f64 / 8.0);
+            for sample in 0..=16 {
+                let point = segment.point_at(sample as f64 / 16.0);
                 let uv = match surface {
                     Surface::Plane(plane) => crate::topology::plane_uv(plane, point),
                     Surface::Cylinder(cylinder) => cylinder_uv(cylinder, point).ok()?,
+                    Surface::Sphere(sphere) => {
+                        let relative = point - sphere.center;
+                        let sine = (relative.z / sphere.radius).clamp(-1.0, 1.0);
+                        let v = sine.asin();
+                        let at_pole = sine.abs() >= 1.0 - 1e-9;
+                        let u = if at_pole {
+                            u_reference.unwrap_or_else(|| relative.y.atan2(relative.x))
+                        } else {
+                            relative.y.atan2(relative.x)
+                        };
+                        [u, v]
+                    }
                     _ => return None,
                 };
-                minimum[0] = minimum[0].min(uv[0]);
+                let u = if periodic_u {
+                    let value = match u_reference {
+                        Some(reference) => nearest_angle(uv[0], reference),
+                        None => uv[0],
+                    };
+                    u_reference = Some(value);
+                    value
+                } else {
+                    uv[0]
+                };
+                minimum[0] = minimum[0].min(u);
                 minimum[1] = minimum[1].min(uv[1]);
-                maximum[0] = maximum[0].max(uv[0]);
+                maximum[0] = maximum[0].max(u);
                 maximum[1] = maximum[1].max(uv[1]);
             }
+        }
+        if periodic_u && has_closed {
+            // 整圆边界（如完整圆柱侧面 / 球面赤道）覆盖整个周期 u：固定
+            // [0, 2π]，避免正/反向整圆采样产生的 ±2π 双倍跨度。
+            minimum[0] = 0.0;
+            maximum[0] = std::f64::consts::TAU;
         }
         let domain = NaturalDomain::new([minimum[0], maximum[0]], [minimum[1], maximum[1]]);
         domain.is_valid().then_some(domain)
@@ -499,6 +719,30 @@ fn segment_to_plane_uv(plane: &PlaneSurface, segment: &SegmentGeom) -> AdvResult
             end_angle,
         } => {
             let center_uv = crate::topology::plane_uv(plane, *center);
+            // 整圆：端点重合，用 1/4 点定方向，显式给 2π 扫掠角。
+            if segment.start().distance_to(segment.end()) <= 1e-12 {
+                let start_uv = crate::topology::plane_uv(plane, segment.start());
+                let quarter_uv = crate::topology::plane_uv(plane, segment.point_at(0.25));
+                let radial = |uv: [f64; 2]| [uv[0] - center_uv[0], uv[1] - center_uv[1]];
+                let start_vec = radial(start_uv);
+                let quarter_vec = radial(quarter_uv);
+                let cross = start_vec[0] * quarter_vec[1] - start_vec[1] * quarter_vec[0];
+                let start_angle_uv = start_vec[1].atan2(start_vec[0]);
+                let sweep = if cross >= 0.0 {
+                    std::f64::consts::TAU
+                } else {
+                    -std::f64::consts::TAU
+                };
+                return Ok(Curve::Arc(ArcCurve {
+                    reversed: false,
+                    center: Point3::new(center_uv[0], center_uv[1], 0.0),
+                    radius: *radius,
+                    normal: Vec3::Z,
+                    x_axis: Vec3::X,
+                    start_angle: start_angle_uv,
+                    end_angle: start_angle_uv + sweep,
+                }));
+            }
             let at = |angle: f64| {
                 crate::topology::plane_uv(
                     plane,
@@ -560,35 +804,136 @@ fn cylinder_uv(cylinder: &CylinderSurface, point: Point3) -> AdvResult<[f64; 2]>
 }
 
 fn segment_to_cylinder_uv(cylinder: &CylinderSurface, segment: &SegmentGeom) -> AdvResult<Curve> {
-    let start = cylinder_uv(cylinder, segment.start())?;
-    let middle = cylinder_uv(cylinder, segment.midpoint())?;
-    let end = cylinder_uv(cylinder, segment.end())?;
-    match segment {
-        SegmentGeom::Line { .. } => {
-            // 母线：u 恒定、v 变化。
-            if (start[0] - end[0]).abs() > 1e-6 || (start[0] - middle[0]).abs() > 1e-6 {
-                return Err(AdvError::new(
-                    "blend.pcurve",
-                    "圆柱面片上的直线段不是母线（u 不恒定），无法构造 pcurve",
-                ));
-            }
-            Ok(uv_line([start[0], start[1]], [end[0], end[1]]))
+    ensure_on_cylinder(cylinder, segment)?;
+    let samples = sample_segment_uv(segment, |point| cylinder_uv(cylinder, point))?;
+    uv_line_from_samples(
+        &samples,
+        "blend.pcurve",
+        "圆柱面片上的直线/圆弧必须落在母线或等 v 圆上",
+    )
+}
+
+/// 采样检查边界段确实落在圆柱面上（`|radial| = R`）。
+fn ensure_on_cylinder(cylinder: &CylinderSurface, segment: &SegmentGeom) -> AdvResult<()> {
+    let axis = cylinder
+        .axis
+        .normalized()
+        .ok_or_else(|| AdvError::new("blend.cylinder-axis", "圆柱轴退化（零向量）"))?;
+    let tolerance = 1e-7 * (1.0 + cylinder.radius.abs());
+    for index in 0..=16 {
+        let point = segment.point_at(index as f64 / 16.0);
+        let relative = point - cylinder.origin;
+        let radial = relative - axis * relative.dot(axis);
+        if (radial.length() - cylinder.radius).abs() > tolerance {
+            return Err(AdvError::new(
+                "blend.pcurve",
+                format!(
+                    "边界段不在圆柱面上（径向距离 {} ≠ 半径 {}）",
+                    radial.length(),
+                    cylinder.radius
+                ),
+            ));
         }
-        SegmentGeom::Arc { .. } => {
-            // 端部圆弧：v 恒定、u 变化。
-            if (start[1] - end[1]).abs() > 1e-6 || (start[1] - middle[1]).abs() > 1e-6 {
-                return Err(AdvError::new(
-                    "blend.pcurve",
-                    "圆柱面片上的圆弧不是等 v 圆弧（端面不垂直于轴），无法构造 pcurve",
-                ));
-            }
-            let end_u = unwrap_pair(middle[0], end[0], start[0])?;
-            Ok(uv_line([start[0], start[1]], [end_u, end[1]]))
+    }
+    Ok(())
+}
+
+fn segment_to_sphere_uv(sphere: &SphereSurface, segment: &SegmentGeom) -> AdvResult<Curve> {
+    let tolerance = 1e-7 * (1.0 + sphere.radius.abs());
+    let mut samples = Vec::with_capacity(17);
+    let mut reference: Option<f64> = None;
+    for index in 0..=16 {
+        let point = segment.point_at(index as f64 / 16.0);
+        if (point.distance_to(sphere.center) - sphere.radius).abs() > tolerance {
+            return Err(AdvError::new(
+                "blend.pcurve",
+                "边界段不在球面上，无法构造球面 pcurve",
+            ));
         }
+        // 极点处经度 u 无定义：用前一点的 u 连续延拓（经线在极点仍保持等 u）。
+        let relative = point - sphere.center;
+        let sine = (relative.z / sphere.radius).clamp(-1.0, 1.0);
+        let v = sine.asin();
+        let at_pole = sine.abs() >= 1.0 - 1e-9;
+        let mut u = relative.y.atan2(relative.x);
+        if at_pole {
+            if let Some(value) = reference {
+                u = value;
+            }
+        } else if let Some(value) = reference {
+            u = nearest_angle(u, value);
+        }
+        reference = Some(u);
+        samples.push([u, v]);
+    }
+    uv_line_from_samples(
+        &samples,
+        "blend.pcurve",
+        "球面面片上的边界必须是等 u 经线或等 v 纬线（大圆/小圆）",
+    )
+}
+
+/// 沿边界段等距采样并解析反解为 UV，随后对周期 u 做连续性 unwrap。
+fn sample_segment_uv(
+    segment: &SegmentGeom,
+    inverse: impl Fn(Point3) -> AdvResult<[f64; 2]>,
+) -> AdvResult<Vec<[f64; 2]>> {
+    let samples = 17;
+    let mut output = Vec::with_capacity(samples);
+    let mut reference: Option<f64> = None;
+    for index in 0..samples {
+        let point = segment.point_at(index as f64 / (samples - 1) as f64);
+        let uv = inverse(point)?;
+        let u = match reference {
+            Some(value) => nearest_angle(uv[0], value),
+            None => uv[0],
+        };
+        reference = Some(u);
+        output.push([u, uv[1]]);
+    }
+    Ok(output)
+}
+
+/// 采样 UV 若为等 u / 等 v 直线则返回 UV 直线，否则报错。
+fn uv_line_from_samples(
+    samples: &[[f64; 2]],
+    code: &'static str,
+    reason: &str,
+) -> AdvResult<Curve> {
+    let first = samples
+        .first()
+        .copied()
+        .ok_or_else(|| AdvError::new(code, "UV 采样为空"))?;
+    let last = samples[samples.len() - 1];
+    let mut u_span = 0.0_f64;
+    let mut v_span = 0.0_f64;
+    for sample in samples {
+        u_span = u_span.max((sample[0] - first[0]).abs());
+        v_span = v_span.max((sample[1] - first[1]).abs());
+    }
+    let scale = 1.0 + first[0].abs().max(first[1].abs());
+    let tolerance = 1e-8 * scale;
+    if u_span <= tolerance || v_span <= tolerance {
+        Ok(uv_line([first[0], first[1]], [last[0], last[1]]))
+    } else {
+        Err(AdvError::new(code, reason))
     }
 }
 
+/// 把角度 `value` 平移到与 `reference` 最近的分支（相差 2π 的整数倍）。
+pub(crate) fn nearest_angle(value: f64, reference: f64) -> f64 {
+    let mut result = value;
+    while result - reference > std::f64::consts::PI {
+        result -= std::f64::consts::TAU;
+    }
+    while result - reference < -std::f64::consts::PI {
+        result += std::f64::consts::TAU;
+    }
+    result
+}
+
 /// 把角度 `end`/`middle` 平移到与 `start` 相邻的分支（圆弧跨度 < π）。
+#[cfg(test)]
 fn unwrap_pair(middle: f64, end: f64, start: f64) -> AdvResult<f64> {
     let mut mid = middle;
     while mid - start > std::f64::consts::PI {
