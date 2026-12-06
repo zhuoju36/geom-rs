@@ -1,0 +1,15 @@
+[package]
+name = "opennurbs-validate"
+description = "OpenNURBS 随机几何指标对拍：读 geom-fuzz 数据集，用 geom-rs 求长度/面积/体积并出报告（只读验证工具，不改内核算法）"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+geom-core = { path = "../../crates/geom-core" }
+geom-nurbs = { path = "../../crates/geom-nurbs" }
+geom-ops = { path = "../../crates/geom-ops" }

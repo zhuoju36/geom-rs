@@ -10,6 +10,7 @@ members = [
     "crates/geom-kernel",
     "crates/geom-sidecar",
     "crates/geom-wasm",
+    "tools/openurbs-validate",
 ]
 
 [workspace.package]
