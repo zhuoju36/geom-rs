@@ -397,4 +397,316 @@ mod tests {
         assert_eq!(surface.knot_domain_u(), Some([0.0, 1.0]));
         assert_eq!(surface.knot_domain_v(), Some([0.0, 1.0]));
     }
+
+    fn line_curve(start: Point3, end: Point3) -> Curve {
+        Curve::Line(crate::curve::LineCurve {
+            reversed: false,
+            start,
+            end,
+        })
+    }
+
+    fn empty_polycurve() -> Curve {
+        // 空复合曲线的自然域为 None，用来覆盖“域缺省时回退 [0,1]”的分支。
+        Curve::PolyCurve(crate::curve::PolyCurve {
+            reversed: false,
+            segments: Vec::new(),
+            segment_domains: Vec::new(),
+            continuity: Vec::new(),
+            closed: false,
+        })
+    }
+
+    fn curved_surface(kind: &str) -> Surface {
+        match kind {
+            "cylinder" => Surface::Cylinder(CylinderSurface {
+                origin: Point3::ORIGIN,
+                axis: Vec3::Z,
+                x_axis: Vec3::X,
+                radius: 1.0,
+            }),
+            "cone" => Surface::Cone(ConeSurface {
+                apex: Point3::ORIGIN,
+                axis: Vec3::Z,
+                x_axis: Vec3::X,
+                half_angle: 0.5,
+            }),
+            "sphere" => Surface::Sphere(SphereSurface {
+                center: Point3::ORIGIN,
+                radius: 1.0,
+            }),
+            "torus" => Surface::Torus(TorusSurface {
+                center: Point3::ORIGIN,
+                axis: Vec3::Z,
+                x_axis: Vec3::X,
+                major_radius: 2.0,
+                minor_radius: 0.5,
+            }),
+            other => panic!("未知曲面 {other}"),
+        }
+    }
+
+    #[test]
+    fn kind_names_cover_every_variant() {
+        assert_eq!(
+            Surface::Plane(PlaneSurface {
+                origin: Point3::ORIGIN,
+                normal: Vec3::Z,
+                x_axis: Vec3::X,
+            })
+            .kind(),
+            "plane"
+        );
+        assert_eq!(curved_surface("cylinder").kind(), "cylinder");
+        assert_eq!(curved_surface("cone").kind(), "cone");
+        assert_eq!(curved_surface("sphere").kind(), "sphere");
+        assert_eq!(curved_surface("torus").kind(), "torus");
+        assert_eq!(
+            Surface::Revolution(RevolutionSurface {
+                curve: line_curve(Point3::ORIGIN, Point3::new(0.0, 1.0, 0.0)),
+                axis_origin: Point3::ORIGIN,
+                axis_direction: Vec3::Z,
+                u_domain: None,
+                v_domain: None,
+            })
+            .kind(),
+            "revolution"
+        );
+        assert_eq!(
+            Surface::Extrusion(ExtrusionSurface {
+                profile: line_curve(Point3::ORIGIN, Point3::new(0.0, 1.0, 0.0)),
+                vector: Vec3::X,
+                u_domain: None,
+                v_domain: None,
+            })
+            .kind(),
+            "extrusion"
+        );
+    }
+
+    #[test]
+    fn analytic_natural_domains_match_opennurbs_conventions() {
+        assert_eq!(
+            curved_surface("cylinder").natural_domain(),
+            Some(([0.0, TAU], [f64::NEG_INFINITY, f64::INFINITY]))
+        );
+        assert_eq!(
+            curved_surface("cone").natural_domain(),
+            Some(([0.0, TAU], [f64::NEG_INFINITY, f64::INFINITY]))
+        );
+        assert_eq!(
+            curved_surface("sphere").natural_domain(),
+            Some(([0.0, TAU], [-FRAC_PI_2, FRAC_PI_2]))
+        );
+        assert_eq!(
+            curved_surface("torus").natural_domain(),
+            Some(([0.0, TAU], [0.0, TAU]))
+        );
+    }
+
+    #[test]
+    fn periodic_flags_match_geometry() {
+        assert_eq!(curved_surface("cylinder").periodic(), (true, false));
+        assert_eq!(curved_surface("cone").periodic(), (true, false));
+        assert_eq!(curved_surface("sphere").periodic(), (true, false));
+        assert_eq!(curved_surface("torus").periodic(), (true, true));
+        assert_eq!(
+            Surface::Plane(PlaneSurface {
+                origin: Point3::ORIGIN,
+                normal: Vec3::Z,
+                x_axis: Vec3::X,
+            })
+            .periodic(),
+            (false, false)
+        );
+        assert_eq!(
+            Surface::Extrusion(ExtrusionSurface {
+                profile: line_curve(Point3::ORIGIN, Point3::new(0.0, 1.0, 0.0)),
+                vector: Vec3::X,
+                u_domain: None,
+                v_domain: None,
+            })
+            .periodic(),
+            (false, false)
+        );
+        assert_eq!(
+            Surface::Revolution(RevolutionSurface {
+                curve: line_curve(Point3::ORIGIN, Point3::new(0.0, 1.0, 0.0)),
+                axis_origin: Point3::ORIGIN,
+                axis_direction: Vec3::Z,
+                u_domain: None,
+                v_domain: None,
+            })
+            .periodic(),
+            (true, false)
+        );
+
+        // NURBS 的周期标志来自数据本身。
+        let nurbs = Surface::Nurbs(NurbsSurface {
+            degree_u: 1,
+            degree_v: 1,
+            knots_u: vec![0.0, 0.0, 1.0, 1.0],
+            knots_v: vec![0.0, 0.0, 1.0, 1.0],
+            control_points: vec![
+                vec![Point3::ORIGIN, Point3::new(0.0, 1.0, 0.0)],
+                vec![Point3::new(1.0, 0.0, 0.0), Point3::new(1.0, 1.0, 0.0)],
+            ],
+            weights: Vec::new(),
+            rational: false,
+            periodic_u: true,
+            periodic_v: true,
+        });
+        assert_eq!(nurbs.periodic(), (true, true));
+    }
+
+    #[test]
+    fn seams_are_period_start_or_none() {
+        // 圆柱/球：只有 u 周期，接缝 = u 域起点 0。
+        assert_eq!(curved_surface("cylinder").seam(), (Some(0.0), None));
+        assert_eq!(curved_surface("sphere").seam(), (Some(0.0), None));
+        // 圆环：两个方向都周期，v 接缝也是 0。
+        assert_eq!(curved_surface("torus").seam(), (Some(0.0), Some(0.0)));
+        // 平面无周期也无接缝。
+        assert_eq!(
+            Surface::Plane(PlaneSurface {
+                origin: Point3::ORIGIN,
+                normal: Vec3::Z,
+                x_axis: Vec3::X,
+            })
+            .seam(),
+            (None, None)
+        );
+        // 旋转曲面显式 u 域时接缝仍取域起点。
+        let revolution = Surface::Revolution(RevolutionSurface {
+            curve: line_curve(Point3::ORIGIN, Point3::new(0.0, 1.0, 0.0)),
+            axis_origin: Point3::ORIGIN,
+            axis_direction: Vec3::Z,
+            u_domain: Some([1.0, 4.0]),
+            v_domain: None,
+        });
+        assert_eq!(revolution.seam(), (Some(1.0), None));
+
+        // NURBS 周期但结点不足以确定域：周期为真、接缝为 None。
+        let incomplete = Surface::Nurbs(NurbsSurface {
+            degree_u: 1,
+            degree_v: 1,
+            knots_u: Vec::new(),
+            knots_v: Vec::new(),
+            control_points: Vec::new(),
+            weights: Vec::new(),
+            rational: false,
+            periodic_u: true,
+            periodic_v: true,
+        });
+        assert_eq!(incomplete.periodic(), (true, true));
+        assert_eq!(incomplete.natural_domain(), None);
+        assert_eq!(incomplete.seam(), (None, None));
+    }
+
+    #[test]
+    fn domain_info_snapshot_contains_all_fields() {
+        let info = curved_surface("torus").domain_info();
+        assert_eq!(info.natural, Some(([0.0, TAU], [0.0, TAU])));
+        assert!(info.periodic_u && info.periodic_v);
+        assert_eq!(info.seam_u, Some(0.0));
+        assert_eq!(info.seam_v, Some(0.0));
+
+        // 快照可 JSON 往返（camelCase 字段名）。
+        let text = serde_json::to_string(&info).unwrap();
+        assert!(text.contains("\"periodicU\":true"), "{text}");
+        assert!(text.contains("\"seamV\":0.0"), "{text}");
+        let parsed: SurfaceDomainInfo = serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed, info);
+    }
+
+    #[test]
+    fn revolution_domains_fall_back_to_curve_and_whole_turn() {
+        // 两个域都缺省：u = 整周，v = 轮廓自然域。
+        let revolution = Surface::Revolution(RevolutionSurface {
+            curve: line_curve(Point3::new(1.0, 0.0, 0.0), Point3::new(1.0, 0.0, 2.0)),
+            axis_origin: Point3::ORIGIN,
+            axis_direction: Vec3::Z,
+            u_domain: None,
+            v_domain: None,
+        });
+        assert_eq!(revolution.natural_domain(), Some(([0.0, TAU], [0.0, 1.0])));
+
+        // 轮廓曲线无自然域时再回退 [0,1]。
+        let revolution = Surface::Revolution(RevolutionSurface {
+            curve: empty_polycurve(),
+            axis_origin: Point3::ORIGIN,
+            axis_direction: Vec3::Z,
+            u_domain: None,
+            v_domain: None,
+        });
+        assert_eq!(revolution.natural_domain(), Some(([0.0, TAU], [0.0, 1.0])));
+
+        // 显式 v 域优先于轮廓自然域。
+        let revolution = Surface::Revolution(RevolutionSurface {
+            curve: line_curve(Point3::ORIGIN, Point3::new(0.0, 1.0, 0.0)),
+            axis_origin: Point3::ORIGIN,
+            axis_direction: Vec3::Z,
+            u_domain: None,
+            v_domain: Some([2.0, 5.0]),
+        });
+        assert_eq!(revolution.natural_domain(), Some(([0.0, TAU], [2.0, 5.0])));
+    }
+
+    #[test]
+    fn extrusion_domains_default_to_unbounded_path() {
+        let extrusion = Surface::Extrusion(ExtrusionSurface {
+            profile: line_curve(Point3::ORIGIN, Point3::new(0.0, 1.0, 0.0)),
+            vector: Vec3::X,
+            u_domain: None,
+            v_domain: None,
+        });
+        assert_eq!(
+            extrusion.natural_domain(),
+            Some(([f64::NEG_INFINITY, f64::INFINITY], [0.0, 1.0]))
+        );
+
+        // 轮廓无自然域时 v 回退 [0,1]。
+        let extrusion = Surface::Extrusion(ExtrusionSurface {
+            profile: empty_polycurve(),
+            vector: Vec3::X,
+            u_domain: Some([0.0, 1.0]),
+            v_domain: None,
+        });
+        assert_eq!(extrusion.natural_domain(), Some(([0.0, 1.0], [0.0, 1.0])));
+    }
+
+    #[test]
+    fn nurbs_domain_none_when_knots_are_insufficient() {
+        let nurbs = NurbsSurface {
+            degree_u: 2,
+            degree_v: 1,
+            knots_u: vec![0.0, 1.0],
+            knots_v: Vec::new(),
+            control_points: vec![vec![Point3::ORIGIN]],
+            weights: Vec::new(),
+            rational: false,
+            periodic_u: false,
+            periodic_v: false,
+        };
+        assert_eq!(nurbs.control_count_v(), 1);
+        // 结点数不足以取 U[degree] / U[control_count]。
+        assert_eq!(nurbs.knot_domain_u(), None);
+        assert_eq!(nurbs.knot_domain_v(), None);
+        assert_eq!(nurbs.knot_domain(), None);
+        // 控制点网格为空时 v 向控制点数为 0。
+        let empty = NurbsSurface {
+            degree_u: 1,
+            degree_v: 1,
+            knots_u: Vec::new(),
+            knots_v: Vec::new(),
+            control_points: Vec::new(),
+            weights: Vec::new(),
+            rational: false,
+            periodic_u: false,
+            periodic_v: false,
+        };
+        assert_eq!(empty.control_count_u(), 0);
+        assert_eq!(empty.control_count_v(), 0);
+        assert_eq!(Surface::Nurbs(empty).natural_domain(), None);
+    }
 }

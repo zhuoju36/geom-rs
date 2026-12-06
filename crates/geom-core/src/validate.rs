@@ -1126,9 +1126,9 @@ fn validate_loops_closed(brep: &Brep, errors: &mut Vec<ValidationError>) {
 mod tests {
     use super::*;
     use crate::brep::{Face, Loop, LoopKind, Trim, Vertex};
-    use crate::curve::{Curve, LineCurve};
+    use crate::curve::{Curve, LineCurve, PolyCurveContinuity};
     use crate::math::Vec3;
-    use crate::surface::{PlaneSurface, Surface};
+    use crate::surface::{NurbsSurface, PlaneSurface, Surface};
 
     fn plane() -> Surface {
         Surface::Plane(PlaneSurface {
@@ -1413,5 +1413,943 @@ mod tests {
             .as_slice()
             .iter()
             .any(|error| error.code == "index.out-of-range"));
+    }
+
+    /* ───────────────── 低覆盖分支补测（按错误码逐条断言） ───────────────── */
+
+    fn assert_error(brep: &Brep, code: &str, path: &str) {
+        let errors = brep
+            .validate()
+            .expect_err(&format!("应校验失败：{code} at {path}"));
+        assert!(
+            errors
+                .as_slice()
+                .iter()
+                .any(|error| error.code == code && error.path == path),
+            "缺少错误 {code} at {path}；实际：{:?}",
+            errors
+                .as_slice()
+                .iter()
+                .map(|error| (&error.code, &error.path))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    fn curve_errors(curve: Curve) -> Vec<ValidationError> {
+        let mut brep = square_brep();
+        brep.curves.push(curve);
+        brep.validate().unwrap_err().into_vec()
+    }
+
+    fn assert_curve_error(curve: Curve, code: &str, path: &str) {
+        let errors = curve_errors(curve);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.code == code && error.path == path),
+            "缺少错误 {code} at {path}；实际：{:?}",
+            errors
+                .iter()
+                .map(|error| (&error.code, &error.path))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    fn assert_surface_error(surface: Surface, code: &str, path: &str) {
+        let mut brep = square_brep();
+        brep.surfaces.push(surface);
+        let errors = brep.validate().unwrap_err();
+        assert!(
+            errors
+                .as_slice()
+                .iter()
+                .any(|error| error.code == code && error.path == path),
+            "缺少错误 {code} at {path}；实际：{:?}",
+            errors
+                .as_slice()
+                .iter()
+                .map(|error| (&error.code, &error.path))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    fn line(start: Point3, end: Point3) -> Curve {
+        Curve::Line(LineCurve {
+            reversed: false,
+            start,
+            end,
+        })
+    }
+
+    fn arc() -> crate::curve::ArcCurve {
+        crate::curve::ArcCurve {
+            reversed: false,
+            center: Point3::ORIGIN,
+            radius: 1.0,
+            normal: Vec3::Z,
+            x_axis: Vec3::X,
+            start_angle: 0.0,
+            end_angle: std::f64::consts::FRAC_PI_2,
+        }
+    }
+
+    fn ellipse() -> crate::curve::EllipseCurve {
+        crate::curve::EllipseCurve {
+            reversed: false,
+            center: Point3::ORIGIN,
+            normal: Vec3::Z,
+            x_axis: Vec3::X,
+            major_radius: 2.0,
+            minor_radius: 1.0,
+            start_angle: 0.0,
+            end_angle: std::f64::consts::PI,
+        }
+    }
+
+    fn nurbs_curve() -> crate::curve::NurbsCurve {
+        crate::curve::NurbsCurve {
+            reversed: false,
+            degree: 1,
+            knots: vec![0.0, 0.0, 1.0, 1.0],
+            control_points: vec![Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)],
+            weights: Vec::new(),
+            rational: false,
+            closed: false,
+            periodic: false,
+        }
+    }
+
+    fn nurbs_surface() -> NurbsSurface {
+        NurbsSurface {
+            degree_u: 1,
+            degree_v: 1,
+            knots_u: vec![0.0, 0.0, 1.0, 1.0],
+            knots_v: vec![0.0, 0.0, 1.0, 1.0],
+            control_points: vec![
+                vec![Point3::ORIGIN, Point3::new(0.0, 1.0, 0.0)],
+                vec![Point3::new(1.0, 0.0, 0.0), Point3::new(1.0, 1.0, 0.0)],
+            ],
+            weights: Vec::new(),
+            rational: false,
+            periodic_u: false,
+            periodic_v: false,
+        }
+    }
+
+    #[test]
+    fn edge_references_tolerances_and_domains_are_validated() {
+        // 顶点索引越界（起点与终点两条路径）。
+        let mut brep = square_brep_with_topology();
+        brep.edges[0].vertex_start = Some(99);
+        brep.edges[0].vertex_end = Some(99);
+        assert_error(&brep, "index.out-of-range", "edges[0].vertexStart");
+        assert_error(&brep, "index.out-of-range", "edges[0].vertexEnd");
+
+        // edge 曲线索引越界。
+        let mut brep = square_brep_with_topology();
+        brep.edges[0].curve = 99;
+        assert_error(&brep, "index.out-of-range", "edges[0].curve");
+
+        // edge 容差非正。
+        let mut brep = square_brep_with_topology();
+        brep.edges[0].tolerance = 0.0;
+        assert_error(&brep, "tolerance.non-positive", "edges[0].tolerance");
+
+        // edge 参数域非有限 / 退化。
+        let mut brep = square_brep_with_topology();
+        brep.edges[0].domain = Some([f64::NAN, 1.0]);
+        assert_error(&brep, "value.non-finite", "edges[0].domain");
+        let mut brep = square_brep_with_topology();
+        brep.edges[0].domain = Some([1.0, 1.0]);
+        assert_error(&brep, "edge.domain-degenerate", "edges[0].domain");
+
+        // edge 域超出 NURBS 曲线结点域。
+        let mut brep = square_brep_with_topology();
+        let nurbs_index = brep.curves.len();
+        brep.curves.push(Curve::Nurbs(nurbs_curve()));
+        brep.edges[0].curve = nurbs_index;
+        brep.edges[0].domain = Some([0.0, 2.0]);
+        assert_error(&brep, "edge.domain-out-of-range", "edges[0].domain");
+
+        // 递减但落在结点域内的域合法（方向由 domain 递减表达）。
+        let mut brep = square_brep_with_topology();
+        let nurbs_index = brep.curves.len();
+        brep.curves.push(Curve::Nurbs(nurbs_curve()));
+        brep.edges[0].curve = nurbs_index;
+        brep.edges[0].domain = Some([1.0, 0.0]);
+        brep.trims[0].curve_3d = Some(nurbs_index);
+        assert!(
+            brep.validate().is_ok(),
+            "递减域应合法：{:?}",
+            brep.validate().unwrap_err()
+        );
+    }
+
+    #[test]
+    fn vertex_point_must_be_finite() {
+        let mut brep = square_brep_with_topology();
+        brep.vertices[0].point = Point3::new(f64::NAN, 0.0, 0.0);
+        assert_error(&brep, "value.non-finite", "vertices[0].point");
+    }
+
+    #[test]
+    fn loops_must_have_trims_and_not_repeat_them() {
+        let mut brep = square_brep();
+        brep.loops[0].trims.clear();
+        assert_error(&brep, "loop.empty", "loops[0].trims");
+
+        let mut brep = square_brep();
+        brep.loops[0].trims = vec![0, 0, 1, 2, 3];
+        assert_error(&brep, "loop.duplicate-trim", "loops[0].trims[1]");
+    }
+
+    #[test]
+    fn trim_references_tolerances_and_endpoints_are_validated() {
+        // 2D / 3D 曲线与 edge 索引越界。
+        let mut brep = square_brep();
+        brep.trims[0].curve_2d = Some(99);
+        assert_error(&brep, "index.out-of-range", "trims[0].curve2d");
+
+        let mut brep = square_brep();
+        brep.trims[0].curve_3d = Some(99);
+        assert_error(&brep, "index.out-of-range", "trims[0].curve3d");
+
+        let mut brep = square_brep();
+        brep.trims[0].edge = Some(99);
+        assert_error(&brep, "index.out-of-range", "trims[0].edge");
+
+        // 一条曲线都没有的 trim。
+        let mut brep = square_brep();
+        brep.trims[0].curve_2d = None;
+        brep.trims[0].curve_3d = None;
+        assert_error(&brep, "trim.no-curve", "trims[0]");
+
+        // 容差与端点。
+        let mut brep = square_brep();
+        brep.trims[0].tolerance = -1.0;
+        assert_error(&brep, "tolerance.non-positive", "trims[0].tolerance");
+        let mut brep = square_brep();
+        brep.trims[0].start = Some(Point3::new(f64::INFINITY, 0.0, 0.0));
+        assert_error(&brep, "value.non-finite", "trims[0].start");
+        let mut brep = square_brep();
+        brep.trims[0].end = Some(Point3::new(0.0, f64::NAN, 0.0));
+        assert_error(&brep, "value.non-finite", "trims[0].end");
+
+        // 引用 edge 但缺少 curve3d。
+        let mut brep = square_brep_with_topology();
+        brep.trims[1].curve_3d = None;
+        assert_error(&brep, "trim.edge-curve-missing", "trims[1].curve3d");
+    }
+
+    #[test]
+    fn shells_reject_duplicate_overlap_and_bad_face_indices() {
+        // 同一 shell 重复引用同一 face。
+        let mut brep = square_brep_with_topology();
+        brep.shells[0].faces = vec![0, 0];
+        assert_error(&brep, "shell.duplicate-face", "shells[0].faces[1]");
+
+        // 一个 face 同时属于两个 shell。
+        let mut brep = square_brep_with_topology();
+        brep.shells.push(crate::brep::Shell {
+            faces: vec![0],
+            closed: true,
+        });
+        assert_error(&brep, "shell.face-overlap", "shells[1].faces[0]");
+
+        // shell 引用越界 face。
+        let mut brep = square_brep_with_topology();
+        brep.shells[0].faces = vec![99];
+        assert_error(&brep, "index.out-of-range", "shells[0].faces[0]");
+    }
+
+    #[test]
+    fn trim_history_natural_domain_is_validated() {
+        let mut brep = square_brep();
+        assert!(brep.set_face_attributes(
+            0,
+            crate::brep::FaceAttributes {
+                natural_domain: None,
+                trim_history: Some(crate::brep::TrimHistory {
+                    original_loops: vec![vec![0]],
+                    natural_domain: Some(crate::brep::NaturalDomain::new([0.0, 1.0], [2.0, 1.0])),
+                }),
+            }
+        ));
+        assert_error(
+            &brep,
+            "natural-domain.invalid",
+            "faceAttributes[0].trimHistory.naturalDomain",
+        );
+    }
+
+    #[test]
+    fn line_curve_finite_and_degenerate_checks() {
+        assert_curve_error(
+            line(Point3::ORIGIN, Point3::ORIGIN),
+            "curve.degenerate",
+            "curves[4]",
+        );
+        assert_curve_error(
+            line(Point3::new(f64::NAN, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)),
+            "value.non-finite",
+            "curves[4].start",
+        );
+        assert_curve_error(
+            line(Point3::ORIGIN, Point3::new(f64::INFINITY, 0.0, 0.0)),
+            "value.non-finite",
+            "curves[4].end",
+        );
+    }
+
+    #[test]
+    fn arc_curve_checks_radius_axes_and_angles() {
+        let mut curve = arc();
+        curve.radius = 0.0;
+        assert_curve_error(Curve::Arc(curve), "radius.non-positive", "curves[4].radius");
+
+        let mut curve = arc();
+        curve.normal = Vec3::ZERO;
+        assert_curve_error(Curve::Arc(curve), "vector.zero-length", "curves[4].normal");
+
+        let mut curve = arc();
+        curve.x_axis = Vec3::new(f64::NAN, 0.0, 0.0);
+        assert_curve_error(Curve::Arc(curve), "value.non-finite", "curves[4].xAxis");
+
+        let mut curve = arc();
+        curve.center = Point3::new(f64::NAN, 0.0, 0.0);
+        assert_curve_error(Curve::Arc(curve), "value.non-finite", "curves[4].center");
+
+        let mut curve = arc();
+        curve.start_angle = f64::NAN;
+        assert_curve_error(
+            Curve::Arc(curve),
+            "value.non-finite",
+            "curves[4].startAngle",
+        );
+    }
+
+    #[test]
+    fn polyline_curve_needs_two_points_and_finite_coordinates() {
+        let polyline = crate::curve::PolylineCurve {
+            reversed: false,
+            points: vec![Point3::ORIGIN],
+            closed: false,
+        };
+        assert_curve_error(
+            Curve::Polyline(polyline),
+            "curve.control-points",
+            "curves[4].points",
+        );
+
+        let polyline = crate::curve::PolylineCurve {
+            reversed: false,
+            points: vec![Point3::ORIGIN, Point3::new(f64::NAN, 0.0, 0.0)],
+            closed: false,
+        };
+        assert_curve_error(
+            Curve::Polyline(polyline),
+            "value.non-finite",
+            "curves[4].points[1]",
+        );
+    }
+
+    #[test]
+    fn ellipse_curve_checks_radii_order_axes_and_sweep() {
+        let mut curve = ellipse();
+        curve.major_radius = 0.0;
+        assert_curve_error(
+            Curve::Ellipse(curve),
+            "radius.non-positive",
+            "curves[4].majorRadius",
+        );
+
+        let mut curve = ellipse();
+        curve.minor_radius = f64::NAN;
+        assert_curve_error(
+            Curve::Ellipse(curve),
+            "radius.non-positive",
+            "curves[4].minorRadius",
+        );
+
+        // 长短轴颠倒（xAxis 应指向长轴）。
+        let mut curve = ellipse();
+        curve.major_radius = 1.0;
+        curve.minor_radius = 2.0;
+        assert_curve_error(Curve::Ellipse(curve), "ellipse.radius-order", "curves[4]");
+
+        let mut curve = ellipse();
+        curve.normal = Vec3::ZERO;
+        assert_curve_error(
+            Curve::Ellipse(curve),
+            "vector.zero-length",
+            "curves[4].normal",
+        );
+
+        let mut curve = ellipse();
+        curve.x_axis = Vec3::ZERO;
+        assert_curve_error(
+            Curve::Ellipse(curve),
+            "vector.zero-length",
+            "curves[4].xAxis",
+        );
+
+        let mut curve = ellipse();
+        curve.end_angle = f64::NAN;
+        assert_curve_error(
+            Curve::Ellipse(curve),
+            "value.non-finite",
+            "curves[4].startAngle",
+        );
+
+        // 扫角超过一圈（参数区间有歧义）。
+        let mut curve = ellipse();
+        curve.start_angle = 0.0;
+        curve.end_angle = 3.0 * std::f64::consts::PI;
+        assert_curve_error(Curve::Ellipse(curve), "ellipse.sweep", "curves[4]");
+
+        let mut curve = ellipse();
+        curve.center = Point3::new(f64::NAN, 0.0, 0.0);
+        assert_curve_error(
+            Curve::Ellipse(curve),
+            "value.non-finite",
+            "curves[4].center",
+        );
+    }
+
+    #[test]
+    fn polycurve_structure_and_parameterisation_are_validated() {
+        // 空复合曲线。
+        assert_curve_error(
+            Curve::PolyCurve(crate::curve::PolyCurve {
+                reversed: false,
+                segments: Vec::new(),
+                segment_domains: Vec::new(),
+                continuity: Vec::new(),
+                closed: false,
+            }),
+            "polycurve.empty",
+            "curves[4]",
+        );
+
+        // 段数与参数域数不一致。
+        assert_curve_error(
+            Curve::PolyCurve(crate::curve::PolyCurve {
+                reversed: false,
+                segments: vec![line(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0))],
+                segment_domains: Vec::new(),
+                continuity: Vec::new(),
+                closed: false,
+            }),
+            "polycurve.domains",
+            "curves[4].segmentDomains",
+        );
+
+        // continuity 长度应为段数 - 1。
+        assert_curve_error(
+            Curve::PolyCurve(crate::curve::PolyCurve {
+                reversed: false,
+                segments: vec![
+                    line(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)),
+                    line(Point3::new(1.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)),
+                ],
+                segment_domains: vec![[0.0, 1.0], [1.0, 2.0]],
+                continuity: vec![PolyCurveContinuity::G0, PolyCurveContinuity::G0],
+                closed: false,
+            }),
+            "polycurve.continuity",
+            "curves[4].continuity",
+        );
+
+        // 段参数域非递增。
+        assert_curve_error(
+            Curve::PolyCurve(crate::curve::PolyCurve {
+                reversed: false,
+                segments: vec![line(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0))],
+                segment_domains: vec![[2.0, 1.0]],
+                continuity: Vec::new(),
+                closed: false,
+            }),
+            "polycurve.domain",
+            "curves[4].segmentDomains[0]",
+        );
+
+        // 段参数域不连续。
+        assert_curve_error(
+            Curve::PolyCurve(crate::curve::PolyCurve {
+                reversed: false,
+                segments: vec![
+                    line(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)),
+                    line(Point3::new(1.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)),
+                ],
+                segment_domains: vec![[0.0, 1.0], [2.0, 3.0]],
+                continuity: Vec::new(),
+                closed: false,
+            }),
+            "polycurve.domain-gap",
+            "curves[4].segmentDomains[1]",
+        );
+
+        // 段自然域长度为 0（退化圆弧）无法作为复合曲线的一段。
+        let mut degenerate_arc = arc();
+        degenerate_arc.start_angle = 0.0;
+        degenerate_arc.end_angle = 0.0;
+        assert_curve_error(
+            Curve::PolyCurve(crate::curve::PolyCurve {
+                reversed: false,
+                segments: vec![Curve::Arc(degenerate_arc)],
+                segment_domains: vec![[0.0, 1.0]],
+                continuity: Vec::new(),
+                closed: false,
+            }),
+            "polycurve.segment-domain",
+            "curves[4].segments[0]",
+        );
+
+        // 段自身的校验错误用嵌套路径上报。
+        assert_curve_error(
+            Curve::PolyCurve(crate::curve::PolyCurve {
+                reversed: false,
+                segments: vec![line(Point3::ORIGIN, Point3::ORIGIN)],
+                segment_domains: vec![[0.0, 1.0]],
+                continuity: Vec::new(),
+                closed: false,
+            }),
+            "curve.degenerate",
+            "curves[4].segments[0]",
+        );
+    }
+
+    #[test]
+    fn nurbs_curve_degree_knots_and_weights_are_validated() {
+        // 次数为 0。
+        let mut curve = nurbs_curve();
+        curve.degree = 0;
+        curve.knots = vec![0.0, 1.0];
+        curve.control_points = vec![Point3::ORIGIN];
+        assert_curve_error(Curve::Nurbs(curve), "nurbs.degree", "curves[4].degree");
+
+        // 控制点少于 degree + 1。
+        let mut curve = nurbs_curve();
+        curve.degree = 3;
+        curve.knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0];
+        assert_curve_error(Curve::Nurbs(curve), "nurbs.degree", "curves[4]");
+
+        // 结点非有限。
+        let mut curve = nurbs_curve();
+        curve.knots[1] = f64::NAN;
+        assert_curve_error(
+            Curve::Nurbs(curve),
+            "value.non-finite",
+            "curves[4].knots[1]",
+        );
+
+        // 结点不单调。
+        let mut curve = nurbs_curve();
+        curve.knots = vec![0.0, 2.0, 1.0, 1.0];
+        assert_curve_error(
+            Curve::Nurbs(curve),
+            "nurbs.knot-order",
+            "curves[4].knots[1]",
+        );
+
+        // 控制点非有限。
+        let mut curve = nurbs_curve();
+        curve.control_points[0] = Point3::new(f64::NAN, 0.0, 0.0);
+        assert_curve_error(
+            Curve::Nurbs(curve),
+            "value.non-finite",
+            "curves[4].controlPoints[0]",
+        );
+
+        // 有理曲线权重数不匹配。
+        let mut curve = nurbs_curve();
+        curve.rational = true;
+        curve.weights = vec![1.0];
+        assert_curve_error(Curve::Nurbs(curve), "nurbs.weights", "curves[4].weights");
+
+        // 权重非正。
+        let mut curve = nurbs_curve();
+        curve.rational = true;
+        curve.weights = vec![1.0, 0.0];
+        assert_curve_error(Curve::Nurbs(curve), "nurbs.weights", "curves[4].weights[1]");
+
+        // 非有理曲线带权重。
+        let mut curve = nurbs_curve();
+        curve.rational = false;
+        curve.weights = vec![1.0, 1.0];
+        assert_curve_error(
+            Curve::Nurbs(curve),
+            "nurbs.weights-unexpected",
+            "curves[4].weights",
+        );
+    }
+
+    #[test]
+    fn analytic_surfaces_validate_geometry_fields() {
+        // 平面。
+        assert_surface_error(
+            Surface::Plane(PlaneSurface {
+                origin: Point3::new(f64::NAN, 0.0, 0.0),
+                normal: Vec3::Z,
+                x_axis: Vec3::X,
+            }),
+            "value.non-finite",
+            "surfaces[1].origin",
+        );
+        assert_surface_error(
+            Surface::Plane(PlaneSurface {
+                origin: Point3::ORIGIN,
+                normal: Vec3::ZERO,
+                x_axis: Vec3::X,
+            }),
+            "vector.zero-length",
+            "surfaces[1].normal",
+        );
+        assert_surface_error(
+            Surface::Plane(PlaneSurface {
+                origin: Point3::ORIGIN,
+                normal: Vec3::Z,
+                x_axis: Vec3::new(f64::NAN, 0.0, 0.0),
+            }),
+            "value.non-finite",
+            "surfaces[1].xAxis",
+        );
+
+        // 圆柱。
+        assert_surface_error(
+            Surface::Cylinder(crate::surface::CylinderSurface {
+                origin: Point3::new(f64::NAN, 0.0, 0.0),
+                axis: Vec3::Z,
+                x_axis: Vec3::X,
+                radius: 1.0,
+            }),
+            "value.non-finite",
+            "surfaces[1].origin",
+        );
+        assert_surface_error(
+            Surface::Cylinder(crate::surface::CylinderSurface {
+                origin: Point3::ORIGIN,
+                axis: Vec3::ZERO,
+                x_axis: Vec3::X,
+                radius: 1.0,
+            }),
+            "vector.zero-length",
+            "surfaces[1].axis",
+        );
+        assert_surface_error(
+            Surface::Cylinder(crate::surface::CylinderSurface {
+                origin: Point3::ORIGIN,
+                axis: Vec3::Z,
+                x_axis: Vec3::ZERO,
+                radius: 1.0,
+            }),
+            "vector.zero-length",
+            "surfaces[1].xAxis",
+        );
+        assert_surface_error(
+            Surface::Cylinder(crate::surface::CylinderSurface {
+                origin: Point3::ORIGIN,
+                axis: Vec3::Z,
+                x_axis: Vec3::X,
+                radius: 0.0,
+            }),
+            "radius.non-positive",
+            "surfaces[1].radius",
+        );
+
+        // 圆锥。
+        assert_surface_error(
+            Surface::Cone(crate::surface::ConeSurface {
+                apex: Point3::new(f64::NAN, 0.0, 0.0),
+                axis: Vec3::Z,
+                x_axis: Vec3::X,
+                half_angle: 0.5,
+            }),
+            "value.non-finite",
+            "surfaces[1].apex",
+        );
+        assert_surface_error(
+            Surface::Cone(crate::surface::ConeSurface {
+                apex: Point3::ORIGIN,
+                axis: Vec3::ZERO,
+                x_axis: Vec3::X,
+                half_angle: 0.5,
+            }),
+            "vector.zero-length",
+            "surfaces[1].axis",
+        );
+        assert_surface_error(
+            Surface::Cone(crate::surface::ConeSurface {
+                apex: Point3::ORIGIN,
+                axis: Vec3::Z,
+                x_axis: Vec3::ZERO,
+                half_angle: 0.5,
+            }),
+            "vector.zero-length",
+            "surfaces[1].xAxis",
+        );
+        for half_angle in [0.0, std::f64::consts::FRAC_PI_2, f64::NAN] {
+            assert_surface_error(
+                Surface::Cone(crate::surface::ConeSurface {
+                    apex: Point3::ORIGIN,
+                    axis: Vec3::Z,
+                    x_axis: Vec3::X,
+                    half_angle,
+                }),
+                "angle.out-of-range",
+                "surfaces[1].halfAngle",
+            );
+        }
+
+        // 球。
+        assert_surface_error(
+            Surface::Sphere(crate::surface::SphereSurface {
+                center: Point3::new(f64::NAN, 0.0, 0.0),
+                radius: 1.0,
+            }),
+            "value.non-finite",
+            "surfaces[1].center",
+        );
+        assert_surface_error(
+            Surface::Sphere(crate::surface::SphereSurface {
+                center: Point3::ORIGIN,
+                radius: -1.0,
+            }),
+            "radius.non-positive",
+            "surfaces[1].radius",
+        );
+
+        // 圆环。
+        assert_surface_error(
+            Surface::Torus(crate::surface::TorusSurface {
+                center: Point3::new(f64::NAN, 0.0, 0.0),
+                axis: Vec3::Z,
+                x_axis: Vec3::X,
+                major_radius: 1.0,
+                minor_radius: 0.5,
+            }),
+            "value.non-finite",
+            "surfaces[1].center",
+        );
+        assert_surface_error(
+            Surface::Torus(crate::surface::TorusSurface {
+                center: Point3::ORIGIN,
+                axis: Vec3::ZERO,
+                x_axis: Vec3::X,
+                major_radius: 1.0,
+                minor_radius: 0.5,
+            }),
+            "vector.zero-length",
+            "surfaces[1].axis",
+        );
+        assert_surface_error(
+            Surface::Torus(crate::surface::TorusSurface {
+                center: Point3::ORIGIN,
+                axis: Vec3::Z,
+                x_axis: Vec3::ZERO,
+                major_radius: 1.0,
+                minor_radius: 0.5,
+            }),
+            "vector.zero-length",
+            "surfaces[1].xAxis",
+        );
+        assert_surface_error(
+            Surface::Torus(crate::surface::TorusSurface {
+                center: Point3::ORIGIN,
+                axis: Vec3::Z,
+                x_axis: Vec3::X,
+                major_radius: 0.0,
+                minor_radius: 0.5,
+            }),
+            "radius.non-positive",
+            "surfaces[1].majorRadius",
+        );
+        assert_surface_error(
+            Surface::Torus(crate::surface::TorusSurface {
+                center: Point3::ORIGIN,
+                axis: Vec3::Z,
+                x_axis: Vec3::X,
+                major_radius: 1.0,
+                minor_radius: 0.0,
+            }),
+            "radius.non-positive",
+            "surfaces[1].minorRadius",
+        );
+    }
+
+    #[test]
+    fn revolution_and_extrusion_surfaces_validate_axis_and_profile() {
+        // 旋转曲面的轮廓曲线错误沿用曲线校验路径。
+        assert_surface_error(
+            Surface::Revolution(crate::surface::RevolutionSurface {
+                curve: line(Point3::ORIGIN, Point3::ORIGIN),
+                axis_origin: Point3::ORIGIN,
+                axis_direction: Vec3::Z,
+                u_domain: None,
+                v_domain: None,
+            }),
+            "curve.degenerate",
+            "surfaces[1].curve",
+        );
+        assert_surface_error(
+            Surface::Revolution(crate::surface::RevolutionSurface {
+                curve: line(Point3::ORIGIN, Point3::new(0.0, 1.0, 0.0)),
+                axis_origin: Point3::ORIGIN,
+                axis_direction: Vec3::ZERO,
+                u_domain: None,
+                v_domain: None,
+            }),
+            "vector.zero-length",
+            "surfaces[1].axisDirection",
+        );
+        assert_surface_error(
+            Surface::Revolution(crate::surface::RevolutionSurface {
+                curve: line(Point3::ORIGIN, Point3::new(0.0, 1.0, 0.0)),
+                axis_origin: Point3::new(f64::NAN, 0.0, 0.0),
+                axis_direction: Vec3::Z,
+                u_domain: None,
+                v_domain: None,
+            }),
+            "value.non-finite",
+            "surfaces[1].axisOrigin",
+        );
+
+        // 拉伸曲面：轮廓与拉伸向量。
+        assert_surface_error(
+            Surface::Extrusion(crate::surface::ExtrusionSurface {
+                profile: line(Point3::ORIGIN, Point3::ORIGIN),
+                vector: Vec3::X,
+                u_domain: None,
+                v_domain: None,
+            }),
+            "curve.degenerate",
+            "surfaces[1].profile",
+        );
+        assert_surface_error(
+            Surface::Extrusion(crate::surface::ExtrusionSurface {
+                profile: line(Point3::ORIGIN, Point3::new(0.0, 1.0, 0.0)),
+                vector: Vec3::ZERO,
+                u_domain: None,
+                v_domain: None,
+            }),
+            "vector.zero-length",
+            "surfaces[1].vector",
+        );
+    }
+
+    #[test]
+    fn nurbs_surface_grid_degrees_knots_and_weights_are_validated() {
+        // 空控制点网格。
+        let mut surface = nurbs_surface();
+        surface.control_points.clear();
+        assert_surface_error(
+            Surface::Nurbs(surface),
+            "nurbs.control-points",
+            "surfaces[1].controlPoints",
+        );
+
+        // 控制点网格不是矩形。
+        let mut surface = nurbs_surface();
+        surface.control_points[1].pop();
+        assert_surface_error(
+            Surface::Nurbs(surface),
+            "nurbs.control-points",
+            "surfaces[1].controlPoints[1]",
+        );
+
+        // 次数为 0（u / v 两个分支）。
+        let mut surface = nurbs_surface();
+        surface.degree_u = 0;
+        assert_surface_error(
+            Surface::Nurbs(surface.clone()),
+            "nurbs.degree",
+            "surfaces[1].degreeU",
+        );
+        let mut surface = nurbs_surface();
+        surface.degree_v = 0;
+        assert_surface_error(
+            Surface::Nurbs(surface),
+            "nurbs.degree",
+            "surfaces[1].degreeU",
+        );
+
+        // 控制点数少于 degree + 1。
+        let mut surface = nurbs_surface();
+        surface.degree_u = 3;
+        surface.knots_u = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0];
+        assert_surface_error(Surface::Nurbs(surface), "nurbs.degree", "surfaces[1]");
+
+        let mut surface = nurbs_surface();
+        surface.degree_v = 3;
+        surface.knots_v = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0];
+        assert_surface_error(Surface::Nurbs(surface), "nurbs.degree", "surfaces[1]");
+
+        // 结点数不匹配。
+        let mut surface = nurbs_surface();
+        surface.knots_u.pop();
+        assert_surface_error(
+            Surface::Nurbs(surface),
+            "nurbs.knot-count",
+            "surfaces[1].knotsU",
+        );
+        let mut surface = nurbs_surface();
+        surface.knots_v.pop();
+        assert_surface_error(
+            Surface::Nurbs(surface),
+            "nurbs.knot-count",
+            "surfaces[1].knotsV",
+        );
+
+        // 结点非有限 / 不单调。
+        let mut surface = nurbs_surface();
+        surface.knots_u[1] = f64::NAN;
+        assert_surface_error(
+            Surface::Nurbs(surface),
+            "value.non-finite",
+            "surfaces[1].knotsU[1]",
+        );
+        let mut surface = nurbs_surface();
+        surface.knots_v = vec![0.0, 2.0, 1.0, 1.0];
+        assert_surface_error(
+            Surface::Nurbs(surface),
+            "nurbs.knot-order",
+            "surfaces[1].knotsV[1]",
+        );
+
+        // 有理曲面权重网格形状 / 数值。
+        let mut surface = nurbs_surface();
+        surface.rational = true;
+        surface.weights = vec![vec![1.0]];
+        assert_surface_error(
+            Surface::Nurbs(surface),
+            "nurbs.weights",
+            "surfaces[1].weights",
+        );
+        let mut surface = nurbs_surface();
+        surface.rational = true;
+        surface.weights = vec![vec![1.0, 1.0], vec![1.0, -1.0]];
+        assert_surface_error(
+            Surface::Nurbs(surface),
+            "nurbs.weights",
+            "surfaces[1].weights[1][1]",
+        );
+
+        // 非有理曲面带权重。
+        let mut surface = nurbs_surface();
+        surface.rational = false;
+        surface.weights = vec![vec![1.0, 1.0], vec![1.0, 1.0]];
+        assert_surface_error(
+            Surface::Nurbs(surface),
+            "nurbs.weights-unexpected",
+            "surfaces[1].weights",
+        );
+
+        // 合法有理曲面用于确认上面的失败不是校验器过严。
+        let mut surface = nurbs_surface();
+        surface.rational = true;
+        surface.weights = vec![vec![1.0, 1.0], vec![1.0, 1.0]];
+        let mut brep = square_brep();
+        brep.surfaces.push(Surface::Nurbs(surface));
+        assert!(brep.validate().is_ok());
     }
 }

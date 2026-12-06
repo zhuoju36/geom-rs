@@ -701,4 +701,725 @@ mod tests {
         assert_eq!(out.len(), 0);
         assert!(err.is_empty());
     }
+
+    /* ───────────────── 边界参数 / 统计 / IO 分支补测 ───────────────── */
+
+    fn axis_line(start: [f64; 3], end: [f64; 3]) -> Value {
+        json!({
+            "kind": "bspline",
+            "degree": 1,
+            "poles": [start, end],
+            "knots": [0.0, 1.0],
+            "multiplicities": [2, 2],
+            "domain": [0.0, 1.0],
+            "reversed": false,
+        })
+    }
+
+    fn uv_line(start: [f64; 2], end: [f64; 2]) -> Value {
+        json!({
+            "kind": "bspline",
+            "degree": 1,
+            "poles": [start, end],
+            "knots": [0.0, 1.0],
+            "multiplicities": [2, 2],
+            "domain": [0.0, 1.0],
+            "reversed": false,
+        })
+    }
+
+    /// 一个可校验、可三角化的方形平面单面 Brep 行。
+    fn square_brep_line(warnings: &[&str]) -> String {
+        let corners = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ];
+        let uv = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let trims: Vec<Value> = (0..4)
+            .map(|index| {
+                json!({
+                    "curve2d": uv_line(uv[index], uv[(index + 1) % 4]),
+                    "edge3d": axis_line(corners[index], corners[(index + 1) % 4]),
+                    "start": corners[index],
+                    "end": corners[(index + 1) % 4],
+                    "tolerance": 1e-6,
+                })
+            })
+            .collect();
+        let value = json!({
+            "kind": "brep",
+            "faces": [{
+                "surface": {
+                    "kind": "plane",
+                    "origin": [0.0, 0.0, 0.0],
+                    "normal": [0.0, 0.0, 1.0],
+                    "xAxis": [1.0, 0.0, 0.0],
+                },
+                "orientation": "forward",
+                "loops": [{"kind": "outer", "trims": trims}],
+            }],
+            "warnings": warnings,
+        });
+        serde_json::to_string(&value).unwrap()
+    }
+
+    fn run_process(
+        input: &str,
+        options: &Options,
+    ) -> (Stats, Vec<u8>, Vec<u8>, Result<(), io::Error>) {
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let mut mesh_out = None;
+        let result = process(input.as_bytes(), &mut out, &mut err, &mut mesh_out, options);
+        let (stats, result) = match result {
+            Ok(stats) => (stats, Ok(())),
+            Err(error) => (Stats::default(), Err(error)),
+        };
+        (stats, out, err, result)
+    }
+
+    #[test]
+    fn parses_all_equals_forms() {
+        let parsed = parse_args(strings(&[
+            "--input=/tmp/a.ndjson",
+            "--mesh-out=/tmp/m.ndjson",
+            "--tessellate",
+            "--deflection=0.5",
+            "--angle=0.25",
+            "--max-triangles=100",
+            "--weld-tolerance=1e-4",
+        ]))
+        .unwrap();
+        assert_eq!(
+            parsed,
+            ParsedArgs::Run(Options {
+                input: Some(PathBuf::from("/tmp/a.ndjson")),
+                tessellate: true,
+                mesh_out: Some(PathBuf::from("/tmp/m.ndjson")),
+                deflection: Some(0.5),
+                angle: Some(0.25),
+                max_triangles: Some(100),
+                weld_tolerance: Some(1e-4),
+                ..Options::default()
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_missing_and_empty_flag_values() {
+        for args in [
+            vec!["--input"],
+            vec!["--mesh-out"],
+            vec!["--deflection"],
+            vec!["--angle"],
+            vec!["--max-triangles"],
+            vec!["--weld-tolerance"],
+            vec!["--input="],
+            vec!["--mesh-out="],
+            vec!["--deflection="],
+            vec!["--angle="],
+            vec!["--max-triangles="],
+            vec!["--weld-tolerance="],
+        ] {
+            assert!(
+                parse_args(strings(&args)).is_err(),
+                "参数 {:?} 应被拒绝",
+                args
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_non_numeric_and_non_positive_values() {
+        for value in ["abc", "NaN", "inf", "-inf", "0", "-1"] {
+            for flag in ["--deflection", "--angle", "--weld-tolerance"] {
+                assert!(
+                    parse_args(strings(&["--tessellate", flag, value])).is_err(),
+                    "{flag} {value} 应被拒绝"
+                );
+            }
+        }
+        for value in ["abc", "0", "-1", "18446744073709551616"] {
+            assert!(
+                parse_args(strings(&["--tessellate", "--max-triangles", value])).is_err(),
+                "--max-triangles {value} 应被拒绝"
+            );
+        }
+        // 合法上界（usize::MAX）仍可解析。
+        let parsed = parse_args(strings(&[
+            "--tessellate",
+            "--max-triangles",
+            "18446744073709551615",
+        ]))
+        .unwrap();
+        let ParsedArgs::Run(options) = parsed else {
+            panic!("应解析为 Run");
+        };
+        assert_eq!(options.max_triangles, Some(usize::MAX));
+    }
+
+    #[test]
+    fn tessellation_params_require_tessellate_flag() {
+        for args in [
+            vec!["--deflection", "0.1"],
+            vec!["--angle", "0.1"],
+            vec!["--max-triangles", "10"],
+            vec!["--weld-tolerance", "0.1"],
+        ] {
+            let error = parse_args(strings(&args)).unwrap_err();
+            assert!(
+                error.contains("需要与 --tessellate 一起使用"),
+                "错误文案应提示组合约束：{error}"
+            );
+        }
+        // --mesh-out 不要求 --tessellate（只是写文件）。
+        assert!(parse_args(strings(&["--mesh-out", "/tmp/m.ndjson"])).is_ok());
+    }
+
+    #[test]
+    fn help_and_version_short_circuit_remaining_args() {
+        assert_eq!(
+            parse_args(strings(&["--help", "--nope"])).unwrap(),
+            ParsedArgs::Help
+        );
+        assert_eq!(
+            parse_args(strings(&["-h", "positional"])).unwrap(),
+            ParsedArgs::Help
+        );
+        assert_eq!(
+            parse_args(strings(&["--version", "--nope"])).unwrap(),
+            ParsedArgs::Version
+        );
+        assert_eq!(
+            parse_args(strings(&["--input", "/tmp/a", "-V"])).unwrap(),
+            ParsedArgs::Version
+        );
+    }
+
+    #[test]
+    fn upstream_sidecar_flags_are_rejected_as_unknown() {
+        // --breps-topology / --write-brep-json / --typed-curves / --no-typed-curves
+        // 属于 C++ 3dm-sidecar；geom-sidecar 只消费它们的输出，遇到时应报未知参数。
+        for flag in [
+            "--breps-topology",
+            "--write-brep-json",
+            "--typed-curves",
+            "--no-typed-curves",
+        ] {
+            let error = parse_args(strings(&[flag])).unwrap_err();
+            assert!(error.contains("未知参数"), "{flag} → {error}");
+        }
+        for args in [vec!["positional"], vec!["--input", "/tmp/a", "extra"]] {
+            let error = parse_args(strings(&args)).unwrap_err();
+            assert!(error.contains("多余的参数"), "{args:?} → {error}");
+        }
+    }
+
+    #[test]
+    fn duplicate_input_flags_keep_last_value() {
+        let parsed = parse_args(strings(&["--input", "/tmp/a", "--input=/tmp/b"])).unwrap();
+        let ParsedArgs::Run(options) = parsed else {
+            panic!("应解析为 Run");
+        };
+        assert_eq!(options.input, Some(PathBuf::from("/tmp/b")));
+    }
+
+    #[test]
+    fn tessellation_options_apply_overrides() {
+        let defaults = Options::default().tessellation_options();
+        assert_eq!(defaults, TessellationOptions::default());
+
+        let options = Options {
+            tessellate: true,
+            deflection: Some(0.5),
+            angle: Some(0.25),
+            max_triangles: Some(42),
+            weld_tolerance: Some(1e-3),
+            ..Options::default()
+        };
+        let tessellation = options.tessellation_options();
+        assert_eq!(tessellation.deflection, 0.5);
+        assert_eq!(tessellation.angle, 0.25);
+        assert_eq!(tessellation.max_triangles, 42);
+        assert_eq!(tessellation.weld_tolerance, Some(1e-3));
+    }
+
+    #[test]
+    fn stats_json_contains_all_counters() {
+        let stats = Stats {
+            input_bytes: 10,
+            output_bytes: 20,
+            lines: 2,
+            breps: 1,
+            skipped_lines: 1,
+            failed_lines: 0,
+            faces: 3,
+            loops: 4,
+            trims: 5,
+            surfaces: 6,
+            curves: 7,
+            edges: 8,
+            vertices: 9,
+            warnings: 1,
+            tessellated_breps: 1,
+            skipped_faces: 2,
+            triangles: 10,
+            mesh_vertices: 11,
+            tessellation_ms: 12,
+        };
+        let value = stats.to_json(100, Some(1.5));
+        assert_eq!(value["format"], FORMAT);
+        assert_eq!(value["version"], VERSION);
+        assert_eq!(value["inputBytes"], 10);
+        assert_eq!(value["outputBytes"], 20);
+        assert_eq!(value["lines"], 2);
+        assert_eq!(value["breps"], 1);
+        assert_eq!(value["skippedLines"], 1);
+        assert_eq!(value["failedLines"], 0);
+        assert_eq!(value["faces"], 3);
+        assert_eq!(value["loops"], 4);
+        assert_eq!(value["trims"], 5);
+        assert_eq!(value["surfaces"], 6);
+        assert_eq!(value["curves"], 7);
+        assert_eq!(value["edges"], 8);
+        assert_eq!(value["vertices"], 9);
+        assert_eq!(value["warnings"], 1);
+        assert_eq!(value["tessellatedBreps"], 1);
+        assert_eq!(value["skippedFaces"], 2);
+        assert_eq!(value["triangles"], 10);
+        assert_eq!(value["meshVertices"], 11);
+        assert_eq!(value["tessellationMs"], 12);
+        assert_eq!(value["peakMemoryMb"], 1.5);
+        assert_eq!(value["elapsedMs"], 100);
+
+        // 非 Linux 的峰值内存缺失写成 null。
+        let value = stats.to_json(1, None);
+        assert!(value["peakMemoryMb"].is_null());
+    }
+
+    #[test]
+    fn process_reports_line_warnings_and_counts() {
+        let input = format!("{}\n", square_brep_line(&["自定义警告"]));
+        let (stats, out, err, result) = run_process(&input, &Options::default());
+        result.expect("正常行不应报 IO 错误");
+        assert_eq!(stats.lines, 1);
+        assert_eq!(stats.breps, 1);
+        assert_eq!(stats.warnings, 1);
+        assert_eq!(stats.failed_lines, 0);
+        let err = String::from_utf8(err).unwrap();
+        assert!(err.contains("第 1 行警告：自定义警告"), "stderr: {err}");
+        let text = String::from_utf8(out).unwrap();
+        let document = BrepDocument::from_json_str(text.trim()).unwrap();
+        assert_eq!(document.brep().faces.len(), 1);
+    }
+
+    #[test]
+    fn process_continues_after_import_and_validation_errors() {
+        // 结构错误（faces 不是数组）→ 继续下一行。
+        let input = format!(
+            "{{\"kind\":\"brep\",\"faces\":42}}\n{}\n",
+            square_brep_line(&[])
+        );
+        let (stats, out, err, result) = run_process(&input, &Options::default());
+        result.expect("结构错误不应中断进程");
+        assert_eq!(stats.failed_lines, 1);
+        assert_eq!(stats.breps, 1);
+        assert_eq!(String::from_utf8(out).unwrap().lines().count(), 1);
+        assert!(String::from_utf8(err).unwrap().contains("第 1 行"));
+
+        // 几何校验失败（face 没有 loop）→ 继续；fail-fast 则立即中断。
+        let invalid = r#"{"kind":"brep","faces":[{"surface":{"kind":"plane","origin":[0,0,0],"normal":[0,0,1],"xAxis":[1,0,0]},"orientation":"forward","loops":[]}]}"#;
+        let input = format!("{invalid}\n{}\n", square_brep_line(&[]));
+        let (stats, out, _, result) = run_process(&input, &Options::default());
+        result.expect("校验失败不应中断进程");
+        assert_eq!(stats.failed_lines, 1);
+        assert_eq!(stats.breps, 1);
+        assert_eq!(String::from_utf8(out).unwrap().lines().count(), 1);
+
+        let (stats, out, err, result) = run_process(
+            &format!("{invalid}\n{}\n", square_brep_line(&[])),
+            &Options {
+                fail_fast: true,
+                ..Options::default()
+            },
+        );
+        result.expect("fail-fast 通过 break 正常返回");
+        assert_eq!(stats.lines, 1);
+        assert_eq!(stats.failed_lines, 1);
+        assert_eq!(stats.breps, 0);
+        assert!(out.is_empty(), "fail-fast 不应输出后续 Brep");
+        assert!(String::from_utf8(err).unwrap().contains("几何校验失败"));
+    }
+
+    #[test]
+    fn process_fail_fast_stops_on_import_error() {
+        let input = format!(
+            "{{\"kind\":\"brep\",\"faces\":42}}\n{}\n",
+            square_brep_line(&[])
+        );
+        let (stats, out, _, result) = run_process(
+            &input,
+            &Options {
+                fail_fast: true,
+                ..Options::default()
+            },
+        );
+        result.expect("fail-fast 通过 break 正常返回");
+        assert_eq!(stats.lines, 1);
+        assert_eq!(stats.failed_lines, 1);
+        assert_eq!(stats.breps, 0);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn process_tessellates_to_stdout() {
+        let input = format!("{}\n", square_brep_line(&[]));
+        let options = Options {
+            tessellate: true,
+            ..Options::default()
+        };
+        let (stats, out, _, result) = run_process(&input, &options);
+        result.expect("三角化不应报 IO 错误");
+        assert_eq!(stats.tessellated_breps, 1);
+        assert_eq!(stats.breps, 1);
+        assert!(stats.triangles > 0);
+        assert!(stats.mesh_vertices >= 4);
+        let text = String::from_utf8(out).unwrap();
+        let value: Value = serde_json::from_str(text.trim()).unwrap();
+        assert_eq!(value["format"], MESH_FORMAT);
+        assert_eq!(value["triangleCount"], stats.triangles);
+        assert_eq!(value["stats"]["faces"], 1);
+        assert_eq!(
+            value["positions"].as_array().unwrap().len(),
+            stats.mesh_vertices as usize
+        );
+    }
+
+    #[test]
+    fn process_writes_mesh_to_file() {
+        let path = std::env::temp_dir().join(format!(
+            "geom-sidecar-unit-mesh-{}-{}.ndjson",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let file = std::fs::File::create(&path).unwrap();
+        let mut mesh_out = Some(BufWriter::new(file));
+        let input = format!("{}\n", square_brep_line(&[]));
+        let options = Options {
+            tessellate: true,
+            ..Options::default()
+        };
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let stats = process(
+            input.as_bytes(),
+            &mut out,
+            &mut err,
+            &mut mesh_out,
+            &options,
+        )
+        .unwrap();
+        assert!(out.is_empty(), "指定 mesh_out 时 stdout 不应有内容");
+        assert_eq!(stats.tessellated_breps, 1);
+        drop(mesh_out);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text.lines().count(), 1);
+        assert!(text.contains(MESH_FORMAT));
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// 读取时总是返回错误的 BufRead。
+    struct FailingReader;
+
+    impl io::Read for FailingReader {
+        fn read(&mut self, _buffer: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::other("读取失败"))
+        }
+    }
+
+    impl BufRead for FailingReader {
+        fn fill_buf(&mut self) -> io::Result<&[u8]> {
+            Err(io::Error::other("读取失败"))
+        }
+
+        fn consume(&mut self, _amount: usize) {}
+    }
+
+    /// 写入时总是返回错误的 Write。
+    struct FailingWriter;
+
+    impl Write for FailingWriter {
+        fn write(&mut self, _buffer: &[u8]) -> io::Result<usize> {
+            Err(io::Error::other("写入失败"))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn process_propagates_reader_and_writer_errors() {
+        let mut mesh_out = None;
+        let mut err = Vec::new();
+        let mut out = Vec::new();
+        let error = process(
+            FailingReader,
+            &mut out,
+            &mut err,
+            &mut mesh_out,
+            &Options::default(),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+
+        // 输入正常但 stdout 写失败。
+        let input = format!("{}\n", square_brep_line(&[]));
+        let mut err = Vec::new();
+        let mut mesh_out = None;
+        let error = process(
+            input.as_bytes(),
+            &mut FailingWriter,
+            &mut err,
+            &mut mesh_out,
+            &Options::default(),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+
+        // JSON 解析错误需要写 stderr；stderr 写失败会向上传播。
+        let mut out = Vec::new();
+        let mut mesh_out = None;
+        let error = process(
+            "{bad}\n".as_bytes(),
+            &mut out,
+            &mut FailingWriter,
+            &mut mesh_out,
+            &Options::default(),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+    }
+
+    #[test]
+    fn peak_memory_is_readable_on_linux() {
+        let value = peak_memory_mb();
+        if cfg!(target_os = "linux") {
+            let value = value.expect("Linux 应能读取 /proc/self/status 的 VmHWM");
+            assert!(value.is_finite() && value > 0.0, "峰值内存应 > 0：{value}");
+        } else {
+            assert!(value.is_none(), "非 Linux 平台应返回 None");
+        }
+    }
+
+    #[test]
+    fn process_reports_json_errors_and_fail_fast() {
+        let input = "{bad}\n{still bad}\n";
+        let (stats, out, err, result) = run_process(input, &Options::default());
+        result.expect("JSON 解析错误不应是 IO 错误");
+        assert_eq!(stats.lines, 2);
+        assert_eq!(stats.failed_lines, 2);
+        assert_eq!(stats.breps, 0);
+        assert!(out.is_empty());
+        let err = String::from_utf8(err).unwrap();
+        assert!(err.contains("第 1 行: JSON 解析失败"), "stderr: {err}");
+        assert!(err.contains("第 2 行: JSON 解析失败"), "stderr: {err}");
+
+        let (stats, _, _, result) = run_process(
+            input,
+            &Options {
+                fail_fast: true,
+                ..Options::default()
+            },
+        );
+        result.expect("fail-fast 通过 break 正常返回");
+        assert_eq!(stats.lines, 1);
+        assert_eq!(stats.failed_lines, 1);
+    }
+
+    /// 只有 2 个点的外环：结构校验通过，但三角化时面会被跳过并给出警告。
+    fn degenerate_loop_brep_line() -> String {
+        let corners = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
+        let uv = [[0.0, 0.0], [1.0, 0.0]];
+        let trims: Vec<Value> = (0..2)
+            .map(|index| {
+                json!({
+                    "curve2d": uv_line(uv[index], uv[(index + 1) % 2]),
+                    "edge3d": axis_line(corners[index], corners[(index + 1) % 2]),
+                    "start": corners[index],
+                    "end": corners[(index + 1) % 2],
+                    "tolerance": 1e-6,
+                })
+            })
+            .collect();
+        let value = json!({
+            "kind": "brep",
+            "faces": [{
+                "surface": {
+                    "kind": "plane",
+                    "origin": [0.0, 0.0, 0.0],
+                    "normal": [0.0, 0.0, 1.0],
+                    "xAxis": [1.0, 0.0, 0.0],
+                },
+                "orientation": "forward",
+                "loops": [{"kind": "outer", "trims": trims}],
+            }],
+            "warnings": [],
+        });
+        serde_json::to_string(&value).unwrap()
+    }
+
+    #[test]
+    fn process_reports_tessellation_warnings_and_skipped_faces() {
+        let input = format!("{}\n", degenerate_loop_brep_line());
+        let options = Options {
+            tessellate: true,
+            ..Options::default()
+        };
+        let (stats, out, err, result) = run_process(&input, &options);
+        result.expect("面不可三角化不应中断进程");
+        assert_eq!(stats.tessellated_breps, 1);
+        assert_eq!(stats.skipped_faces, 1);
+        assert_eq!(stats.triangles, 0);
+        let err = String::from_utf8(err).unwrap();
+        assert!(err.contains("三角化警告"), "stderr: {err}");
+        assert!(err.contains("不足 3 个点"), "stderr: {err}");
+        let value: Value = serde_json::from_str(String::from_utf8(out).unwrap().trim()).unwrap();
+        assert_eq!(value["triangleCount"], 0);
+        assert_eq!(value["stats"]["skippedFaces"], 1);
+    }
+
+    fn temp_path(prefix: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "{prefix}-{}-{}.ndjson",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ))
+    }
+
+    fn write_temp(prefix: &str, content: &str) -> PathBuf {
+        let path = temp_path(prefix);
+        std::fs::write(&path, content).unwrap();
+        path
+    }
+
+    // 直接调用 run()，覆盖 main 之外的启动/收尾分支（子进程测试无法被覆盖率统计）。
+    #[test]
+    fn run_reads_input_file_and_returns_success() {
+        let input = write_temp(
+            "geom-sidecar-run-ok",
+            &format!("{}\n", square_brep_line(&[])),
+        );
+        let code = run(Options {
+            input: Some(input.clone()),
+            stats: true,
+            ..Options::default()
+        });
+        assert_eq!(code, ExitCode::SUCCESS);
+        let _ = std::fs::remove_file(input);
+
+        // 空输入文件也是成功。
+        let empty = write_temp("geom-sidecar-run-empty", "");
+        let code = run(Options {
+            input: Some(empty.clone()),
+            ..Options::default()
+        });
+        assert_eq!(code, ExitCode::SUCCESS);
+        let _ = std::fs::remove_file(empty);
+    }
+
+    #[test]
+    fn run_reports_missing_input_and_failed_lines() {
+        let missing = temp_path("geom-sidecar-run-missing");
+        let code = run(Options {
+            input: Some(missing),
+            ..Options::default()
+        });
+        assert_eq!(code, ExitCode::from(2));
+
+        let bad = write_temp("geom-sidecar-run-bad", "{bad}\n");
+        let code = run(Options {
+            input: Some(bad.clone()),
+            ..Options::default()
+        });
+        assert_eq!(code, ExitCode::from(1), "有失败行时退出码应为 1");
+        let _ = std::fs::remove_file(bad);
+    }
+
+    #[test]
+    fn run_writes_mesh_out_file() {
+        let input = write_temp(
+            "geom-sidecar-run-mesh-in",
+            &format!("{}\n", square_brep_line(&[])),
+        );
+        let mesh = temp_path("geom-sidecar-run-mesh-out");
+        let code = run(Options {
+            input: Some(input.clone()),
+            tessellate: true,
+            mesh_out: Some(mesh.clone()),
+            ..Options::default()
+        });
+        assert_eq!(code, ExitCode::SUCCESS);
+        let text = std::fs::read_to_string(&mesh).unwrap();
+        assert_eq!(text.lines().count(), 1);
+        assert!(text.contains(MESH_FORMAT));
+        let _ = std::fs::remove_file(input);
+        let _ = std::fs::remove_file(mesh);
+    }
+
+    #[test]
+    fn run_reports_mesh_out_creation_failure() {
+        let input = write_temp(
+            "geom-sidecar-run-mesh-in2",
+            &format!("{}\n", square_brep_line(&[])),
+        );
+        let blocker = temp_path("geom-sidecar-run-blocker");
+        std::fs::write(&blocker, b"x").unwrap();
+        let mesh = blocker.join("mesh.ndjson");
+        let code = run(Options {
+            input: Some(input.clone()),
+            tessellate: true,
+            mesh_out: Some(mesh),
+            ..Options::default()
+        });
+        assert_eq!(code, ExitCode::from(2));
+        let _ = std::fs::remove_file(input);
+        let _ = std::fs::remove_file(blocker);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn run_reports_mesh_out_flush_failure() {
+        // /dev/full 可创建、写入后才在 flush 时返回 ENOSPC。
+        let input = write_temp(
+            "geom-sidecar-run-flush-in",
+            &format!("{}\n", square_brep_line(&[])),
+        );
+        let code = run(Options {
+            input: Some(input.clone()),
+            tessellate: true,
+            mesh_out: Some(PathBuf::from("/dev/full")),
+            ..Options::default()
+        });
+        assert_eq!(code, ExitCode::from(2));
+        let _ = std::fs::remove_file(input);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_reports_reader_io_error_for_directory_input() {
+        let code = run(Options {
+            input: Some(std::env::temp_dir()),
+            ..Options::default()
+        });
+        assert_eq!(code, ExitCode::from(2));
+    }
 }

@@ -2717,6 +2717,7 @@ struct ThreeDmExtrusion {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::surface::{ConeSurface, CylinderSurface, SphereSurface, TorusSurface};
 
     /* ───────────────── R3 类型化曲线 IO ───────────────── */
 
@@ -3422,5 +3423,1720 @@ mod tests {
         assert_eq!(exported["domainV"], json!([0.0, 2.0]), "3dm v 仍是路径域");
         let reparsed = parse_surface(&exported, "surfaces[0]").unwrap();
         assert_eq!(reparsed.natural_domain(), surface.natural_domain());
+    }
+
+    /* ───────────────── 异常/低覆盖分支补测 ───────────────── */
+
+    fn assert_invalid(value: &Value, code: &str, path: &str) {
+        match import_value(value) {
+            Err(ThreeDmError::Invalid {
+                code: found_code,
+                path: found_path,
+                ..
+            }) => {
+                assert_eq!(found_code, code, "错误码应精确匹配");
+                assert_eq!(found_path, path, "错误路径应精确匹配");
+            }
+            other => panic!("期望 Invalid({code} at {path})，实际 {other:?}"),
+        }
+    }
+
+    fn assert_invalid_result<T: std::fmt::Debug>(
+        result: Result<T, ThreeDmError>,
+        code: &str,
+        path: &str,
+    ) {
+        match result {
+            Err(ThreeDmError::Invalid {
+                code: found_code,
+                path: found_path,
+                ..
+            }) => {
+                assert_eq!(found_code, code);
+                assert_eq!(found_path, path);
+            }
+            other => panic!("期望 Invalid({code} at {path})，实际 {other:?}"),
+        }
+    }
+
+    /// 旧协议（只有嵌套 faces）的最小单面行。
+    fn legacy_face_line(orientation: &str, warnings: Value) -> Value {
+        json!({
+            "kind": "brep",
+            "faces": [{
+                "surface": {
+                    "kind": "plane",
+                    "origin": [0.0, 0.0, 0.0],
+                    "normal": [0.0, 0.0, 1.0],
+                    "xAxis": [1.0, 0.0, 0.0],
+                },
+                "orientation": orientation,
+                "loops": [{
+                    "kind": "outer",
+                    "trims": [{
+                        "curve2d": line_2d([0.0, 0.0], [1.0, 0.0]),
+                        "edge3d": line_curve([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], false),
+                        "start": [0.0, 0.0, 0.0],
+                        "end": [1.0, 0.0, 0.0],
+                        "tolerance": 1e-6,
+                    }]
+                }]
+            }],
+            "warnings": warnings,
+        })
+    }
+
+    #[test]
+    fn error_display_source_and_variants() {
+        use std::error::Error as _;
+
+        // NotBrep：有 kind / 无 kind 两种文案。
+        let not_brep = import_value(&json!({"kind": "other"})).unwrap_err();
+        assert!(matches!(not_brep, ThreeDmError::NotBrep { .. }));
+        assert!(not_brep.to_string().contains("kind=\"brep\""));
+        assert!(not_brep.to_string().contains("other"));
+        assert!(not_brep.source().is_none());
+        let missing_kind = import_value(&json!({"type": "header"})).unwrap_err();
+        assert!(missing_kind.to_string().contains("<缺失>"));
+
+        // JSON 错误保留 source。
+        let json_error = import_line("{bad").unwrap_err();
+        assert!(json_error.to_string().contains("JSON 字段错误"));
+        assert!(json_error.source().is_some());
+
+        // MissingField：曲面对象没有 kind。
+        let missing = import_value(&json!({
+            "kind": "brep",
+            "topology": {
+                "surfaces": [{"origin": [0.0, 0.0, 0.0]}],
+                "faces": [{"surface": 0}],
+            },
+        }))
+        .unwrap_err();
+        assert!(matches!(
+            &missing,
+            ThreeDmError::MissingField { field: "kind", .. }
+        ));
+        assert!(missing.to_string().contains("缺少字段 `kind`"));
+        assert!(missing.source().is_none());
+
+        // UnsupportedSurface / UnsupportedCurve / UnsupportedTopology。
+        let unsupported_surface =
+            parse_surface(&json!({"kind": "sphere"}), "surfaces[0]").unwrap_err();
+        assert!(matches!(
+            unsupported_surface,
+            ThreeDmError::UnsupportedSurface { .. }
+        ));
+        assert!(unsupported_surface.to_string().contains("M0 不支持曲面"));
+        let unsupported_curve =
+            parse_curve(&json!({"kind": "polycurve"}), "curves[0]", 3).unwrap_err();
+        assert!(matches!(
+            unsupported_curve,
+            ThreeDmError::UnsupportedCurve { .. }
+        ));
+        assert!(unsupported_curve.to_string().contains("M0 不支持曲线"));
+        let mut brep = Brep::default();
+        brep.flags.topology_complete = false;
+        brep.edges.push(Edge {
+            curve: 0,
+            vertex_start: None,
+            vertex_end: None,
+            tolerance: 1e-6,
+            domain: None,
+        });
+        let unsupported_topology = to_three_dm_value(&brep).unwrap_err();
+        assert!(matches!(
+            unsupported_topology,
+            ThreeDmError::UnsupportedTopology { .. }
+        ));
+        assert!(unsupported_topology.to_string().contains("无法写回 3dm"));
+
+        // Invalid 带错误码与路径。
+        let invalid = expand_knots(&[0.0], &[0], "curves[0].knots").unwrap_err();
+        assert!(invalid
+            .to_string()
+            .contains("nurbs.knot-count at curves[0].knots[0]"));
+
+        // Validation 内嵌完整校验错误并保留 source。
+        let mut imported = import_value(&square_brep(true)).unwrap().brep;
+        imported.faces[0].surface = 99;
+        let validation = to_three_dm_value(&imported).unwrap_err();
+        assert!(matches!(validation, ThreeDmError::Validation(_)));
+        assert!(validation.to_string().contains("几何校验失败"));
+        assert!(validation.source().is_some());
+    }
+
+    #[test]
+    fn import_line_accepts_valid_rows_and_known_gaps_are_stable() {
+        let text = serde_json::to_string(&square_brep(true)).unwrap();
+        let imported = import_line(&text).expect("合法拓扑行应能按行导入");
+        assert!(imported.brep.flags.topology_complete);
+        assert_eq!(imported.brep.faces.len(), 1);
+        assert!(imported.gaps.is_empty(), "拓扑行不应报告 M0 缺口");
+
+        let gaps = ImportedBrep::known_gaps();
+        assert_eq!(gaps.len(), 3);
+        assert!(gaps.iter().all(|gap| !gap.is_empty()));
+    }
+
+    #[test]
+    fn legacy_faces_path_preserves_warnings_endpoints_and_reversed_flag() {
+        let imported = import_value(&legacy_face_line("reversed", json!(["上游警告"])))
+            .expect("旧协议行应能导入");
+        assert!(!imported.brep.flags.topology_complete);
+        assert_eq!(imported.warnings, vec!["上游警告"]);
+        assert_eq!(imported.gaps, ImportedBrep::known_gaps());
+        assert_eq!(imported.brep.curves.len(), 2);
+        assert_eq!(imported.brep.trims.len(), 1);
+        assert!(imported.brep.edges.is_empty() && imported.brep.vertices.is_empty());
+        assert!(imported.brep.faces[0].reversed, "orientation=reversed");
+        let trim = &imported.brep.trims[0];
+        assert_eq!(trim.start, Some(Point3::ORIGIN));
+        assert_eq!(trim.end, Some(Point3::new(1.0, 0.0, 0.0)));
+        assert_eq!(trim.tolerance, 1e-6);
+        assert_eq!(trim.curve_2d, Some(0));
+        assert_eq!(trim.curve_3d, Some(1));
+
+        // 旧行回写：只有 faces，没有 topology。
+        let exported = to_three_dm_value(&imported.brep).expect("旧协议应能回写");
+        assert!(exported.get("topology").is_none());
+        assert_eq!(exported["kind"], json!("brep"));
+        assert_eq!(exported["warnings"], json!([]));
+        assert_eq!(
+            exported["faces"][0]["loops"][0]["trims"][0]["edge3d"]["kind"],
+            json!("bspline")
+        );
+    }
+
+    #[test]
+    fn legacy_faces_import_error_paths() {
+        // 朝向非法。
+        assert_invalid(
+            &legacy_face_line("sideways", json!([])),
+            "face.orientation",
+            "faces[0].orientation",
+        );
+
+        // 环类型非法。
+        let mut line = legacy_face_line("forward", json!([]));
+        line["faces"][0]["loops"][0]["kind"] = json!("weird");
+        assert_invalid(&line, "loop.kind", "faces[0].loops[0].kind");
+
+        // face / loop / trim 不是对象或字段类型错误。
+        let mut line = legacy_face_line("forward", json!([]));
+        line["faces"] = json!([42]);
+        match import_value(&line).unwrap_err() {
+            ThreeDmError::Json { path, .. } => assert_eq!(path, "faces[0]"),
+            other => panic!("期望 Json 错误，实际 {other:?}"),
+        }
+        let mut line = legacy_face_line("forward", json!([]));
+        line["faces"][0]["loops"] = json!([42]);
+        match import_value(&line).unwrap_err() {
+            ThreeDmError::Json { path, .. } => assert_eq!(path, "faces[0].loops[0]"),
+            other => panic!("期望 Json 错误，实际 {other:?}"),
+        }
+        let mut line = legacy_face_line("forward", json!([]));
+        line["faces"][0]["surface"] = json!({"kind": "plane"});
+        match import_value(&line).unwrap_err() {
+            ThreeDmError::Json { path, .. } => assert_eq!(path, "faces[0].surface"),
+            other => panic!("期望 Json 错误，实际 {other:?}"),
+        }
+
+        // 旧协议里的曲面类型不受支持。
+        let mut line = legacy_face_line("forward", json!([]));
+        line["faces"][0]["surface"] = json!({
+            "kind": "cylinder",
+            "origin": [0.0, 0.0, 0.0],
+            "axis": [0.0, 0.0, 1.0],
+            "xAxis": [1.0, 0.0, 0.0],
+            "radius": 1.0,
+        });
+        match import_value(&line) {
+            Err(ThreeDmError::UnsupportedSurface { kind, path }) => {
+                assert_eq!(kind, "cylinder");
+                assert_eq!(path, "faces[0].surface");
+            }
+            other => panic!("期望 UnsupportedSurface，实际 {other:?}"),
+        }
+
+        // 缺省 tolerance 走默认建模容差；trim 不要求带曲线即可导入（校验再报）。
+        let mut line = legacy_face_line("forward", json!([]));
+        line["faces"][0]["loops"][0]["trims"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("tolerance");
+        line["faces"][0]["loops"][0]["trims"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("curve2d");
+        line["faces"][0]["loops"][0]["trims"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("edge3d");
+        let imported = import_value(&line).expect("无边曲线的旧 trim 仍可结构导入");
+        assert_eq!(imported.brep.trims[0].tolerance, DEFAULT_MODEL_TOLERANCE);
+        assert!(imported.brep.trims[0].curve_2d.is_none());
+        assert!(imported.brep.trims[0].curve_3d.is_none());
+
+        // curveType=reversed 的 3D 曲线把方向带到 trim.reversed。
+        let mut line = legacy_face_line("forward", json!([]));
+        line["faces"][0]["loops"][0]["trims"][0]["edge3d"]["reversed"] = json!(true);
+        let imported = import_value(&line).unwrap();
+        assert!(imported.brep.trims[0].reversed);
+
+        // 完全没有 faces 字段的 brep 行导入为空 Brep（由调用方决定是否可用）。
+        let imported = import_value(&json!({"kind": "brep"})).expect("空 faces 行可导入");
+        assert!(imported.brep.faces.is_empty());
+        let error = to_three_dm_value(&imported.brep).unwrap_err();
+        assert!(matches!(
+            error,
+            ThreeDmError::Invalid {
+                code: "brep.no-faces",
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn topology_structural_error_paths() {
+        // 没有任何 face 的 topology。
+        assert_invalid(
+            &json!({"kind": "brep", "topology": {"faces": []}}),
+            "topology.no-faces",
+            "topology.faces",
+        );
+
+        // 曲面解析错误按路径上报。
+        let mut value = square_brep(true);
+        value["topology"]["surfaces"][0] = json!({"kind": "sphere"});
+        match import_value(&value) {
+            Err(ThreeDmError::UnsupportedSurface { kind, path }) => {
+                assert_eq!(kind, "sphere");
+                assert_eq!(path, "topology.surfaces[0]");
+            }
+            other => panic!("期望 UnsupportedSurface，实际 {other:?}"),
+        }
+
+        // 顶点容差非正。
+        let mut value = square_brep(true);
+        value["topology"]["vertices"][0]["tolerance"] = json!(0.0);
+        assert_invalid(
+            &value,
+            "tolerance.non-positive",
+            "topology.vertices[0].tolerance",
+        );
+
+        // edge：曲线/顶点索引越界、容差、参数域、typedDomain。
+        let mut value = square_brep(true);
+        value["topology"]["edges"][0]["curve"] = json!(99);
+        assert_invalid(&value, "index.out-of-range", "topology.edges[0].curve");
+        let mut value = square_brep(true);
+        value["topology"]["edges"][0]["vertexStart"] = json!(99);
+        assert_invalid(
+            &value,
+            "index.out-of-range",
+            "topology.edges[0].vertexStart",
+        );
+        let mut value = square_brep(true);
+        value["topology"]["edges"][0]["vertexEnd"] = json!(99);
+        assert_invalid(&value, "index.out-of-range", "topology.edges[0].vertexEnd");
+        let mut value = square_brep(true);
+        value["topology"]["edges"][0]["tolerance"] = json!(0.0);
+        assert_invalid(
+            &value,
+            "tolerance.non-positive",
+            "topology.edges[0].tolerance",
+        );
+        let mut value = square_brep(true);
+        value["topology"]["edges"][0]["domain"] = json!([1.0, 1.0]);
+        assert_invalid(&value, "edge.domain", "topology.edges[0].domain");
+        let mut value = square_brep(true);
+        value["topology"]["edges"][0]["typedDomain"] = json!([1.0, 1.0]);
+        assert_invalid(&value, "edge.typed-domain", "topology.edges[0].typedDomain");
+
+        // 曲线：不支持的 kind、typed-only 缺参数、typed 参数非法。
+        let mut value = square_brep(true);
+        value["topology"]["curves"][0] = json!({"kind": "polycurve"});
+        match import_value(&value).unwrap_err() {
+            ThreeDmError::UnsupportedCurve { kind, path } => {
+                assert_eq!(kind, "polycurve");
+                assert_eq!(path, "topology.curves[0]");
+            }
+            other => panic!("期望 UnsupportedCurve，实际 {other:?}"),
+        }
+        let mut value = square_brep(true);
+        value["topology"]["curves"][0] = json!({"kind": "line"});
+        assert_invalid(&value, "curve.typed-missing", "topology.curves[0]");
+        let mut value = square_brep(true);
+        value["topology"]["curves"][0] = json!({
+            "kind": "line",
+            "typedCurve": {"start": [0.0, 0.0, 0.0], "end": [0.0, 0.0, 0.0]},
+        });
+        assert_invalid(&value, "curve.typed-invalid", "topology.curves[0]");
+
+        // trim：曲线/edge 索引、匹配、缺少 curve3d、无 edge 挂 3D 曲线、无曲线、容差。
+        let mut value = square_brep(true);
+        value["topology"]["trims"][0]["curve3d"] = json!(99);
+        assert_invalid(&value, "index.out-of-range", "topology.trims[0].curve3d");
+        let mut value = square_brep(true);
+        value["topology"]["trims"][0]["edge"] = json!(99);
+        assert_invalid(&value, "index.out-of-range", "topology.trims[0].edge");
+        let mut value = square_brep(true);
+        value["topology"]["trims"][0]["curve3d"] = json!(1);
+        assert_invalid(
+            &value,
+            "trim.edge-curve-mismatch",
+            "topology.trims[0].curve3d",
+        );
+        let mut value = square_brep(true);
+        value["topology"]["trims"][0]["curve3d"] = Value::Null;
+        assert_invalid(
+            &value,
+            "trim.edge-curve-missing",
+            "topology.trims[0].curve3d",
+        );
+        let mut value = square_brep(true);
+        value["topology"]["trims"][0]["edge"] = Value::Null;
+        assert_invalid(
+            &value,
+            "trim.curve3d-without-edge",
+            "topology.trims[0].curve3d",
+        );
+        let mut value = square_brep(true);
+        value["topology"]["trims"][0] = json!({
+            "curve2d": Value::Null,
+            "curve3d": Value::Null,
+            "reversed": false,
+            "tolerance": 1e-6,
+        });
+        assert_invalid(&value, "trim.no-curve", "topology.trims[0]");
+        let mut value = square_brep(true);
+        value["topology"]["trims"][0]["tolerance"] = json!(0.0);
+        assert_invalid(
+            &value,
+            "tolerance.non-positive",
+            "topology.trims[0].tolerance",
+        );
+
+        // loop：类型与 trim 索引。
+        let mut value = square_brep(true);
+        value["topology"]["loops"][0]["kind"] = json!("weird");
+        assert_invalid(&value, "loop.kind", "topology.loops[0].kind");
+        let mut value = square_brep(true);
+        value["topology"]["loops"][0]["trims"] = json!([99]);
+        assert_invalid(&value, "index.out-of-range", "topology.loops[0].trims[0]");
+
+        // face：曲面/环索引与朝向。
+        let mut value = square_brep(true);
+        value["topology"]["faces"][0]["surface"] = json!(99);
+        assert_invalid(&value, "index.out-of-range", "topology.faces[0].surface");
+        let mut value = square_brep(true);
+        value["topology"]["faces"][0]["loops"] = json!([99]);
+        assert_invalid(&value, "index.out-of-range", "topology.faces[0].loops[0]");
+        let mut value = square_brep(true);
+        value["topology"]["faces"][0]["orientation"] = json!("sideways");
+        assert_invalid(&value, "face.orientation", "topology.faces[0].orientation");
+
+        // shell 引用越界 face。
+        let mut value = square_brep(true);
+        value["topology"]["shells"][0]["faces"] = json!([99]);
+        assert_invalid(&value, "index.out-of-range", "topology.shells[0].faces[0]");
+    }
+
+    #[test]
+    fn topology_flags_periodicity_and_typed_fallback_are_imported() {
+        // flags 缺省 / 部分给出。
+        let mut value = square_brep(true);
+        value["topology"].as_object_mut().unwrap().remove("flags");
+        let imported = import_value(&value).expect("无 flags 的 topology 应能导入");
+        assert!(!imported.brep.flags.closed);
+        assert!(!imported.brep.flags.solid);
+        assert_eq!(imported.brep.flags.periodic_u, None);
+        assert_eq!(imported.brep.flags.periodic_v, None);
+
+        let mut value = square_brep(true);
+        value["topology"]["flags"] = json!({"closed": true, "periodicU": true, "periodicV": false});
+        let imported = import_value(&value).expect("部分 flags 应能导入");
+        assert!(imported.brep.flags.closed);
+        assert!(!imported.brep.flags.solid);
+        assert_eq!(imported.brep.flags.periodic_u, Some(true));
+        assert_eq!(imported.brep.flags.periodic_v, Some(false));
+
+        // 只要有一条 edge 缺 typedDomain，被它引用的曲线就整条退回 NURBS。
+        let mut value = square_brep(true);
+        value["topology"]["edges"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("typedDomain");
+        let imported = import_value(&value).expect("缺 typedDomain 应回退 NURBS");
+        assert!(
+            matches!(imported.brep.curves[0], Curve::Nurbs(_)),
+            "curves[0] 应回退 NURBS，实际 {}",
+            imported.brep.curves[0].kind()
+        );
+        assert!(
+            matches!(imported.brep.curves[1], Curve::Line(_)),
+            "其余 edge 全带 typedDomain 时仍用类型化曲线"
+        );
+
+        // edge.domain 递减表示反向；trim.reversed 是相对 edge 的方向，导入时
+        // 异或成“相对曲线参数方向”。
+        let mut value = square_brep(false);
+        value["topology"]["edges"][0]["domain"] = json!([1.0, 0.0]);
+        let imported = import_value(&value).expect("递减 domain 应能导入");
+        assert!(imported.brep.edges[0].reversed_relative_to_curve());
+        assert!(
+            imported.brep.trims[0].reversed,
+            "trim.reversed 应 XOR edge 递减方向"
+        );
+        let exported = to_three_dm_value(&imported.brep).expect("反向 edge 应能回写");
+        assert_eq!(
+            exported["topology"]["trims"][0]["reversed"],
+            json!(false),
+            "回写要还原 sidecar 的 m_bRev3d"
+        );
+        assert_eq!(
+            exported["topology"]["edges"][0]["domain"],
+            json!([1.0, 0.0])
+        );
+    }
+
+    #[test]
+    fn surface_parse_error_paths_and_rational_decoding() {
+        // 非法 kind 结构。
+        assert_invalid_result(
+            parse_surface(&json!(42), "surfaces[0]"),
+            "value.type",
+            "surfaces[0]",
+        );
+        match parse_surface(&json!({}), "surfaces[0]").unwrap_err() {
+            ThreeDmError::MissingField { field, path } => {
+                assert_eq!(field, "kind");
+                assert_eq!(path, "surfaces[0]");
+            }
+            other => panic!("期望 MissingField，实际 {other:?}"),
+        }
+        match parse_surface(
+            &json!({"kind": "plane", "normal": [0.0, 0.0, 1.0], "xAxis": [1.0, 0.0, 0.0]}),
+            "surfaces[0]",
+        )
+        .unwrap_err()
+        {
+            ThreeDmError::Json { path, .. } => assert_eq!(path, "surfaces[0]"),
+            other => panic!("期望 Json 错误，实际 {other:?}"),
+        }
+
+        // NURBS 曲面：空 / 非矩形 / 权重 / 结点数 / 结点域。
+        let mut value = nurbs_surface_value();
+        value["poles"] = json!([]);
+        assert_invalid_result(
+            parse_surface(&value, "surfaces[0]"),
+            "nurbs.control-points",
+            "surfaces[0].poles",
+        );
+        let mut value = nurbs_surface_value();
+        value["poles"][1] = json!([[1.0, 0.0, 0.0]]);
+        assert_invalid_result(
+            parse_surface(&value, "surfaces[0]"),
+            "nurbs.control-points",
+            "surfaces[0].poles[1]",
+        );
+        let mut value = nurbs_surface_value();
+        value["weights"] = json!([]);
+        assert_invalid_result(
+            parse_surface(&value, "surfaces[0]"),
+            "nurbs.weights",
+            "surfaces[0].weights[0][0]",
+        );
+        let mut value = nurbs_surface_value();
+        value["multiplicitiesU"] = json!([1, 2]);
+        assert_invalid_result(
+            parse_surface(&value, "surfaces[0]"),
+            "nurbs.knot-count",
+            "surfaces[0].knotsU",
+        );
+        let mut value = nurbs_surface_value();
+        value["knotsU"] = json!([2.0, 5.0, 7.0]);
+        value["multiplicitiesU"] = json!([2, 2]);
+        assert_invalid_result(
+            parse_surface(&value, "surfaces[0]"),
+            "nurbs.knot-count",
+            "surfaces[0].knotsU",
+        );
+
+        // 有理 NURBS：齐次控制点最后一维是权重，欧氏坐标要除回去。
+        let rational = json!({
+            "kind": "bspline",
+            "degreeU": 1,
+            "degreeV": 1,
+            "poles": [
+                [[0.0, 0.0, 0.0, 2.0], [0.0, 2.0, 0.0, 2.0]],
+                [[2.0, 0.0, 0.0, 2.0], [2.0, 2.0, 0.0, 2.0]],
+            ],
+            "weights": [[2.0, 2.0], [2.0, 2.0]],
+            "knotsU": [0.0, 1.0],
+            "multiplicitiesU": [2, 2],
+            "knotsV": [0.0, 1.0],
+            "multiplicitiesV": [2, 2],
+            "periodicU": true,
+            "periodicV": false,
+        });
+        let surface = parse_surface(&rational, "surfaces[0]").expect("有理曲面应能导入");
+        let Surface::Nurbs(nurbs) = &surface else {
+            panic!("应是 NURBS 曲面");
+        };
+        assert!(nurbs.rational);
+        assert_eq!(nurbs.control_points[0][1], Point3::new(0.0, 1.0, 0.0));
+        assert!(nurbs.periodic_u);
+        assert!(!nurbs.periodic_v);
+        assert_eq!(surface.natural_domain(), Some(([0.0, 1.0], [0.0, 1.0])));
+
+        // 旋转 / 拉伸：参数域必须是有限递增区间。
+        let mut revolution = json!({
+            "kind": "revolution",
+            "curve": shifted_line([1.0, 0.0, 0.0], [1.0, 0.0, 3.0], 0.0, 1.0),
+            "axis": {"origin": [0.0, 0.0, 0.0], "direction": [0.0, 0.0, 1.0]},
+        });
+        revolution["domainU"] = json!([1.0, 1.0]);
+        assert_invalid_result(
+            parse_surface(&revolution, "surfaces[0]"),
+            "surface.domain-invalid",
+            "surfaces[0].domainU",
+        );
+        let mut extrusion = json!({
+            "kind": "extrusion",
+            "profile": shifted_line([0.0, 0.0, 0.0], [0.0, 1.0, 0.0], 0.0, 1.0),
+            "vector": [1.0, 0.0, 0.0],
+        });
+        extrusion["domainV"] = json!([2.0, -1.0]);
+        assert_invalid_result(
+            parse_surface(&extrusion, "surfaces[0]"),
+            "surface.domain-invalid",
+            "surfaces[0].domainV",
+        );
+        // 缺 axis / profile 字段走 JSON 错误路径。
+        match parse_surface(
+            &json!({"kind": "revolution", "curve": shifted_line([1.0, 0.0, 0.0], [1.0, 0.0, 1.0], 0.0, 1.0)}),
+            "surfaces[0]",
+        )
+        .unwrap_err()
+        {
+            ThreeDmError::Json { path, .. } => assert_eq!(path, "surfaces[0]"),
+            other => panic!("期望 Json 错误，实际 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn curve_parse_error_paths() {
+        // 维度只接受 2/3。
+        assert_invalid_result(
+            parse_curve(
+                &line_curve([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], false),
+                "curves[0]",
+                4,
+            ),
+            "value.dimension",
+            "curves[0]",
+        );
+
+        // NURBS 控制点为空 / 权重数不匹配 / 齐次维度错误 / 权重为 0。
+        assert_invalid_result(
+            parse_curve(
+                &json!({
+                    "kind": "bspline",
+                    "degree": 1,
+                    "poles": [],
+                    "knots": [0.0, 1.0],
+                    "multiplicities": [2, 2],
+                }),
+                "curves[0]",
+                3,
+            ),
+            "nurbs.control-points",
+            "curves[0].poles",
+        );
+        let mut weighted = line_curve([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], false);
+        weighted["weights"] = json!([1.0]);
+        assert_invalid_result(
+            parse_curve(&weighted, "curves[0]", 3),
+            "nurbs.weights",
+            "curves[0].weights",
+        );
+        let mut wrong_dimension = line_curve([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], false);
+        wrong_dimension["poles"] = json!([[0.0, 0.0]]);
+        assert_invalid_result(
+            parse_curve(&wrong_dimension, "curves[0]", 3),
+            "value.dimension",
+            "curves[0].poles[0]",
+        );
+        let mut zero_weight = line_curve([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], false);
+        zero_weight["poles"] = json!([[0.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 1.0]]);
+        assert_invalid_result(
+            parse_curve(&zero_weight, "curves[0]", 3),
+            "nurbs.weights",
+            "curves[0].poles[0]",
+        );
+
+        // 结点压缩形式错误 / 展开后数量错误。
+        let mut knots = line_curve([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], false);
+        knots["multiplicities"] = json!([2]);
+        assert_invalid_result(
+            parse_curve(&knots, "curves[0]", 3),
+            "nurbs.knot-count",
+            "curves[0].knots",
+        );
+        let mut knots = line_curve([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], false);
+        knots["knots"] = json!([0.0, 1.0, 2.0]);
+        knots["multiplicities"] = json!([2, 1]);
+        assert_invalid_result(
+            parse_curve(&knots, "curves[0]", 3),
+            "nurbs.knot-count",
+            "curves[0].knots",
+        );
+
+        // 3dm domain 必须是结点域内的递增子区间。
+        let mut domain = line_curve([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], false);
+        domain["domain"] = json!([1.0, 0.0]);
+        assert_invalid_result(
+            parse_curve(&domain, "curves[0]", 3),
+            "curve.domain-out-of-range",
+            "curves[0].domain",
+        );
+        let mut domain = line_curve([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], false);
+        domain["domain"] = json!([-1.0, 2.0]);
+        assert_invalid_result(
+            parse_curve(&domain, "curves[0]", 3),
+            "curve.domain-out-of-range",
+            "curves[0].domain",
+        );
+
+        // sourceDomain 的类型 / 数值错误。
+        let mut source = line_curve([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], false);
+        source["sourceDomain"] = json!("bad");
+        match parse_curve(&source, "curves[0]", 3).unwrap_err() {
+            ThreeDmError::Json { path, .. } => assert_eq!(path, "curves[0].sourceDomain"),
+            other => panic!("期望 Json 错误，实际 {other:?}"),
+        }
+        let mut source = line_curve([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], false);
+        source["sourceDomain"] = json!([3.0, 3.0]);
+        assert_invalid_result(
+            parse_curve(&source, "curves[0]", 3),
+            "curve.source-domain",
+            "curves[0].sourceDomain",
+        );
+        // null 表示未记录。
+        let mut source = line_curve([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], false);
+        source["sourceDomain"] = Value::Null;
+        assert!(parse_curve(&source, "curves[0]", 3).is_ok());
+    }
+
+    #[test]
+    fn typed_curve_fallbacks_and_typed_only_rows() {
+        // curveType=bspline/nurbs/未知、缺 typedCurve、参数不合法都退回 NURBS。
+        for curve_type in ["bspline", "nurbs", "unknown"] {
+            let mut value = line_curve([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], false);
+            value["curveType"] = json!(curve_type);
+            value["typedCurve"] = json!({"start": [0.0, 0.0, 0.0], "end": [1.0, 0.0, 0.0]});
+            assert!(
+                matches!(
+                    parse_curve(&value, "curves[0]", 3).unwrap(),
+                    Curve::Nurbs(_)
+                ),
+                "curveType={curve_type} 应退回 NURBS"
+            );
+        }
+
+        let mut value = line_curve([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], false);
+        value["curveType"] = json!("line");
+        assert!(matches!(
+            parse_curve(&value, "curves[0]", 3).unwrap(),
+            Curve::Nurbs(_)
+        ));
+
+        // 退化 / 非法的 typed 直线。
+        let mut value = line_curve([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], false);
+        value["curveType"] = json!("line");
+        value["typedCurve"] = json!({"start": [0.0, 0.0, 0.0], "end": [0.0, 0.0, 0.0]});
+        assert!(matches!(
+            parse_curve(&value, "curves[0]", 3).unwrap(),
+            Curve::Nurbs(_)
+        ));
+
+        // 2D typed 直线的 z 必须为 0。
+        let mut value = line_2d([0.0, 0.0], [1.0, 0.0]);
+        value["curveType"] = json!("line");
+        value["typedCurve"] = json!({"start": [0.0, 0.0, 1.0], "end": [1.0, 0.0, 0.0]});
+        assert!(matches!(
+            parse_curve(&value, "curves[0]", 2).unwrap(),
+            Curve::Nurbs(_)
+        ));
+
+        // 合法 typed 折线：保留 closed 标志。
+        let mut value = line_curve([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], false);
+        value["curveType"] = json!("polyline");
+        value["typedCurve"] = json!({
+            "points": [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.5, 1.0, 0.0]],
+            "closed": true,
+        });
+        match parse_curve(&value, "curves[0]", 3).unwrap() {
+            Curve::Polyline(polyline) => {
+                assert_eq!(polyline.points.len(), 3);
+                assert!(polyline.closed);
+            }
+            other => panic!("期望 Polyline，实际 {}", other.kind()),
+        }
+
+        // 折线点数不足 / 点含 null：退回 NURBS。
+        for points in [
+            json!([[0.0, 0.0, 0.0]]),
+            json!([[0.0, 0.0, 0.0], [null, 0.0, 0.0]]),
+        ] {
+            let mut value = line_curve([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], false);
+            value["curveType"] = json!("polyline");
+            value["typedCurve"] = json!({ "points": points });
+            assert!(matches!(
+                parse_curve(&value, "curves[0]", 3).unwrap(),
+                Curve::Nurbs(_)
+            ));
+        }
+
+        // 合法 typed 圆弧：缺 normal 时默认 +Z。
+        let mut value = line_curve([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], false);
+        value["curveType"] = json!("arc");
+        value["typedCurve"] = json!({
+            "center": [0.0, 0.0, 0.0],
+            "xAxis": [1.0, 0.0, 0.0],
+            "radius": 2.0,
+            "startAngle": 0.0,
+            "endAngle": 1.0,
+        });
+        match parse_curve(&value, "curves[0]", 3).unwrap() {
+            Curve::Arc(arc) => {
+                assert_eq!(arc.normal, Vec3::Z);
+                assert_eq!(arc.radius, 2.0);
+            }
+            other => panic!("期望 Arc，实际 {}", other.kind()),
+        }
+
+        // 非法圆弧参数：半径 <= 0 / 扫角 <= 0 / 2D normal 不朝 Z。
+        for typed in [
+            json!({"center": [0.0, 0.0, 0.0], "xAxis": [1.0, 0.0, 0.0], "radius": 0.0, "startAngle": 0.0, "endAngle": 1.0}),
+            json!({"center": [0.0, 0.0, 0.0], "xAxis": [1.0, 0.0, 0.0], "radius": 1.0, "startAngle": 1.0, "endAngle": 1.0}),
+        ] {
+            let mut value = line_curve([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], false);
+            value["curveType"] = json!("arc");
+            value["typedCurve"] = typed;
+            assert!(matches!(
+                parse_curve(&value, "curves[0]", 3).unwrap(),
+                Curve::Nurbs(_)
+            ));
+        }
+        let mut value = line_2d([0.0, 0.0], [1.0, 0.0]);
+        value["curveType"] = json!("arc");
+        value["typedCurve"] = json!({
+            "center": [0.0, 0.0],
+            "normal": [0.0, 1.0, 0.0],
+            "xAxis": [1.0, 0.0],
+            "radius": 1.0,
+            "startAngle": 0.0,
+            "endAngle": 1.0,
+        });
+        assert!(matches!(
+            parse_curve(&value, "curves[0]", 2).unwrap(),
+            Curve::Nurbs(_)
+        ));
+
+        // 合法 typed 椭圆。
+        let mut value = line_curve([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], false);
+        value["curveType"] = json!("ellipse");
+        value["typedCurve"] = json!({
+            "center": [0.0, 0.0, 0.0],
+            "xAxis": [1.0, 0.0, 0.0],
+            "majorRadius": 3.0,
+            "minorRadius": 2.0,
+            "startAngle": 0.0,
+            "endAngle": 2.0,
+        });
+        match parse_curve(&value, "curves[0]", 3).unwrap() {
+            Curve::Ellipse(ellipse) => {
+                assert_eq!(ellipse.major_radius, 3.0);
+                assert_eq!(ellipse.minor_radius, 2.0);
+            }
+            other => panic!("期望 Ellipse，实际 {}", other.kind()),
+        }
+
+        // 非法椭圆参数：长短轴颠倒 / 半径非正 / 扫角非正。
+        for typed in [
+            json!({"center": [0.0, 0.0, 0.0], "xAxis": [1.0, 0.0, 0.0], "majorRadius": 1.0, "minorRadius": 2.0, "startAngle": 0.0, "endAngle": 1.0}),
+            json!({"center": [0.0, 0.0, 0.0], "xAxis": [1.0, 0.0, 0.0], "majorRadius": 0.0, "minorRadius": 0.0, "startAngle": 0.0, "endAngle": 1.0}),
+            json!({"center": [0.0, 0.0, 0.0], "xAxis": [1.0, 0.0, 0.0], "majorRadius": 2.0, "minorRadius": 1.0, "startAngle": 1.0, "endAngle": 1.0}),
+        ] {
+            let mut value = line_curve([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], false);
+            value["curveType"] = json!("ellipse");
+            value["typedCurve"] = typed;
+            assert!(matches!(
+                parse_curve(&value, "curves[0]", 3).unwrap(),
+                Curve::Nurbs(_)
+            ));
+        }
+
+        // 类型化回写形态（typed-only）：没有 NURBS 字段，直接按类型参数建曲线。
+        let typed_only = json!({
+            "kind": "line",
+            "reversed": true,
+            "typedCurve": {"start": [0.0, 0.0, 0.0], "end": [2.0, 0.0, 0.0]},
+            "sourceDomain": [2.0, 5.0],
+        });
+        let (curve, source) = parse_curve_with_source(&typed_only, "curves[0]", 3).unwrap();
+        assert!(matches!(curve, Curve::Line(_)));
+        assert!(curve.reversed());
+        assert_eq!(source, Some([2.0, 5.0]));
+
+        let typed_only = json!({
+            "kind": "polyline",
+            "typedCurve": {"points": [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]], "closed": false},
+            "sourceDomain": null,
+        });
+        let (curve, source) = parse_curve_with_source(&typed_only, "curves[0]", 3).unwrap();
+        assert!(matches!(curve, Curve::Polyline(_)));
+        assert_eq!(source, None);
+
+        // typed-only 的错误：缺参数 / 参数非法 / 源域非法。
+        assert_invalid_result(
+            parse_curve(&json!({"kind": "line"}), "curves[0]", 3),
+            "curve.typed-missing",
+            "curves[0]",
+        );
+        assert_invalid_result(
+            parse_curve(
+                &json!({
+                    "kind": "line",
+                    "typedCurve": {"start": [0.0, 0.0, 0.0], "end": [0.0, 0.0, 0.0]},
+                }),
+                "curves[0]",
+                3,
+            ),
+            "curve.typed-invalid",
+            "curves[0]",
+        );
+        assert_invalid_result(
+            parse_curve(
+                &json!({
+                    "kind": "line",
+                    "typedCurve": {"start": [0.0, 0.0, 0.0], "end": [1.0, 0.0, 0.0]},
+                    "sourceDomain": [1.0, 1.0],
+                }),
+                "curves[0]",
+                3,
+            ),
+            "curve.source-domain",
+            "curves[0].sourceDomain",
+        );
+    }
+
+    #[test]
+    fn helper_invariants_cover_short_curve_and_dimension_cases() {
+        // uses_full_curve_domain：缺 domain = 整条曲线；显式域必须等于结点域。
+        let mut dto = ThreeDmCurve {
+            degree: 1,
+            poles: Vec::new(),
+            weights: None,
+            knots: Vec::new(),
+            multiplicities: Vec::new(),
+            domain: None,
+            reversed: false,
+        };
+        assert!(uses_full_curve_domain(&dto, &[0.0, 0.0, 1.0, 1.0], 2));
+        dto.domain = Some([0.0, 1.0]);
+        assert!(uses_full_curve_domain(&dto, &[0.0, 0.0, 1.0, 1.0], 2));
+        dto.domain = Some([0.0, 0.5]);
+        assert!(!uses_full_curve_domain(&dto, &[0.0, 0.0, 1.0, 1.0], 2));
+        assert!(!uses_full_curve_domain(&dto, &[], 2), "结点不足时保守回退");
+
+        // 复合曲线没有自然域：类型自然域比较返回 false。
+        let empty_polycurve = Curve::PolyCurve(crate::curve::PolyCurve {
+            reversed: false,
+            segments: Vec::new(),
+            segment_domains: Vec::new(),
+            continuity: Vec::new(),
+            closed: false,
+        });
+        assert!(!source_domain_matches_natural(&empty_polycurve, [0.0, 1.0]));
+        let line = Curve::Line(LineCurve {
+            reversed: false,
+            start: Point3::ORIGIN,
+            end: Point3::new(1.0, 0.0, 0.0),
+        });
+        assert!(source_domain_matches_natural(&line, [0.0, 1.0]));
+        assert!(!source_domain_matches_natural(&line, [0.0, 0.5]));
+
+        // decode_homogeneous_pole：2D/3D、额外权重分量、外带 weight。
+        assert_eq!(
+            decode_homogeneous_pole(&[2.0, 4.0, 2.0], 2, None, "p").unwrap(),
+            (Point3::new(1.0, 2.0, 0.0), 2.0)
+        );
+        assert_eq!(
+            decode_homogeneous_pole(&[2.0, 4.0], 2, Some(2.0), "p").unwrap(),
+            (Point3::new(1.0, 2.0, 0.0), 2.0)
+        );
+        assert_eq!(
+            decode_homogeneous_pole(&[3.0, 0.0, 0.0, 3.0], 3, None, "p").unwrap(),
+            (Point3::new(1.0, 0.0, 0.0), 3.0)
+        );
+        assert_invalid_result(
+            decode_homogeneous_pole(&[0.0, 0.0, 0.0, 0.0, 0.0], 3, None, "p"),
+            "value.dimension",
+            "p",
+        );
+        assert_invalid_result(
+            decode_homogeneous_pole(&[0.0, 0.0, 0.0, 0.0], 3, None, "p"),
+            "nurbs.weights",
+            "p",
+        );
+        assert_invalid_result(
+            decode_homogeneous_pole(&[f64::NAN, 0.0, 0.0], 3, None, "p"),
+            "value.non-finite",
+            "p",
+        );
+
+        // 2D NURBS 曲线：控制点 z 必须为 0，回写时只写 (u, v)。
+        let nurbs_2d = Curve::Nurbs(NurbsCurve {
+            reversed: false,
+            degree: 1,
+            knots: vec![0.0, 0.0, 1.0, 1.0],
+            control_points: vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)],
+            weights: Vec::new(),
+            rational: false,
+            closed: false,
+            periodic: false,
+        });
+        let value = curve_to_value_with_source(&nurbs_2d, None, 2, "curves[0]").unwrap();
+        assert_eq!(value["poles"], json!([[0.0, 0.0], [1.0, 0.0]]));
+        assert_eq!(value["kind"], json!("bspline"));
+        assert_eq!(value["domain"], json!([0.0, 1.0]));
+    }
+
+    #[test]
+    fn curve_write_error_paths() {
+        // 非 NURBS 且不可写的复合曲线。
+        let polycurve = Curve::PolyCurve(crate::curve::PolyCurve {
+            reversed: false,
+            segments: vec![Curve::Line(LineCurve {
+                reversed: false,
+                start: Point3::ORIGIN,
+                end: Point3::new(1.0, 0.0, 0.0),
+            })],
+            segment_domains: vec![[0.0, 1.0]],
+            continuity: Vec::new(),
+            closed: false,
+        });
+        match curve_to_value(&polycurve, 3, "curves[0]") {
+            Err(ThreeDmError::UnsupportedCurve { kind, path }) => {
+                assert_eq!(kind, "polycurve");
+                assert_eq!(path, "curves[0]");
+            }
+            other => panic!("期望 UnsupportedCurve，实际 {other:?}"),
+        }
+
+        let base_curve = || NurbsCurve {
+            reversed: false,
+            degree: 1,
+            knots: vec![0.0, 0.0, 1.0, 1.0],
+            control_points: vec![Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)],
+            weights: Vec::new(),
+            rational: false,
+            closed: false,
+            periodic: false,
+        };
+
+        let mut nurbs = base_curve();
+        nurbs.knots.pop();
+        assert_invalid_result(
+            curve_to_value(&Curve::Nurbs(nurbs), 3, "curves[0]"),
+            "nurbs.knot-count",
+            "curves[0].knots",
+        );
+
+        let mut nurbs = base_curve();
+        nurbs.rational = true;
+        nurbs.weights = vec![1.0];
+        assert_invalid_result(
+            curve_to_value(&Curve::Nurbs(nurbs), 3, "curves[0]"),
+            "nurbs.weights",
+            "curves[0].weights",
+        );
+
+        let mut nurbs = base_curve();
+        nurbs.weights = vec![1.0, 1.0];
+        assert_invalid_result(
+            curve_to_value(&Curve::Nurbs(nurbs), 3, "curves[0]"),
+            "nurbs.weights-unexpected",
+            "curves[0].weights",
+        );
+
+        let mut nurbs = base_curve();
+        nurbs.control_points[0] = Point3::new(f64::NAN, 0.0, 0.0);
+        assert_invalid_result(
+            curve_to_value(&Curve::Nurbs(nurbs), 3, "curves[0]"),
+            "value.non-finite",
+            "curves[0].controlPoints",
+        );
+
+        let mut nurbs = base_curve();
+        nurbs.control_points[0] = Point3::new(0.0, 0.0, 1.0);
+        assert_invalid_result(
+            curve_to_value(&Curve::Nurbs(nurbs), 2, "curves[0]"),
+            "curve.2d-z",
+            "curves[0].controlPoints",
+        );
+
+        // 有理 NURBS 回写把欧氏控制点乘回权重。
+        let mut nurbs = base_curve();
+        nurbs.rational = true;
+        nurbs.weights = vec![2.0, 2.0];
+        nurbs.control_points[1] = Point3::new(1.0, 1.0, 0.0);
+        let value = curve_to_value(&Curve::Nurbs(nurbs), 3, "curves[0]").unwrap();
+        assert_eq!(value["poles"], json!([[0.0, 0.0, 0.0], [2.0, 2.0, 0.0]]));
+        assert_eq!(value["weights"], json!([2.0, 2.0]));
+
+        // 类型化曲线的回写错误。
+        let line = LineCurve {
+            reversed: false,
+            start: Point3::new(f64::NAN, 0.0, 0.0),
+            end: Point3::new(1.0, 0.0, 0.0),
+        };
+        assert_invalid_result(
+            typed_line_to_value(&line, false, None),
+            "value.non-finite",
+            "curve.start.controlPoints",
+        );
+        let polyline = PolylineCurve {
+            reversed: false,
+            points: vec![Point3::ORIGIN],
+            closed: false,
+        };
+        assert_invalid_result(
+            typed_polyline_to_value(&polyline, false, None),
+            "polyline.points",
+            "curve.points",
+        );
+        let polyline = PolylineCurve {
+            reversed: false,
+            points: vec![Point3::ORIGIN, Point3::new(f64::NAN, 0.0, 0.0)],
+            closed: false,
+        };
+        assert_invalid_result(
+            typed_polyline_to_value(&polyline, false, None),
+            "value.non-finite",
+            "curve.points.controlPoints",
+        );
+
+        let base_arc = || ArcCurve {
+            reversed: false,
+            center: Point3::ORIGIN,
+            radius: 1.0,
+            normal: Vec3::Z,
+            x_axis: Vec3::X,
+            start_angle: 0.0,
+            end_angle: 1.0,
+        };
+        let mut arc = base_arc();
+        arc.radius = 0.0;
+        assert_invalid_result(
+            typed_arc_to_value(&arc, false, None),
+            "arc.radius",
+            "curve.radius",
+        );
+        let mut arc = base_arc();
+        arc.end_angle = -1.0;
+        assert_invalid_result(
+            typed_arc_to_value(&arc, false, None),
+            "arc.angle",
+            "curve.startAngle",
+        );
+        let mut arc = base_arc();
+        arc.center = Point3::new(f64::NAN, 0.0, 0.0);
+        assert_invalid_result(
+            typed_arc_to_value(&arc, false, None),
+            "value.non-finite",
+            "curve.center.controlPoints",
+        );
+
+        let base_ellipse = || EllipseCurve {
+            reversed: false,
+            center: Point3::ORIGIN,
+            normal: Vec3::Z,
+            x_axis: Vec3::X,
+            major_radius: 2.0,
+            minor_radius: 1.0,
+            start_angle: 0.0,
+            end_angle: 1.0,
+        };
+        let mut ellipse = base_ellipse();
+        ellipse.minor_radius = 3.0;
+        assert_invalid_result(
+            typed_ellipse_to_value(&ellipse, false, None),
+            "ellipse.radius",
+            "curve.majorRadius",
+        );
+        let mut ellipse = base_ellipse();
+        ellipse.start_angle = f64::NAN;
+        assert_invalid_result(
+            typed_ellipse_to_value(&ellipse, false, None),
+            "ellipse.angle",
+            "curve.startAngle",
+        );
+        let mut ellipse = base_ellipse();
+        ellipse.center = Point3::new(f64::NAN, 0.0, 0.0);
+        assert_invalid_result(
+            typed_ellipse_to_value(&ellipse, false, None),
+            "value.non-finite",
+            "curve.center.controlPoints",
+        );
+
+        // 2D 类型化曲线省略 normal，并用 (u, v) 两个分量。
+        let arc = base_arc();
+        let value = typed_arc_to_value(&arc, true, None).unwrap();
+        assert_eq!(value["typedCurve"]["center"], json!([0.0, 0.0]));
+        assert!(value["typedCurve"].get("normal").is_none());
+        assert_eq!(value["sourceDomain"], json!([0.0, 1.0]));
+        let ellipse = base_ellipse();
+        let value = typed_ellipse_to_value(&ellipse, true, Some([2.0, 5.0])).unwrap();
+        assert_eq!(value["typedCurve"]["center"], json!([0.0, 0.0]));
+        assert!(value["typedCurve"].get("normal").is_none());
+        assert_eq!(value["sourceDomain"], json!([2.0, 5.0]));
+        let line = LineCurve {
+            reversed: false,
+            start: Point3::ORIGIN,
+            end: Point3::new(1.0, 2.0, 3.0),
+        };
+        let value = typed_line_to_value(&line, true, Some([2.0, 5.0])).unwrap();
+        assert_eq!(value["typedCurve"]["start"], json!([0.0, 0.0]));
+        assert_eq!(value["sourceDomain"], json!([2.0, 5.0]));
+    }
+
+    #[test]
+    fn legacy_faces_write_error_paths() {
+        fn legacy_brep() -> Brep {
+            import_value(&legacy_face_line("forward", json!([])))
+                .unwrap()
+                .brep
+        }
+
+        let mut brep = legacy_brep();
+        brep.faces[0].surface = 99;
+        assert_invalid_result(
+            legacy_faces_value(&brep),
+            "index.out-of-range",
+            "faces[0].surface",
+        );
+
+        let mut brep = legacy_brep();
+        brep.faces[0].loops = vec![99];
+        assert_invalid_result(
+            legacy_faces_value(&brep),
+            "index.out-of-range",
+            "faces[0].loops[0]",
+        );
+
+        let mut brep = legacy_brep();
+        brep.loops[0].trims = vec![99];
+        assert_invalid_result(
+            legacy_faces_value(&brep),
+            "index.out-of-range",
+            "faces[0].loops[0].trims[0]",
+        );
+
+        let mut brep = legacy_brep();
+        brep.trims[0].curve_2d = Some(99);
+        assert_invalid_result(
+            legacy_faces_value(&brep),
+            "index.out-of-range",
+            "faces[0].loops[0].trims[0].curve2d",
+        );
+
+        let mut brep = legacy_brep();
+        brep.trims[0].curve_3d = Some(99);
+        assert_invalid_result(
+            legacy_faces_value(&brep),
+            "index.out-of-range",
+            "faces[0].loops[0].trims[0].curve3d",
+        );
+
+        let mut brep = legacy_brep();
+        brep.trims[0].curve_2d = None;
+        brep.trims[0].curve_3d = None;
+        assert_invalid_result(
+            legacy_faces_value(&brep),
+            "trim.no-curve",
+            "faces[0].loops[0].trims[0]",
+        );
+
+        // 只有 2D 曲线时无法推导 3D 起点 / 终点。
+        let mut brep = legacy_brep();
+        brep.trims[0].curve_3d = None;
+        brep.trims[0].start = None;
+        brep.trims[0].end = None;
+        assert_invalid_result(
+            legacy_faces_value(&brep),
+            "trim.start-missing",
+            "faces[0].loops[0].trims[0].start",
+        );
+        let mut brep = legacy_brep();
+        brep.trims[0].curve_3d = None;
+        brep.trims[0].start = Some(Point3::ORIGIN);
+        brep.trims[0].end = None;
+        assert_invalid_result(
+            legacy_faces_value(&brep),
+            "trim.end-missing",
+            "faces[0].loops[0].trims[0].end",
+        );
+
+        // 容差非有限/非正时省略该字段（而不是写 NaN）。
+        for tolerance in [f64::NAN, 0.0] {
+            let mut brep = legacy_brep();
+            brep.trims[0].tolerance = tolerance;
+            let faces = legacy_faces_value(&brep).unwrap();
+            assert!(
+                faces[0]["loops"][0]["trims"][0].get("tolerance").is_none(),
+                "非法容差不应写入：{faces:?}"
+            );
+        }
+
+        // 完整拓扑行的 edge3d 带收窄后的 domain。
+        let imported = import_value(&square_brep(true)).unwrap();
+        let faces = legacy_faces_value(&imported.brep).unwrap();
+        assert_eq!(
+            faces[0]["loops"][0]["trims"][0]["edge3d"]["domain"],
+            json!([0.0, 1.0])
+        );
+    }
+
+    #[test]
+    fn topology_value_error_paths_and_default_domains() {
+        let imported = import_value(&square_brep(true)).unwrap();
+
+        let mut brep = imported.brep.clone();
+        brep.edges[0].curve = 99;
+        assert_invalid_result(
+            topology_value(&brep),
+            "index.out-of-range",
+            "edges[0].curve",
+        );
+
+        let mut brep = imported.brep.clone();
+        brep.trims[0].curve_3d = Some(99);
+        assert_invalid_result(
+            topology_value(&brep),
+            "index.out-of-range",
+            "trims[0].curve3d",
+        );
+
+        // curve3d 指向一条不属于任何 edge 的曲线。
+        let mut brep = imported.brep.clone();
+        brep.trims[0].curve_3d = Some(4);
+        assert_invalid_result(
+            topology_value(&brep),
+            "trim.curve3d-not-edge-curve",
+            "trims[0].curve3d",
+        );
+
+        let mut brep = imported.brep.clone();
+        brep.trims[0].curve_2d = Some(99);
+        assert_invalid_result(
+            topology_value(&brep),
+            "index.out-of-range",
+            "topology.trims[0].curve2d",
+        );
+
+        // edge 没有显式 domain：按曲线自然域补齐。
+        let mut brep = imported.brep.clone();
+        for edge in &mut brep.edges {
+            edge.domain = None;
+        }
+        let topology = topology_value(&brep).unwrap();
+        for (index, edge) in topology["edges"].as_array().unwrap().iter().enumerate() {
+            assert_eq!(
+                edge["domain"],
+                json!([0.0, 1.0]),
+                "edges[{index}] 应用曲线自然域"
+            );
+        }
+
+        // 曲线没有不求值即可确定的域：edge.domain 无法补齐。
+        let mut brep = Brep::default();
+        brep.curves.push(Curve::PolyCurve(crate::curve::PolyCurve {
+            reversed: false,
+            segments: Vec::new(),
+            segment_domains: Vec::new(),
+            continuity: Vec::new(),
+            closed: false,
+        }));
+        brep.edges.push(Edge {
+            curve: 0,
+            vertex_start: None,
+            vertex_end: None,
+            tolerance: 1e-6,
+            domain: None,
+        });
+        assert_invalid_result(
+            curve_default_domain(&brep, &brep.edges[0], "topology.edges[0]"),
+            "edge.domain-missing",
+            "topology.edges[0].domain",
+        );
+
+        // 周期标志：Some 时写入，None 时省略。
+        let mut brep = imported.brep.clone();
+        brep.flags.periodic_u = Some(true);
+        brep.flags.periodic_v = Some(false);
+        let topology = topology_value(&brep).unwrap();
+        assert_eq!(topology["flags"]["periodicU"], json!(true));
+        assert_eq!(topology["flags"]["periodicV"], json!(false));
+
+        let mut brep = imported.brep.clone();
+        brep.flags.periodic_u = None;
+        brep.flags.periodic_v = None;
+        let topology = topology_value(&brep).unwrap();
+        assert!(topology["flags"].get("periodicU").is_none());
+        assert!(topology["flags"].get("periodicV").is_none());
+    }
+
+    #[test]
+    fn complete_topology_write_uses_default_edge_domains_and_json_wrapper() {
+        // 去掉 edge.domain 后完整回写仍应成功（domain 由曲线自然域补齐）。
+        let imported = import_value(&square_brep(true)).unwrap();
+        let mut brep = imported.brep.clone();
+        for edge in &mut brep.edges {
+            edge.domain = None;
+        }
+        let value = to_three_dm_value(&brep).expect("缺省 edge.domain 应能回写");
+        assert_eq!(value["topology"]["edges"][0]["domain"], json!([0.0, 1.0]));
+        assert_eq!(value["topology"]["faces"][0]["surface"], json!(0));
+
+        // 文本包装：单行、可再解析。
+        let text = to_three_dm_json(&imported.brep).expect("应能写成单行 JSON");
+        assert!(!text.contains('\n'));
+        let parsed: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed["kind"], json!("brep"));
+        assert!(parsed.get("topology").is_some());
+    }
+
+    #[test]
+    fn legacy_faces_typed_curves_record_source_domains() {
+        // 旧协议里的 2D/3D 曲线也可以带 typed 加法字段；导入时把源参数域
+        // 记进曲线平行表（set_curve_source_domain 的两条分支）。
+        let mut line = legacy_face_line("forward", json!([]));
+        let mut typed_2d = line_2d([0.0, 0.0], [1.0, 0.0]);
+        typed_2d["curveType"] = json!("line");
+        typed_2d["typedCurve"] = json!({"start": [0.0, 0.0], "end": [1.0, 0.0]});
+        line["faces"][0]["loops"][0]["trims"][0]["curve2d"] = typed_2d;
+        line["faces"][0]["loops"][0]["trims"][0]["edge3d"] =
+            line_curve([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], true);
+
+        let imported = import_value(&line).expect("旧协议 typed 曲线应能导入");
+        assert!(matches!(imported.brep.curves[0], Curve::Line(_)));
+        assert!(matches!(imported.brep.curves[1], Curve::Line(_)));
+        assert_eq!(imported.brep.curve_source_domain(0), Some([0.0, 1.0]));
+        assert_eq!(imported.brep.curve_source_domain(1), Some([0.0, 1.0]));
+    }
+
+    #[test]
+    fn topology_trim_2d_typed_curve_records_source_domain() {
+        let mut value = square_brep(true);
+        value["topology"]["trims"][0]["curve2d"] = json!({
+            "kind": "bspline",
+            "degree": 1,
+            "poles": [[0.0, 0.0], [5.0, 0.0]],
+            "knots": [0.0, 1.0],
+            "multiplicities": [2, 2],
+            "domain": [0.0, 1.0],
+            "reversed": false,
+            "curveType": "line",
+            "typedCurve": {"start": [0.0, 0.0], "end": [5.0, 0.0]},
+        });
+        let imported = import_value(&value).expect("typed 2D trim 曲线应能导入");
+        // 前 4 条是 edge 的 3D 曲线，随后是 trims 的 2D 曲线。
+        let curve = &imported.brep.curves[4];
+        assert!(matches!(curve, Curve::Line(_)), "实际 {}", curve.kind());
+        assert_eq!(imported.brep.curve_source_domain(4), Some([0.0, 1.0]));
+    }
+
+    #[test]
+    fn parse_surface_reports_v_knots_and_weight_grid_shape() {
+        // v 向展开后结点数不匹配。
+        let mut value = nurbs_surface_value();
+        value["multiplicitiesV"] = json!([1, 2]);
+        assert_invalid_result(
+            parse_surface(&value, "surfaces[0]"),
+            "nurbs.knot-count",
+            "surfaces[0].knotsV",
+        );
+
+        // 权重网格行数多一行：逐点取值能过，最终形状检查报错。
+        let mut value = nurbs_surface_value();
+        value["weights"] = json!([[1.0, 1.0], [1.0, 1.0], [1.0, 1.0]]);
+        assert_invalid_result(
+            parse_surface(&value, "surfaces[0]"),
+            "nurbs.weights",
+            "surfaces[0].weights",
+        );
+    }
+
+    #[test]
+    fn typed_point_and_vector_helpers_reject_bad_shapes() {
+        assert_eq!(typed_point(&json!(42), 3), None);
+        assert_eq!(typed_point(&json!([1.0, 2.0, 3.0, 4.0]), 3), None);
+        assert_eq!(typed_point(&json!([1.0, null, 3.0]), 3), None);
+        assert_eq!(
+            typed_point(&json!([1.0, 2.0]), 3),
+            Some(Point3::new(1.0, 2.0, 0.0))
+        );
+        assert_eq!(
+            typed_point(&json!([1.0, 2.0]), 2),
+            Some(Point3::new(1.0, 2.0, 0.0))
+        );
+        assert_eq!(
+            typed_vector(&json!([0.0, 0.0, 2.0]), 3),
+            Some(Vec3::new(0.0, 0.0, 2.0))
+        );
+        assert_eq!(typed_unit_vector(&json!([0.0, 0.0, 0.0]), 3), None);
+        assert_eq!(typed_unit_vector(&json!([0.0, 0.0, 2.0]), 3), Some(Vec3::Z));
+        assert_eq!(typed_number(&json!({"radius": "x"}), "radius"), None);
+    }
+
+    #[test]
+    fn topology_write_tolerates_trims_without_2d_or_3d_curve() {
+        let imported = import_value(&square_brep(true)).unwrap();
+        let mut brep = imported.brep.clone();
+        brep.trims[0].curve_2d = None;
+        brep.trims[0].curve_3d = None;
+        brep.trims[0].edge = None;
+        let topology = topology_value(&brep).unwrap();
+        assert_eq!(topology["trims"][0]["curve2d"], Value::Null);
+        assert_eq!(topology["trims"][0]["curve3d"], Value::Null);
+        assert!(topology["trims"][0].get("edge").is_none());
+    }
+
+    #[test]
+    fn curve_default_domain_reports_missing_curve() {
+        let mut brep = Brep::default();
+        brep.edges.push(Edge {
+            curve: 99,
+            vertex_start: None,
+            vertex_end: None,
+            tolerance: 1e-6,
+            domain: None,
+        });
+        assert_invalid_result(
+            curve_default_domain(&brep, &brep.edges[0], "topology.edges[0]"),
+            "index.out-of-range",
+            "topology.edges[0].curve",
+        );
+    }
+
+    #[test]
+    fn complete_topology_write_reports_unsupported_surface() {
+        let imported = import_value(&square_brep(true)).unwrap();
+        let mut brep = imported.brep.clone();
+        brep.surfaces[0] = Surface::Cylinder(CylinderSurface {
+            origin: Point3::ORIGIN,
+            axis: Vec3::Z,
+            x_axis: Vec3::X,
+            radius: 1.0,
+        });
+        match to_three_dm_value(&brep).unwrap_err() {
+            ThreeDmError::UnsupportedSurface { kind, path } => {
+                assert_eq!(kind, "cylinder");
+                assert_eq!(path, "faces[0].surface");
+            }
+            other => panic!("期望 UnsupportedSurface，实际 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn surface_write_paths_cover_defaults_and_errors() {
+        // 平面回写字段。
+        let plane = Surface::Plane(PlaneSurface {
+            origin: Point3::new(1.0, 2.0, 3.0),
+            normal: Vec3::Z,
+            x_axis: Vec3::X,
+        });
+        let value = surface_to_value(&plane, "surfaces[0]").unwrap();
+        assert_eq!(value["kind"], json!("plane"));
+        assert_eq!(value["origin"], json!([1.0, 2.0, 3.0]));
+        assert_eq!(value["normal"], json!([0.0, 0.0, 1.0]));
+        assert_eq!(value["xAxis"], json!([1.0, 0.0, 0.0]));
+
+        // 旋转曲面缺省域：u = [0, 2π]、v = 轮廓自然域，并写周期/接缝。
+        let revolution = Surface::Revolution(RevolutionSurface {
+            curve: Curve::Line(LineCurve {
+                reversed: false,
+                start: Point3::new(1.0, 0.0, 0.0),
+                end: Point3::new(1.0, 0.0, 2.0),
+            }),
+            axis_origin: Point3::ORIGIN,
+            axis_direction: Vec3::Z,
+            u_domain: None,
+            v_domain: None,
+        });
+        let value = surface_to_value(&revolution, "surfaces[0]").unwrap();
+        assert_eq!(value["domainU"], json!([0.0, std::f64::consts::TAU]));
+        assert_eq!(value["domainV"], json!([0.0, 1.0]));
+        assert_eq!(value["periodicU"], json!(true));
+        assert_eq!(value["periodicV"], json!(false));
+        assert_eq!(value["seamU"], json!(0.0));
+
+        // 拉伸曲面缺省 u 无界：不写 domainV（JSON 无 ±∞ 表示）。
+        let extrusion = Surface::Extrusion(ExtrusionSurface {
+            profile: Curve::Line(LineCurve {
+                reversed: false,
+                start: Point3::ORIGIN,
+                end: Point3::new(0.0, 1.0, 0.0),
+            }),
+            vector: Vec3::X,
+            u_domain: None,
+            v_domain: None,
+        });
+        let value = surface_to_value(&extrusion, "surfaces[0]").unwrap();
+        assert_eq!(value["domainU"], json!([0.0, 1.0]), "3dm u 是轮廓域");
+        assert!(
+            value.get("domainV").is_none(),
+            "无界路径域不应写入 JSON：{value}"
+        );
+        assert_eq!(value["periodicU"], json!(false));
+
+        // 解析曲面（圆柱/球/圆锥/圆环）没有 3dm 回写通道。
+        for surface in [
+            Surface::Cylinder(CylinderSurface {
+                origin: Point3::ORIGIN,
+                axis: Vec3::Z,
+                x_axis: Vec3::X,
+                radius: 1.0,
+            }),
+            Surface::Cone(ConeSurface {
+                apex: Point3::ORIGIN,
+                axis: Vec3::Z,
+                x_axis: Vec3::X,
+                half_angle: 0.5,
+            }),
+            Surface::Sphere(SphereSurface {
+                center: Point3::ORIGIN,
+                radius: 1.0,
+            }),
+            Surface::Torus(TorusSurface {
+                center: Point3::ORIGIN,
+                axis: Vec3::Z,
+                x_axis: Vec3::X,
+                major_radius: 2.0,
+                minor_radius: 1.0,
+            }),
+        ] {
+            let expected = surface.kind().to_string();
+            match surface_to_value(&surface, "surfaces[0]") {
+                Err(ThreeDmError::UnsupportedSurface { kind, path }) => {
+                    assert_eq!(kind, expected);
+                    assert_eq!(path, "surfaces[0]");
+                }
+                other => panic!("期望 UnsupportedSurface，实际 {other:?}"),
+            }
+        }
+
+        // NURBS 曲面回写：空网格 / 非矩形 / 结点数 / 非有限点 / 权重。
+        assert_invalid_result(
+            nurbs_surface_to_value(
+                &NurbsSurface {
+                    degree_u: 1,
+                    degree_v: 1,
+                    knots_u: Vec::new(),
+                    knots_v: Vec::new(),
+                    control_points: Vec::new(),
+                    weights: Vec::new(),
+                    rational: false,
+                    periodic_u: false,
+                    periodic_v: false,
+                },
+                "surfaces[0]",
+            ),
+            "nurbs.control-points",
+            "surfaces[0].controlPoints",
+        );
+
+        let base_surface = || NurbsSurface {
+            degree_u: 1,
+            degree_v: 1,
+            knots_u: vec![0.0, 0.0, 1.0, 1.0],
+            knots_v: vec![0.0, 0.0, 1.0, 1.0],
+            control_points: vec![
+                vec![Point3::ORIGIN, Point3::new(0.0, 1.0, 0.0)],
+                vec![Point3::new(1.0, 0.0, 0.0), Point3::new(1.0, 1.0, 0.0)],
+            ],
+            weights: Vec::new(),
+            rational: false,
+            periodic_u: false,
+            periodic_v: false,
+        };
+
+        let mut nurbs = base_surface();
+        nurbs.control_points[1].pop();
+        assert_invalid_result(
+            nurbs_surface_to_value(&nurbs, "surfaces[0]"),
+            "nurbs.control-points",
+            "surfaces[0].controlPoints[1]",
+        );
+
+        let mut nurbs = base_surface();
+        nurbs.knots_u.pop();
+        assert_invalid_result(
+            nurbs_surface_to_value(&nurbs, "surfaces[0]"),
+            "nurbs.knot-count",
+            "surfaces[0].knotsU",
+        );
+        let mut nurbs = base_surface();
+        nurbs.knots_v.pop();
+        assert_invalid_result(
+            nurbs_surface_to_value(&nurbs, "surfaces[0]"),
+            "nurbs.knot-count",
+            "surfaces[0].knotsV",
+        );
+
+        let mut nurbs = base_surface();
+        nurbs.control_points[0][0] = Point3::new(f64::NAN, 0.0, 0.0);
+        assert_invalid_result(
+            nurbs_surface_to_value(&nurbs, "surfaces[0]"),
+            "value.non-finite",
+            "surfaces[0].controlPoints",
+        );
+
+        let mut nurbs = base_surface();
+        nurbs.rational = true;
+        // 行宽正确但行数多一行：函数先按 2×2 取权重，再做形状检查。
+        nurbs.weights = vec![vec![1.0, 1.0]; 3];
+        assert_invalid_result(
+            nurbs_surface_to_value(&nurbs, "surfaces[0]"),
+            "nurbs.weights",
+            "surfaces[0].weights",
+        );
+
+        let mut nurbs = base_surface();
+        nurbs.weights = vec![vec![1.0, 1.0], vec![1.0, 1.0]];
+        assert_invalid_result(
+            nurbs_surface_to_value(&nurbs, "surfaces[0]"),
+            "nurbs.weights-unexpected",
+            "surfaces[0].weights",
+        );
+
+        // 周期 NURBS 回写 seamU / seamV；非周期不写 seam。
+        let mut nurbs = base_surface();
+        nurbs.periodic_u = true;
+        nurbs.periodic_v = true;
+        let value = nurbs_surface_to_value(&nurbs, "surfaces[0]").unwrap();
+        assert_eq!(value["periodicU"], json!(true));
+        assert_eq!(value["periodicV"], json!(true));
+        assert_eq!(value["seamU"], json!(0.0));
+        assert_eq!(value["seamV"], json!(0.0));
+        assert_eq!(value["domainU"], json!([0.0, 1.0]));
+        let value = nurbs_surface_to_value(&base_surface(), "surfaces[0]").unwrap();
+        assert!(value.get("seamU").is_none());
+        assert!(value.get("seamV").is_none());
     }
 }

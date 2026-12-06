@@ -531,4 +531,149 @@ mod tests {
         let vector = Vec3::new(0.0, -1.0, 2.0);
         assert_eq!(serde_json::to_string(&vector).unwrap(), "[0.0,-1.0,2.0]");
     }
+
+    #[test]
+    fn vector_assign_ops_and_display() {
+        let mut vector = Vec3::new(1.0, 2.0, 3.0);
+        vector += Vec3::new(1.0, 1.0, 1.0);
+        assert_eq!(vector, Vec3::new(2.0, 3.0, 4.0));
+        vector -= Vec3::new(0.5, 0.5, 0.5);
+        assert_eq!(vector, Vec3::new(1.5, 2.5, 3.5));
+        assert_eq!(2.0 * Vec3::X, Vec3::new(2.0, 0.0, 0.0));
+        assert_eq!(Vec3::new(2.0, 4.0, 6.0) / 2.0, Vec3::new(1.0, 2.0, 3.0));
+        assert_eq!(-Vec3::X, Vec3::new(-1.0, 0.0, 0.0));
+        assert_eq!(Vec3::new(1.0, 2.5, -3.0).to_string(), "(1, 2.5, -3)");
+    }
+
+    #[test]
+    fn vector_numeric_helpers_and_degenerate_normalization() {
+        let a = Vec3::new(1.0, 2.0, 2.0);
+        assert_eq!(a.length_squared(), 9.0);
+        assert_eq!(a.length(), 3.0);
+        assert!(a.is_finite());
+        assert!(!Vec3::new(f64::INFINITY, 0.0, 0.0).is_finite());
+        assert!(!Vec3::new(f64::NAN, 0.0, 0.0).is_finite());
+        assert!((a.distance_to(Vec3::new(1.0, 2.0, 0.0)) - 2.0).abs() < 1e-12);
+        assert!(a.approx_eq(Vec3::new(1.0 + 1e-9, 2.0, 2.0), 1e-6));
+        assert!(!a.approx_eq(Vec3::new(1.1, 2.0, 2.0), 1e-6));
+
+        // 长度为 0 / 非有限的向量不产生 NaN 单位向量。
+        assert_eq!(Vec3::ZERO.normalized(), None);
+        assert_eq!(Vec3::new(f64::INFINITY, 0.0, 0.0).normalized(), None);
+        assert_eq!(Vec3::new(f64::NAN, 0.0, 0.0).normalized(), None);
+        assert_eq!(
+            Vec3::from_array([0.0, 0.0, 5.0]).normalized(),
+            Some(Vec3::Z)
+        );
+        assert_eq!(
+            Vec3::from_array([1.0, 2.0, 3.0]).to_array(),
+            [1.0, 2.0, 3.0]
+        );
+    }
+
+    #[test]
+    fn point_helpers_and_assign_ops() {
+        let a = Point3::new(1.0, 2.0, 3.0);
+        assert_eq!(Point3::from_array([1.0, 2.0, 3.0]), a);
+        assert_eq!(a.to_vec3(), Vec3::new(1.0, 2.0, 3.0));
+        assert_eq!(a.to_array(), [1.0, 2.0, 3.0]);
+        assert!(a.is_finite());
+        assert!(!Point3::new(f64::NAN, 0.0, 0.0).is_finite());
+        assert_eq!(
+            a.lerp(Point3::new(3.0, 4.0, 5.0), 0.5),
+            Point3::new(2.0, 3.0, 4.0)
+        );
+        assert!(a.approx_eq(Point3::new(1.0 + 1e-9, 2.0, 3.0), 1e-6));
+        assert!(!a.approx_eq(Point3::new(2.0, 2.0, 3.0), 1e-6));
+
+        let mut b = Point3::ORIGIN;
+        b += Vec3::new(1.0, 2.0, 3.0);
+        assert_eq!(b, a);
+        b -= Vec3::new(1.0, 1.0, 1.0);
+        assert_eq!(b, Point3::new(0.0, 1.0, 2.0));
+        assert_eq!(Point3::new(1.0, 2.0, 3.0).to_string(), "(1, 2, 3)");
+    }
+
+    #[test]
+    fn point2_roundtrip_and_distance() {
+        let origin = Point2::ORIGIN;
+        assert_eq!(origin, Point2::new(0.0, 0.0));
+        let point = Point2::from_array([3.0, 4.0]);
+        assert_eq!(point.to_array(), [3.0, 4.0]);
+        assert!(point.is_finite());
+        assert!(!Point2::new(f64::INFINITY, 0.0).is_finite());
+        assert!((point.distance_to(origin) - 5.0).abs() < 1e-12);
+
+        let text = serde_json::to_string(&point).unwrap();
+        assert_eq!(text, "[3.0,4.0]");
+        assert_eq!(serde_json::from_str::<Point2>(&text).unwrap(), point);
+    }
+
+    #[test]
+    fn transform_default_matrix_is_finite_and_serializes() {
+        let transform = Transform::default();
+        assert_eq!(transform, Transform::identity());
+        assert!(transform.is_finite());
+        assert!(!Transform::from_matrix([[f64::NAN; 4]; 4]).is_finite());
+
+        let custom = Transform::from_matrix([
+            [1.0, 0.0, 0.0, 1.0],
+            [0.0, 1.0, 0.0, 2.0],
+            [0.0, 0.0, 1.0, 3.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ]);
+        assert_eq!(
+            custom.apply_point(Point3::ORIGIN),
+            Point3::new(1.0, 2.0, 3.0)
+        );
+        let value = serde_json::to_value(custom).unwrap();
+        assert_eq!(value["matrix"][0][3], 1.0);
+        assert_eq!(serde_json::from_value::<Transform>(value).unwrap(), custom);
+    }
+
+    #[test]
+    fn box_from_points_union_center_and_size() {
+        assert_eq!(Box3::from_points(&[]), None);
+        let boxed = Box3::from_points(&[
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(-1.0, 2.0, 0.0),
+            Point3::new(0.0, 0.0, 3.0),
+        ])
+        .unwrap();
+        assert_eq!(boxed.min, Point3::new(-1.0, 0.0, 0.0));
+        assert_eq!(boxed.max, Point3::new(1.0, 2.0, 3.0));
+        assert_eq!(boxed.center(), Point3::new(0.0, 1.0, 1.5));
+        assert_eq!(boxed.size(), Vec3::new(2.0, 2.0, 3.0));
+        assert!(boxed.contains(Point3::new(1.0, 2.0, 3.0)));
+
+        let union = Box3::new(Point3::ORIGIN, Point3::new(1.0, 1.0, 1.0)).union(Box3::new(
+            Point3::new(-2.0, -2.0, -2.0),
+            Point3::new(0.5, 0.5, 0.5),
+        ));
+        assert_eq!(union.min, Point3::new(-2.0, -2.0, -2.0));
+        let value = serde_json::to_value(union).unwrap();
+        assert_eq!(value["min"], serde_json::json!([-2.0, -2.0, -2.0]));
+        assert_eq!(serde_json::from_value::<Box3>(value).unwrap(), union);
+    }
+
+    #[test]
+    fn plane_basis_covers_both_reference_axes_and_degenerate_normals() {
+        // |n.y| < 0.9：参考 +Y，u = Y × n。
+        let (u, v) = plane_basis(Vec3::Z).unwrap();
+        assert!(u.approx_eq(Vec3::X, 1e-12));
+        assert!(v.approx_eq(Vec3::Y, 1e-12));
+
+        // |n.y| >= 0.9：参考 +X，u = X × n。
+        let (u, v) = plane_basis(Vec3::Y).unwrap();
+        assert!(u.approx_eq(Vec3::Z, 1e-12), "u = {u:?}");
+        assert!(v.approx_eq(Vec3::X, 1e-12), "v = {v:?}");
+
+        // 零向量 / 非有限向量退化。
+        assert_eq!(plane_basis(Vec3::ZERO), None);
+        assert_eq!(plane_basis(Vec3::new(f64::NAN, 0.0, 0.0)), None);
+        assert_eq!(plane_basis(Vec3::new(f64::INFINITY, 0.0, 0.0)), None);
+
+        // 同一法向总得到同一组基（确定性）。
+        assert_eq!(plane_basis(Vec3::Z), plane_basis(Vec3::Z * 5.0));
+    }
 }

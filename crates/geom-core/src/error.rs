@@ -185,4 +185,88 @@ mod tests {
         assert!(display.contains("10 个错误"));
         assert!(display.contains("其余 2 个错误省略"));
     }
+
+    #[test]
+    fn collection_accessors_and_iteration() {
+        let errors = ValidationErrors::new(vec![
+            ValidationError::new("a", "faces[0]", "第一条"),
+            ValidationError::new("b", "", "第二条"),
+        ]);
+        assert_eq!(errors.len(), 2);
+        assert!(!errors.is_empty());
+        assert_eq!(errors.as_slice()[0].code, "a");
+        assert_eq!(errors.as_slice()[1].path, "");
+
+        // IntoIterator 按下标顺序逐个产出。
+        let codes: Vec<String> = errors.clone().into_iter().map(|error| error.code).collect();
+        assert_eq!(codes, vec!["a", "b"]);
+
+        // From<Vec<_>> 与 into_vec 互逆。
+        let vector = errors.clone().into_vec();
+        assert_eq!(ValidationErrors::from(vector), errors);
+
+        // 空集合的边界。
+        let empty = ValidationErrors::new(Vec::new());
+        assert!(empty.is_empty());
+        assert_eq!(empty.len(), 0);
+        assert!(empty.to_string().contains("0 个错误"));
+    }
+
+    #[test]
+    fn display_lists_at_most_eight_errors() {
+        // 恰好 8 条：不应出现省略行，8 条全部列出。
+        let eight: Vec<_> = (0..8)
+            .map(|index| ValidationError::new("x", format!("faces[{index}]"), "bad"))
+            .collect();
+        let display = ValidationErrors::new(eight).to_string();
+        assert_eq!(display.lines().count(), 9, "标题 + 8 条错误：{display}");
+        assert!(!display.contains("省略"));
+        for index in 0..8 {
+            assert!(display.contains(&format!("faces[{index}]")), "{display}");
+        }
+    }
+
+    #[test]
+    fn validation_errors_is_std_error_without_source() {
+        use std::error::Error as _;
+        let errors = ValidationErrors::new(vec![ValidationError::new("x", "", "bad")]);
+        assert!(errors.source().is_none());
+        // 可被当作 Box<dyn Error> 传播。
+        let boxed: Box<dyn std::error::Error> = Box::new(errors);
+        assert!(boxed.to_string().contains("几何校验失败"));
+    }
+
+    #[test]
+    fn document_error_display_and_source() {
+        use std::error::Error as _;
+
+        let json_error: JsonError = serde_json::from_str::<serde_json::Value>("{bad").unwrap_err();
+        let document_error = DocumentError::from(json_error);
+        assert!(matches!(document_error, DocumentError::Json(_)));
+        assert!(
+            document_error.to_string().contains("JSON 解析失败"),
+            "{document_error}"
+        );
+        assert!(document_error.source().is_some(), "JSON 错误应保留 source");
+
+        let unknown = DocumentError::UnknownFormat {
+            found: "other".to_string(),
+        };
+        assert_eq!(
+            unknown.to_string(),
+            "不支持的格式标记 format=\"other\"（期望 \"bio-geom\"）"
+        );
+        assert!(unknown.source().is_none());
+
+        let version = DocumentError::UnsupportedVersion {
+            found: 9,
+            supported: 1,
+        };
+        assert_eq!(version.to_string(), "文档版本 version=9 高于当前支持版本 1");
+        assert!(version.source().is_none());
+
+        let invalid = DocumentError::Invalid("缺少 brep".to_string());
+        assert_eq!(invalid.to_string(), "文档格式无效：缺少 brep");
+        assert!(invalid.source().is_none());
+    }
 }
