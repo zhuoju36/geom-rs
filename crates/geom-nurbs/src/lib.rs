@@ -43,6 +43,7 @@ pub mod gauss;
 pub mod intersect;
 pub mod knot;
 pub mod polycurve;
+pub mod reparam;
 pub mod surface;
 pub mod surface_surface;
 pub mod typed;
@@ -59,6 +60,11 @@ pub use curve_surface::{
 pub use error::{NurbsError, NurbsResult};
 pub use intersect::{intersect_curves, CurveCurveHit, IntersectionOptions};
 pub use knot::{insert_knot, insert_knot_times, split};
+pub use reparam::{
+    domain_is_natural, normalize_domain, normalize_surface_domain, reparameterize_curve,
+    reparameterize_curve_with_plan, reparameterize_surface, reparameterize_surface_with_plan,
+    surface_domain_is_natural, ReparameterizePlan,
+};
 pub use surface::{
     area, evaluate_surface, surface_derivatives, surface_domain, surface_normal, SurfacePartials,
 };

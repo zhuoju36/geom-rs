@@ -4,10 +4,30 @@
 //! `revolution` / `extrusion` 是 3dm sidecar `WriteSurfaceJson` 的实际输出变体，
 //! 为 M0 **无损 round-trip** 保留，M1 再决定是否转成解析曲面/NURBS。
 
+use std::f64::consts::{FRAC_PI_2, TAU};
+
 use serde::{Deserialize, Serialize};
 
 use crate::curve::Curve;
 use crate::math::{Point3, Vec3};
+
+/// 曲面参数域/周期/接缝的**统一查询结果**（R7）。
+///
+/// `natural` 是无界方向为 `None` 的自然参数域（与 `geom_nurbs::surface_domain`
+/// 同口径）；`seam_*` 只在对应方向周期时给出——周期曲面的接缝就是自然域起点，
+/// 与 OpenNURBS 的“闭曲面 u/v 方向首末重合”一致。
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SurfaceDomainInfo {
+    /// 未修剪自然参数域 `(u, v)`；无界方向为 `None`。
+    pub natural: Option<([f64; 2], [f64; 2])>,
+    pub periodic_u: bool,
+    pub periodic_v: bool,
+    /// u 方向接缝参数（周期时 = `natural.0[0]`）；非周期为 `None`。
+    pub seam_u: Option<f64>,
+    /// v 方向接缝参数（周期时 = `natural.1[0]`）；非周期为 `None`。
+    pub seam_v: Option<f64>,
+}
 
 /// 曲面。以 `kind` 区分变体。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -36,6 +56,78 @@ impl Surface {
             Self::Nurbs(_) => "nurbs",
             Self::Revolution(_) => "revolution",
             Self::Extrusion(_) => "extrusion",
+        }
+    }
+
+    /// 未修剪自然参数域 `(u, v)`（R7 统一入口，与 `geom_nurbs::surface_domain`
+    /// 同口径）。
+    ///
+    /// 解析曲面的无界方向以 `±∞` 表示（plane 两个方向都无界 → `None`）；
+    /// 旋转/拉伸曲面的域优先用显式记录（3dm 导入或重参数化写入），否则按
+    /// “整周旋转 + 轮廓自然域 / 无界 u + 轮廓自然域”推导。
+    pub fn natural_domain(&self) -> Option<([f64; 2], [f64; 2])> {
+        match self {
+            Self::Plane(_) => None,
+            Self::Cylinder(_) | Self::Cone(_) => {
+                Some(([0.0, TAU], [f64::NEG_INFINITY, f64::INFINITY]))
+            }
+            Self::Sphere(_) => Some(([0.0, TAU], [-FRAC_PI_2, FRAC_PI_2])),
+            Self::Torus(_) => Some(([0.0, TAU], [0.0, TAU])),
+            Self::Nurbs(nurbs) => Some((nurbs.knot_domain_u()?, nurbs.knot_domain_v()?)),
+            Self::Revolution(revolution) => {
+                let u = revolution.u_domain.unwrap_or([0.0, TAU]);
+                let v = revolution
+                    .v_domain
+                    .or_else(|| revolution.curve.domain())
+                    .unwrap_or([0.0, 1.0]);
+                Some((u, v))
+            }
+            Self::Extrusion(extrusion) => {
+                let u = extrusion
+                    .u_domain
+                    .unwrap_or([f64::NEG_INFINITY, f64::INFINITY]);
+                let v = extrusion
+                    .v_domain
+                    .or_else(|| extrusion.profile.domain())
+                    .unwrap_or([0.0, 1.0]);
+                Some((u, v))
+            }
+        }
+    }
+
+    /// 曲面 u/v 是否周期（参数按周期回绕，不是“几何闭合”）。
+    pub fn periodic(&self) -> (bool, bool) {
+        match self {
+            Self::Plane(_) => (false, false),
+            Self::Cylinder(_) | Self::Cone(_) | Self::Sphere(_) => (true, false),
+            Self::Torus(_) => (true, true),
+            Self::Nurbs(nurbs) => (nurbs.periodic_u, nurbs.periodic_v),
+            // 旋转曲面天然周期（整周参数按 2π 回绕）；显式 u_domain 只改变
+            // 参数刻度，不改变“首末重合”的拓扑事实。
+            Self::Revolution(_) => (true, false),
+            Self::Extrusion(_) => (false, false),
+        }
+    }
+
+    /// 周期方向的接缝参数（= 自然域起点）；非周期方向为 `None`。
+    pub fn seam(&self) -> (Option<f64>, Option<f64>) {
+        let (periodic_u, periodic_v) = self.periodic();
+        let domain = self.natural_domain();
+        let seam_u = periodic_u.then(|| domain.map(|(u, _)| u[0])).flatten();
+        let seam_v = periodic_v.then(|| domain.map(|(_, v)| v[0])).flatten();
+        (seam_u, seam_v)
+    }
+
+    /// 参数域 + 周期 + 接缝的一次性快照（3dm 契约与查询 API 用）。
+    pub fn domain_info(&self) -> SurfaceDomainInfo {
+        let (periodic_u, periodic_v) = self.periodic();
+        let (seam_u, seam_v) = self.seam();
+        SurfaceDomainInfo {
+            natural: self.natural_domain(),
+            periodic_u,
+            periodic_v,
+            seam_u,
+            seam_v,
         }
     }
 }
@@ -144,23 +236,47 @@ impl NurbsSurface {
         let last = self.control_count_v();
         Some([*self.knots_v.get(self.degree_v)?, *self.knots_v.get(last)?])
     }
+
+    /// 两个方向的参数域（一次取全，便于 3dm 往返与重参数化断言）。
+    pub fn knot_domain(&self) -> Option<([f64; 2], [f64; 2])> {
+        Some((self.knot_domain_u()?, self.knot_domain_v()?))
+    }
 }
 
 /// 旋转曲面：轮廓曲线绕 `axis_origin + t * axis_direction` 旋转。
+///
+/// `u_domain` / `v_domain` 是 R7 加法字段：3dm sidecar 输出源曲面的显式参数域，
+/// 重参数化也写在这里。缺省（`None`）时按“u = 整周 `[0, 2π]`、v = 轮廓曲线
+/// 自然域”推导，与 M0 行为逐位一致。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RevolutionSurface {
     pub curve: Curve,
     pub axis_origin: Point3,
     pub axis_direction: Vec3,
+    /// u（旋转角）方向参数域；缺省 = `[0, 2π]`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub u_domain: Option<[f64; 2]>,
+    /// v（轮廓参数）方向参数域；缺省 = 轮廓曲线自然域。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub v_domain: Option<[f64; 2]>,
 }
 
 /// 线性拉伸曲面：轮廓曲线沿 `vector` 平移。
+///
+/// `u_domain` / `v_domain` 语义同 [`RevolutionSurface`]：缺省时 u 无界、v 为
+/// 轮廓自然域；3dm（`ON_Extrusion`）导入的有限路径会显式记录 `u ∈ [0, 1]`。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtrusionSurface {
     pub profile: Curve,
     pub vector: Vec3,
+    /// u（沿 `vector` 的比例）参数域；缺省 = 无界。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub u_domain: Option<[f64; 2]>,
+    /// v（轮廓参数）方向参数域；缺省 = 轮廓曲线自然域。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub v_domain: Option<[f64; 2]>,
 }
 
 #[cfg(test)]
@@ -176,6 +292,88 @@ mod tests {
         };
         assert_eq!(plane.y_axis(), Vec3::Y);
         assert_eq!(plane.point_at(2.0, 3.0), Point3::new(2.0, 3.0, 0.0));
+    }
+
+    #[test]
+    fn domain_info_reports_periodic_seam_and_stored_domains() {
+        // 圆柱：u 整周期、v 无界。
+        let cylinder = Surface::Cylinder(CylinderSurface {
+            origin: Point3::ORIGIN,
+            axis: Vec3::Z,
+            x_axis: Vec3::X,
+            radius: 1.0,
+        });
+        let info = cylinder.domain_info();
+        assert_eq!(
+            info.natural,
+            Some(([0.0, TAU], [f64::NEG_INFINITY, f64::INFINITY]))
+        );
+        assert!(info.periodic_u);
+        assert!(!info.periodic_v);
+        assert_eq!(info.seam_u, Some(0.0));
+        assert_eq!(info.seam_v, None);
+
+        // 平面无界：没有自然矩形域。
+        let plane = Surface::Plane(PlaneSurface {
+            origin: Point3::ORIGIN,
+            normal: Vec3::Z,
+            x_axis: Vec3::X,
+        });
+        assert_eq!(plane.natural_domain(), None);
+        assert_eq!(plane.seam(), (None, None));
+
+        // 旋转曲面：显式域优先；周期/接缝从域推导。
+        let revolution = Surface::Revolution(RevolutionSurface {
+            curve: Curve::Line(crate::curve::LineCurve {
+                reversed: false,
+                start: Point3::new(1.0, 0.0, 0.0),
+                end: Point3::new(1.0, 0.0, 2.0),
+            }),
+            axis_origin: Point3::ORIGIN,
+            axis_direction: Vec3::Z,
+            u_domain: Some([0.0, 1.0]),
+            v_domain: Some([0.0, 2.0]),
+        });
+        let info = revolution.domain_info();
+        assert_eq!(info.natural, Some(([0.0, 1.0], [0.0, 2.0])));
+        assert!(info.periodic_u);
+        assert_eq!(info.seam_u, Some(0.0));
+
+        // 拉伸曲面：缺省 u 无界，显式 uDomain 可给出有限路径域。
+        let extrusion = Surface::Extrusion(ExtrusionSurface {
+            profile: Curve::Line(crate::curve::LineCurve {
+                reversed: false,
+                start: Point3::ORIGIN,
+                end: Point3::new(0.0, 1.0, 0.0),
+            }),
+            vector: Vec3::X,
+            u_domain: Some([0.0, 1.0]),
+            v_domain: None,
+        });
+        assert_eq!(extrusion.natural_domain(), Some(([0.0, 1.0], [0.0, 1.0])));
+        assert_eq!(extrusion.periodic(), (false, false));
+    }
+
+    #[test]
+    fn nurbs_surface_knot_domain_is_exposed() {
+        let nurbs = NurbsSurface {
+            degree_u: 1,
+            degree_v: 1,
+            knots_u: vec![2.0, 2.0, 5.0, 5.0],
+            knots_v: vec![-1.0, -1.0, 1.0, 1.0],
+            control_points: vec![
+                vec![Point3::ORIGIN, Point3::new(0.0, 1.0, 0.0)],
+                vec![Point3::new(1.0, 0.0, 0.0), Point3::new(1.0, 1.0, 0.0)],
+            ],
+            weights: Vec::new(),
+            rational: false,
+            periodic_u: false,
+            periodic_v: false,
+        };
+        assert_eq!(nurbs.knot_domain(), Some(([2.0, 5.0], [-1.0, 1.0])));
+        let surface = Surface::Nurbs(nurbs);
+        assert_eq!(surface.natural_domain(), Some(([2.0, 5.0], [-1.0, 1.0])));
+        assert_eq!(surface.seam(), (None, None));
     }
 
     #[test]

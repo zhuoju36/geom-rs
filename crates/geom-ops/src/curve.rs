@@ -98,21 +98,76 @@ pub fn curve_domain(curve: &Curve) -> OpsResult<[f64; 2]> {
     }
 }
 
-/// 曲线是否周期。
+/// 曲线是否周期（R7 起直接复用 [`geom_core::Curve::is_periodic`]，全仓一个口径）。
 ///
 /// 周期 NURBS 与**整圆/整椭圆**（角度参数天然按 2π 回绕）返回 `true`；闭合
 /// 但不周期（例如矩形 PolyCurve）返回 `false`。PolyCurve 只要任一段周期性
 /// 即视为周期。
 pub fn curve_is_periodic(curve: &Curve) -> bool {
-    match curve {
-        Curve::Line(_) | Curve::Polyline(_) => false,
-        Curve::Arc(arc) => (arc.end_angle - arc.start_angle).abs() >= std::f64::consts::TAU - 1e-12,
-        Curve::Ellipse(ellipse) => {
-            (ellipse.end_angle - ellipse.start_angle).abs() >= std::f64::consts::TAU - 1e-12
+    curve.is_periodic()
+}
+
+/// 曲线编辑结果与**父曲线参数域**的仿射映射（R7 trim/split 域语义）。
+///
+/// `Line`/`Polyline` 等类型没有可存储的域：`split`/`trim` 后自然域回到 `[0,1]`，
+/// 但它们在父曲线上的区间不能丢。该结构记录
+/// `source = offset + scale · result`，调用方可以把结果参数映射回父曲线参数。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CurveDomainMap {
+    /// 结果曲线在父曲线参数域中的区间（递增）。
+    pub source_domain: [f64; 2],
+    /// 结果曲线自身的自然参数域。
+    pub result_domain: [f64; 2],
+    /// `source = offset + scale · result` 的缩放。
+    pub scale: f64,
+    /// `source = offset + scale · result` 的平移。
+    pub offset: f64,
+}
+
+impl CurveDomainMap {
+    /// 由“结果曲线 + 父曲线区间”构造；结果域非法时返回 `None`。
+    pub fn new(curve: &Curve, source_domain: [f64; 2]) -> Option<Self> {
+        let result_domain = curve.domain()?;
+        let span = result_domain[1] - result_domain[0];
+        let source_span = source_domain[1] - source_domain[0];
+        if !span.is_finite() || span <= 0.0 || !source_span.is_finite() || source_span <= 0.0 {
+            return None;
         }
-        Curve::PolyCurve(polycurve) => polycurve.segments.iter().any(curve_is_periodic),
-        Curve::Nurbs(nurbs) => nurbs.periodic,
+        let scale = source_span / span;
+        let offset = source_domain[0] - result_domain[0] * scale;
+        Some(Self {
+            source_domain,
+            result_domain,
+            scale,
+            offset,
+        })
     }
+
+    /// 结果参数 → 父曲线参数。
+    pub fn to_source(&self, parameter: f64) -> f64 {
+        self.offset + self.scale * parameter
+    }
+
+    /// 父曲线参数 → 结果参数。
+    pub fn from_source(&self, parameter: f64) -> f64 {
+        (parameter - self.offset) / self.scale
+    }
+
+    /// 结果曲线是否沿用父曲线参数（NURBS/Arc/PolyCurve 的常见情况）。
+    pub fn is_identity(&self) -> bool {
+        let scale = self.source_domain[0]
+            .abs()
+            .max(self.source_domain[1].abs())
+            .max(1.0);
+        (self.scale - 1.0).abs() <= 1e-12 * scale && self.offset.abs() <= 1e-12 * scale
+    }
+}
+
+/// 编辑结果 + 它的源域映射。
+#[derive(Clone, Debug, PartialEq)]
+pub struct MappedCurve {
+    pub curve: Curve,
+    pub map: CurveDomainMap,
 }
 
 /// 曲线（含 PolyCurve 的所有段）是否含**周期 NURBS 段**；`join` 用。
@@ -221,6 +276,31 @@ pub fn split_curve(curve: &Curve, parameter: f64) -> OpsResult<(Curve, Curve)> {
             Ok((Curve::Nurbs(left), Curve::Nurbs(right)))
         }
     }
+}
+
+/// 分裂曲线 + 两段在父曲线参数域中的区间（R7）。
+///
+/// `split_curve` 只返回几何；本函数额外给出每段的 [`CurveDomainMap`]，因此
+/// `Line`/`Polyline` 这类“子段自然域回到 `[0,1]`”的类型也能恢复父参数区间。
+pub fn split_curve_with_domains(
+    curve: &Curve,
+    parameter: f64,
+) -> OpsResult<(MappedCurve, MappedCurve)> {
+    let domain = curve_domain(curve)?;
+    let (left, right) = split_curve(curve, parameter)?;
+    let make = |curve: Curve, source: [f64; 2]| -> OpsResult<MappedCurve> {
+        let map = CurveDomainMap::new(&curve, source).ok_or_else(|| {
+            OpsError::new(
+                "split.domain-map",
+                "分裂结果的自然参数域非法，无法建立父曲线区间映射",
+            )
+        })?;
+        Ok(MappedCurve { curve, map })
+    };
+    Ok((
+        make(left, [domain[0], parameter])?,
+        make(right, [parameter, domain[1]])?,
+    ))
 }
 
 /* ───────────────────── PolyCurve 子曲线构造 ───────────────────── */
@@ -451,6 +531,75 @@ pub fn trim_curve(curve: &Curve, start: f64, end: f64, mode: TrimMode) -> OpsRes
     }
 }
 
+/// trim 曲线 + 每段保留区间在父曲线参数域中的映射（R7）。
+///
+/// 区间与 [`trim_curve`] 一一对应：`Keep` 是 `[start, end]`（跨周期时拆成两段），
+/// `Remove` 是剩余区间。`Line`/`Polyline` 的输出自然域仍是 `[0,1]`，映射记录
+/// 它们在父曲线上的原位置（`to_source` 可换算）。
+pub fn trim_curve_with_domains(
+    curve: &Curve,
+    start: f64,
+    end: f64,
+    mode: TrimMode,
+) -> OpsResult<Vec<MappedCurve>> {
+    let domain = curve_domain(curve)?;
+    let curves = trim_curve(curve, start, end, mode)?;
+    let span = (domain[1] - domain[0]).abs();
+    let tolerance = 1e-12 * span.max(1.0);
+    let start = start.clamp(domain[0], domain[1]);
+    let end = end.clamp(domain[0], domain[1]);
+    let periodic = curve_is_periodic(curve);
+    let intervals: Vec<[f64; 2]> = if start > end + tolerance {
+        if !periodic {
+            return Err(OpsError::new(
+                "trim.domain",
+                format!("非周期曲线要求 start <= end，实际 [{start}, {end}]"),
+            ));
+        }
+        match mode {
+            TrimMode::Keep => vec![[start, domain[1]], [domain[0], end]],
+            TrimMode::Remove => vec![[end, start]],
+        }
+    } else {
+        match mode {
+            TrimMode::Keep => vec![[start, end]],
+            TrimMode::Remove => {
+                let mut intervals = Vec::new();
+                if start > domain[0] + tolerance {
+                    intervals.push([domain[0], start]);
+                }
+                if end < domain[1] - tolerance {
+                    intervals.push([end, domain[1]]);
+                }
+                intervals
+            }
+        }
+    };
+    if intervals.len() != curves.len() {
+        return Err(OpsError::new(
+            "trim.domain-map",
+            format!(
+                "trim 区间数 {} 与结果曲线数 {} 不一致",
+                intervals.len(),
+                curves.len()
+            ),
+        ));
+    }
+    curves
+        .into_iter()
+        .zip(intervals)
+        .map(|(curve, source)| {
+            let map = CurveDomainMap::new(&curve, source).ok_or_else(|| {
+                OpsError::new(
+                    "trim.domain-map",
+                    "trim 结果的自然参数域非法，无法建立父曲线区间映射",
+                )
+            })?;
+            Ok(MappedCurve { curve, map })
+        })
+        .collect()
+}
+
 /// 取参数子区间 `[a, b]`（要求 `a < b`，尽量保持曲线类型）。
 fn sub_curve(curve: &Curve, a: f64, b: f64) -> OpsResult<Curve> {
     let domain = curve_domain(curve)?;
@@ -572,14 +721,60 @@ pub fn join_curves(first: &Curve, second: &Curve, tolerance: f64) -> OpsResult<C
             ),
         ));
     }
-    let polycurve = polycurve_ops::make_polycurve(vec![first.clone(), second.clone()], tolerance)?;
-    let mut result = Curve::PolyCurve(polycurve);
-    if let Curve::PolyCurve(polycurve) = &mut result {
-        let first_closed = curve_is_closed(first, tolerance)?;
-        let second_closed = curve_is_closed(second, tolerance)?;
-        polycurve.closed = first_closed && second_closed;
+    // R7：join 摊平输入里的 PolyCurve 段，并把每段在**父参数域**中的区间长度
+    // 原样记录到结果的 `segmentDomains`（整体平移到 0 起）。这样
+    // “trim 过的 NURBS/PolyCurve 再 join”仍能看出每段原来占多长参数区间，
+    // 而不是按几何长度重新编号。
+    let mut segments: Vec<Curve> = Vec::new();
+    let mut domains: Vec<[f64; 2]> = Vec::new();
+    let mut cursor = 0.0_f64;
+    for source in [first, second] {
+        match source {
+            Curve::PolyCurve(polycurve) => {
+                for (segment, domain) in polycurve
+                    .segments
+                    .iter()
+                    .zip(polycurve.segment_domains.iter())
+                {
+                    let span = domain[1] - domain[0];
+                    if !span.is_finite() || span <= 0.0 {
+                        return Err(OpsError::new(
+                            "join.domain",
+                            "join 输入的复合曲线段参数域非法",
+                        ));
+                    }
+                    domains.push([cursor, cursor + span]);
+                    cursor += span;
+                    segments.push(segment.clone());
+                }
+            }
+            other => {
+                let domain = curve_domain(other)?;
+                let span = domain[1] - domain[0];
+                domains.push([cursor, cursor + span]);
+                cursor += span;
+                segments.push(other.clone());
+            }
+        }
     }
-    Ok(result)
+    if segments.len() < 2 {
+        return Err(OpsError::new("join.empty", "join 至少需要两段非空曲线"));
+    }
+    let mut polycurve = PolyCurve::from_segments_with_domains(segments, domains, Vec::new(), false)
+        .ok_or_else(|| {
+            OpsError::new(
+                "join.construct",
+                "join 结果构造失败（段参数域不连续或非法）",
+            )
+        })?;
+    let scale = crate::construct::curve_scale(&Curve::PolyCurve(polycurve.clone()))
+        .unwrap_or(1.0)
+        .max(1.0);
+    polycurve.continuity = polycurve_ops::polycurve_continuity(&polycurve, 1e-9 * scale)?;
+    let first_closed = curve_is_closed(first, tolerance)?;
+    let second_closed = curve_is_closed(second, tolerance)?;
+    polycurve.closed = first_closed && second_closed;
+    Ok(Curve::PolyCurve(polycurve))
 }
 
 /* ───────────────────────────── extend ───────────────────────────── */

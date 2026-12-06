@@ -484,6 +484,8 @@ fn revolution_and_extrusion_profile_evaluation() {
         curve: geom_core::Curve::Nurbs(profile.clone()),
         axis_origin: Point3::ORIGIN,
         axis_direction: Vec3::Z,
+        u_domain: None,
+        v_domain: None,
     });
     // 轮廓在 z 轴上，旋转退化为线段；面积应为 0。
     let point = geom_nurbs::evaluate_surface(&revolution, 0.7, 0.5).unwrap();
@@ -492,6 +494,8 @@ fn revolution_and_extrusion_profile_evaluation() {
     let extrusion = Surface::Extrusion(ExtrusionSurface {
         profile: geom_core::Curve::Nurbs(profile),
         vector: Vec3::new(2.0, 0.0, 0.0),
+        u_domain: None,
+        v_domain: None,
     });
     let point = geom_nurbs::evaluate_surface(&extrusion, 0.5, 0.5).unwrap();
     assert!((point - Point3::new(1.0, 0.0, 2.0)).length() < 1e-12);

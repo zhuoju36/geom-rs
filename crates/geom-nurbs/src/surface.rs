@@ -7,7 +7,7 @@
 //! - 面积：在参数域上对 `|S_u × S_v|` 做自适应 Gauss 积分；裁剪区域由调用方
 //!   给参数矩形（M2-A 不在这里做环内判定）。
 
-use std::f64::consts::{FRAC_PI_2, TAU};
+use std::f64::consts::TAU;
 
 use geom_core::math::{Point3, Vec3};
 use geom_core::surface::{NurbsSurface, Surface};
@@ -25,46 +25,64 @@ pub struct SurfacePartials {
 }
 
 /// 曲面的自然参数域；无界方向返回 `None`。
+///
+/// R7 起委托给 [`Surface::natural_domain`]（geom-core），保证“查询/求值/3dm IO”
+/// 三处只有一个域定义；旋转/拉伸曲面的显式 `uDomain`/`vDomain` 优先。
 pub fn surface_domain(surface: &Surface) -> Option<([f64; 2], [f64; 2])> {
-    match surface {
-        Surface::Plane(_) => None,
-        Surface::Cylinder(_) => Some(([0.0, TAU], [f64::NEG_INFINITY, f64::INFINITY])),
-        Surface::Cone(_) => Some(([0.0, TAU], [f64::NEG_INFINITY, f64::INFINITY])),
-        Surface::Sphere(_) => Some(([0.0, TAU], [-FRAC_PI_2, FRAC_PI_2])),
-        Surface::Torus(_) => Some(([0.0, TAU], [0.0, TAU])),
-        Surface::Nurbs(nurbs) => Some((
-            [
-                *nurbs.knots_u.get(nurbs.degree_u)?,
-                *nurbs.knots_u.get(nurbs.control_points.len())?,
-            ],
-            [
-                *nurbs.knots_v.get(nurbs.degree_v)?,
-                *nurbs
-                    .knots_v
-                    .get(nurbs.control_points.first().map_or(0, Vec::len))?,
-            ],
-        )),
-        Surface::Revolution(revolution) => Some((
-            [0.0, TAU],
-            crate::curve::any_domain(&revolution.curve).unwrap_or([0.0, 1.0]),
-        )),
-        Surface::Extrusion(extrusion) => Some((
-            [f64::NEG_INFINITY, f64::INFINITY],
-            crate::curve::any_domain(&extrusion.profile).unwrap_or([0.0, 1.0]),
-        )),
-    }
+    surface.natural_domain()
 }
 
 /// 曲面 u/v 是否周期。
 pub fn is_periodic(surface: &Surface) -> (bool, bool) {
-    match surface {
-        Surface::Plane(_) => (false, false),
-        Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) => (true, false),
-        Surface::Torus(_) => (true, true),
-        Surface::Nurbs(nurbs) => (nurbs.periodic_u, nurbs.periodic_v),
-        Surface::Revolution(_) => (true, false),
-        Surface::Extrusion(_) => (false, false),
+    surface.periodic()
+}
+
+/// 参数仿射映射：把 `value` 从 `from` 区间线性映射到 `to` 区间。
+///
+/// 只用于旋转/拉伸曲面的“显式域 → 内在参数”换算；`from` 无界或长度为 0 时
+/// 原样返回（调用方保持 M0 的“u 就是比例”行为）。
+fn map_parameter(value: f64, from: [f64; 2], to: [f64; 2]) -> f64 {
+    let span = from[1] - from[0];
+    if !span.is_finite() || span <= 0.0 {
+        return value;
     }
+    to[0] + (value - from[0]) * (to[1] - to[0]) / span
+}
+
+/// `d(内在参数)/d(显式域参数)`；无界域返回 1。
+fn map_scale(from: [f64; 2], to: [f64; 2]) -> f64 {
+    let span = from[1] - from[0];
+    if !span.is_finite() || span <= 0.0 {
+        return 1.0;
+    }
+    (to[1] - to[0]) / span
+}
+
+/// 旋转曲面的 u（显式域）→ 旋转角。
+fn revolution_angle(revolution: &geom_core::surface::RevolutionSurface, u: f64) -> f64 {
+    map_parameter(u, revolution.u_domain.unwrap_or([0.0, TAU]), [0.0, TAU])
+}
+
+/// 旋转曲面的 v（显式域）→ 轮廓曲线参数。
+fn revolution_profile_parameter(revolution: &geom_core::surface::RevolutionSurface, v: f64) -> f64 {
+    let natural = crate::curve::any_domain(&revolution.curve).unwrap_or([0.0, 1.0]);
+    let domain = revolution.v_domain.unwrap_or(natural);
+    map_parameter(v, domain, natural)
+}
+
+/// 拉伸曲面的 u（显式域）→ 沿 `vector` 的比例。
+fn extrusion_fraction(extrusion: &geom_core::surface::ExtrusionSurface, u: f64) -> f64 {
+    match extrusion.u_domain {
+        Some(domain) => map_parameter(u, domain, [0.0, 1.0]),
+        None => u,
+    }
+}
+
+/// 拉伸曲面的 v（显式域）→ 轮廓曲线参数。
+fn extrusion_profile_parameter(extrusion: &geom_core::surface::ExtrusionSurface, v: f64) -> f64 {
+    let natural = crate::curve::any_domain(&extrusion.profile).unwrap_or([0.0, 1.0]);
+    let domain = extrusion.v_domain.unwrap_or(natural);
+    map_parameter(v, domain, natural)
 }
 
 fn wrap_or_clamp(value: f64, range: [f64; 2], periodic: bool) -> f64 {
@@ -134,13 +152,16 @@ pub fn evaluate_surface(surface: &Surface, u: f64, v: f64) -> NurbsResult<Point3
         Surface::Nurbs(nurbs) => nurbs_surface_evaluate(nurbs, u, v),
         Surface::Revolution(revolution) => {
             let axis = unit(revolution.axis_direction, "revolution.axisDirection")?;
-            let profile = crate::curve::evaluate_any(&revolution.curve, v)?;
-            let rotated = rotate_around_axis(profile - revolution.axis_origin, axis, u);
+            let angle = revolution_angle(revolution, u);
+            let profile_parameter = revolution_profile_parameter(revolution, v);
+            let profile = crate::curve::evaluate_any(&revolution.curve, profile_parameter)?;
+            let rotated = rotate_around_axis(profile - revolution.axis_origin, axis, angle);
             Ok(revolution.axis_origin + rotated)
         }
         Surface::Extrusion(extrusion) => {
-            let point = crate::curve::evaluate_any(&extrusion.profile, v)?;
-            Ok(point + extrusion.vector * u)
+            let profile_parameter = extrusion_profile_parameter(extrusion, v);
+            let point = crate::curve::evaluate_any(&extrusion.profile, profile_parameter)?;
+            Ok(point + extrusion.vector * extrusion_fraction(extrusion, u))
         }
     }
 }
@@ -214,25 +235,37 @@ pub fn surface_derivatives(surface: &Surface, u: f64, v: f64) -> NurbsResult<Sur
         Surface::Nurbs(nurbs) => nurbs_surface_partials(nurbs, u, v),
         Surface::Revolution(revolution) => {
             let axis = unit(revolution.axis_direction, "revolution.axisDirection")?;
-            let profile_parameter = v;
+            let angle = revolution_angle(revolution, u);
+            let profile_parameter = revolution_profile_parameter(revolution, v);
             let profile = crate::curve::evaluate_any(&revolution.curve, profile_parameter)?;
             let profile_derivative =
                 crate::curve::tangent_any(&revolution.curve, profile_parameter)?;
             let relative = profile - revolution.axis_origin;
-            let rotated = rotate_around_axis(relative, axis, u);
-            let rotated_derivative = rotate_around_axis(profile_derivative, axis, u);
+            let rotated = rotate_around_axis(relative, axis, angle);
+            let rotated_derivative = rotate_around_axis(profile_derivative, axis, angle);
+            // 显式 u/v 域 → 内在角/轮廓参数 的链式缩放。
+            let u_scale = map_scale(revolution.u_domain.unwrap_or([0.0, TAU]), [0.0, TAU]);
+            let natural = crate::curve::any_domain(&revolution.curve).unwrap_or([0.0, 1.0]);
+            let v_scale = map_scale(revolution.v_domain.unwrap_or(natural), natural);
             Ok(SurfacePartials {
                 point: revolution.axis_origin + rotated,
-                du: axis.cross(rotated),
-                dv: rotated_derivative,
+                du: axis.cross(rotated) * u_scale,
+                dv: rotated_derivative * v_scale,
             })
         }
         Surface::Extrusion(extrusion) => {
-            let profile = crate::curve::evaluate_any(&extrusion.profile, v)?;
+            let profile_parameter = extrusion_profile_parameter(extrusion, v);
+            let profile = crate::curve::evaluate_any(&extrusion.profile, profile_parameter)?;
+            let natural = crate::curve::any_domain(&extrusion.profile).unwrap_or([0.0, 1.0]);
+            let v_scale = map_scale(extrusion.v_domain.unwrap_or(natural), natural);
+            let u_scale = match extrusion.u_domain {
+                Some(domain) => map_scale(domain, [0.0, 1.0]),
+                None => 1.0,
+            };
             Ok(SurfacePartials {
-                point: profile + extrusion.vector * u,
-                du: extrusion.vector,
-                dv: crate::curve::tangent_any(&extrusion.profile, v)?,
+                point: profile + extrusion.vector * extrusion_fraction(extrusion, u),
+                du: extrusion.vector * u_scale,
+                dv: crate::curve::tangent_any(&extrusion.profile, profile_parameter)? * v_scale,
             })
         }
     }

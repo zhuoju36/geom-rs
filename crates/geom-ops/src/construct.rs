@@ -722,6 +722,8 @@ fn build_extrude(profile: &Curve, vector: Vec3, solid: bool) -> OpsResult<Brep> 
     let surface = builder.add_surface(Surface::Extrusion(ExtrusionSurface {
         profile: profile.clone(),
         vector,
+        u_domain: None,
+        v_domain: None,
     }));
 
     // 四条 3D 边界：profile、平移 profile、两条纵向直边（闭合时共用一条）。
@@ -995,6 +997,8 @@ fn build_revolve(
         curve: profile.clone(),
         axis_origin,
         axis_direction: axis,
+        u_domain: None,
+        v_domain: None,
     }));
 
     // 顶点：profile 两端（闭合时共用一个）+ 旋转后的对应端点。

@@ -248,17 +248,27 @@ fn import_faces_only(line: &ThreeDmLine) -> Result<ImportedBrep, ThreeDmError> {
                     end: trim_dto.end.map(Point3::from_array),
                 };
                 if let Some(curve_value) = &trim_dto.curve_2d {
-                    let curve = parse_curve(curve_value, &format!("{trim_path}.curve2d"), 2)?;
-                    trim.curve_2d = Some(brep.curves.len());
+                    let (curve, source_domain) =
+                        parse_curve_with_source(curve_value, &format!("{trim_path}.curve2d"), 2)?;
+                    let curve_index = brep.curves.len();
+                    trim.curve_2d = Some(curve_index);
                     brep.curves.push(curve);
+                    if let Some(source) = source_domain {
+                        brep.set_curve_source_domain(curve_index, source);
+                    }
                 }
                 if let Some(curve_value) = &trim_dto.curve_3d {
-                    let curve = parse_curve(curve_value, &format!("{trim_path}.edge3d"), 3)?;
+                    let (curve, source_domain) =
+                        parse_curve_with_source(curve_value, &format!("{trim_path}.edge3d"), 3)?;
                     // trim 在 loop 里的 3D 方向由 sidecar 编码在 edge3d.reversed 中；
                     // 中性层同时把该方向记到 trim.reversed，便于消费方无需看曲线。
                     trim.reversed = curve.reversed();
-                    trim.curve_3d = Some(brep.curves.len());
+                    let curve_index = brep.curves.len();
+                    trim.curve_3d = Some(curve_index);
                     brep.curves.push(curve);
+                    if let Some(source) = source_domain {
+                        brep.set_curve_source_domain(curve_index, source);
+                    }
                 }
                 trim_indices.push(brep.trims.len());
                 brep.trims.push(trim);
@@ -291,6 +301,7 @@ fn import_faces_only(line: &ThreeDmLine) -> Result<ImportedBrep, ThreeDmError> {
 /// 的可读错误返回；`closed/solid` 与 shells 的一致性等语义问题交给
 /// [`Brep::validate`]（解析与几何校验分离）。
 fn import_topology(topology: &Value, warnings: &[String]) -> Result<ImportedBrep, ThreeDmError> {
+    let mut warnings = warnings.to_vec();
     let dto: ThreeDmTopology = from_value(topology, "topology")?;
     let mut brep = Brep::new(DEFAULT_MODEL_TOLERANCE);
     brep.flags.topology_complete = true;
@@ -423,7 +434,7 @@ fn import_topology(topology: &Value, warnings: &[String]) -> Result<ImportedBrep
         .iter()
         .map(|parsed| match parsed {
             ParsedCurve::Nurbs { typed, .. } => u8::from(typed.is_some()),
-            ParsedCurve::Typed(_) => 2,
+            ParsedCurve::Typed { .. } => 2,
         })
         .collect();
     for value in &dto.edges {
@@ -436,17 +447,44 @@ fn import_topology(topology: &Value, warnings: &[String]) -> Result<ImportedBrep
             curve_mode[value.curve] = 0;
         }
     }
+    let mut typed_source_mismatch = 0usize;
     for (index, parsed) in parsed_curves.into_iter().enumerate() {
-        brep.curves.push(match parsed {
-            ParsedCurve::Typed(curve) => curve,
-            ParsedCurve::Nurbs { nurbs, typed } => {
+        let (curve, source_domain, is_typed) = match parsed {
+            ParsedCurve::Typed {
+                curve,
+                source_domain,
+            } => (curve, source_domain, true),
+            ParsedCurve::Nurbs {
+                nurbs,
+                typed,
+                source_domain,
+            } => {
                 if curve_mode[index] == 1 {
-                    typed.unwrap_or(nurbs)
+                    (typed.unwrap_or(nurbs), source_domain, true)
                 } else {
-                    nurbs
+                    (nurbs, None, false)
                 }
             }
-        });
+        };
+        let curve_index = brep.curves.len();
+        if is_typed {
+            if let Some(source) = source_domain {
+                if !source_domain_matches_natural(&curve, source) {
+                    typed_source_mismatch += 1;
+                }
+                brep.curves.push(curve);
+                brep.set_curve_source_domain(curve_index, source);
+            } else {
+                brep.curves.push(curve);
+            }
+        } else {
+            brep.curves.push(curve);
+        }
+    }
+    if typed_source_mismatch > 0 {
+        warnings.push(format!(
+            "有 {typed_source_mismatch} 条类型化曲线的源参数域与类型自然域不同：             中性层按类型自然域求值、并在 curveAttributes.sourceDomain 记录源域，             3dm 回写保留 sourceDomain"
+        ));
     }
     // edge.domain 切到与曲线一致的参数域（NURBS → typed 时换成 typedDomain）。
     // dto.edges 与 brep.edges 同序（上面按数组顺序 push）。
@@ -470,9 +508,16 @@ fn import_topology(topology: &Value, warnings: &[String]) -> Result<ImportedBrep
             end: None,
         };
         if let Some(curve_value) = &value.curve_2d {
-            let curve = parse_curve(curve_value, &format!("{path}.curve2d"), 2)?;
-            trim.curve_2d = Some(brep.curves.len());
-            brep.curves.push(curve);
+            let (curve, source_domain) =
+                parse_curve_with_source(curve_value, &format!("{path}.curve2d"), 2)?;
+            let curve_index = brep.curves.len();
+            trim.curve_2d = Some(curve_index);
+            if let Some(source) = source_domain {
+                brep.curves.push(curve);
+                brep.set_curve_source_domain(curve_index, source);
+            } else {
+                brep.curves.push(curve);
+            }
         }
         if let Some(curve_index) = value.curve_3d {
             if curve_index >= dto.curves.len() {
@@ -632,7 +677,7 @@ fn import_topology(topology: &Value, warnings: &[String]) -> Result<ImportedBrep
 
     Ok(ImportedBrep {
         brep,
-        warnings: warnings.to_vec(),
+        warnings,
         gaps: Vec::new(),
     })
 }
@@ -791,7 +836,12 @@ fn legacy_faces_value(brep: &Brep) -> Result<Vec<Value>, ThreeDmError> {
                     })?;
                     trim_object.insert(
                         "curve2d".to_string(),
-                        curve_to_value(curve, 2, &format!("{trim_path}.curve2d"))?,
+                        curve_to_value_with_source(
+                            curve,
+                            brep.curve_source_domain(index),
+                            2,
+                            &format!("{trim_path}.curve2d"),
+                        )?,
                     );
                 }
                 if let Some(index) = trim.curve_3d {
@@ -807,7 +857,12 @@ fn legacy_faces_value(brep: &Brep) -> Result<Vec<Value>, ThreeDmError> {
                     })?;
                     // 3D 边曲线在 loop 中的方向以 Trim.reversed 为准；sidecar
                     // 的 edge3d.reversed 正是这个方向。
-                    let mut curve_value = curve_to_value(curve, 3, &format!("{trim_path}.edge3d"))?;
+                    let mut curve_value = curve_to_value_with_source(
+                        curve,
+                        brep.curve_source_domain(index),
+                        3,
+                        &format!("{trim_path}.edge3d"),
+                    )?;
                     if let Some(object) = curve_value.as_object_mut() {
                         object.insert("reversed".to_string(), json!(trim.reversed));
                         // 完整拓扑行：edge 可能只用了曲线的一段，把 domain 收窄到
@@ -907,8 +962,9 @@ fn topology_value(brep: &Brep) -> Result<Value, ThreeDmError> {
 
     let mut curves = Vec::with_capacity(curve_order.len());
     for (index, curve_index) in curve_order.iter().enumerate() {
-        curves.push(curve_to_value(
+        curves.push(curve_to_value_with_source(
             &brep.curves[*curve_index],
+            brep.curve_source_domain(*curve_index),
             3,
             &format!("topology.curves[{index}]"),
         )?);
@@ -964,7 +1020,12 @@ fn topology_value(brep: &Brep) -> Result<Value, ThreeDmError> {
                 })?;
                 object.insert(
                     "curve2d".to_string(),
-                    curve_to_value(curve, 2, &format!("{path}.curve2d"))?,
+                    curve_to_value_with_source(
+                        curve,
+                        brep.curve_source_domain(curve_index),
+                        2,
+                        &format!("{path}.curve2d"),
+                    )?,
                 );
             }
             None => {
@@ -1154,15 +1215,22 @@ fn parse_surface(value: &Value, path: &str) -> Result<Surface, ThreeDmError> {
                 curve,
                 axis_origin: Point3::from_array(dto.axis.origin),
                 axis_direction: Vec3::from_array(dto.axis.direction),
+                u_domain: validate_optional_domain(dto.domain_u, path, "domainU")?,
+                v_domain: validate_optional_domain(dto.domain_v, path, "domainV")?,
             }))
         }
         "extrusion" => {
             let dto: ThreeDmExtrusion = from_value(value, path)?;
             let profile_path = format!("{path}.profile");
             let profile = parse_curve(&dto.profile, &profile_path, 3)?;
+            // 参数方向约定：ON_Extrusion 的 u 是**轮廓参数**、v 是**路径参数**；
+            // 中性 `ExtrusionSurface` 是 u = 沿 vector 的比例、v = 轮廓参数。
+            // 所以 3dm 的 domainU → 中性 v_domain，3dm 的 domainV → 中性 u_domain。
             Ok(Surface::Extrusion(ExtrusionSurface {
                 profile,
                 vector: Vec3::from_array(dto.vector),
+                u_domain: validate_optional_domain(dto.domain_v, path, "domainV")?,
+                v_domain: validate_optional_domain(dto.domain_u, path, "domainU")?,
             }))
         }
         other => Err(ThreeDmError::UnsupportedSurface {
@@ -1170,6 +1238,60 @@ fn parse_surface(value: &Value, path: &str) -> Result<Surface, ThreeDmError> {
             path: path.to_string(),
         }),
     }
+}
+
+/// 校验可选的曲面参数域：有限、递增。
+fn validate_optional_domain(
+    domain: Option<[f64; 2]>,
+    path: &str,
+    field: &'static str,
+) -> Result<Option<[f64; 2]>, ThreeDmError> {
+    match domain {
+        Some(domain) if domain[0].is_finite() && domain[1].is_finite() && domain[1] > domain[0] => {
+            Ok(Some(domain))
+        }
+        Some(domain) => Err(ThreeDmError::invalid(
+            "surface.domain-invalid",
+            format!("{path}.{field}"),
+            format!(
+                "曲面参数域必须是有限且递增的区间，实际为 [{}, {}]",
+                domain[0], domain[1]
+            ),
+        )),
+        None => Ok(None),
+    }
+}
+
+/// 显式曲面域必须与结点展开后的域一致（曲面没有“按域裁剪”的语义）。
+fn check_surface_domain(
+    provided: Option<[f64; 2]>,
+    expected: [f64; 2],
+    path: &str,
+    field: &str,
+) -> Result<(), ThreeDmError> {
+    let Some(provided) = provided else {
+        return Ok(());
+    };
+    let scale = expected[0]
+        .abs()
+        .max(expected[1].abs())
+        .max(provided[0].abs())
+        .max(provided[1].abs())
+        .max(1.0);
+    let tolerance = 1e-9 * scale;
+    if (provided[0] - expected[0]).abs() > tolerance
+        || (provided[1] - expected[1]).abs() > tolerance
+    {
+        return Err(ThreeDmError::invalid(
+            "surface.domain-mismatch",
+            format!("{path}.{field}"),
+            format!(
+                "显式参数域 [{}, {}] 与结点域 [{}, {}] 不一致",
+                provided[0], provided[1], expected[0], expected[1]
+            ),
+        ));
+    }
+    Ok(())
 }
 
 fn parse_nurbs_surface(dto: ThreeDmNurbsSurface, path: &str) -> Result<NurbsSurface, ThreeDmError> {
@@ -1272,6 +1394,12 @@ fn parse_nurbs_surface(dto: ThreeDmNurbsSurface, path: &str) -> Result<NurbsSurf
         ));
     }
 
+    // R7：显式 domainU/V 必须与结点域一致；periodicU/V 由契约显式携带。
+    let domain_u = [knots_u[dto.degree_u], knots_u[rows]];
+    let domain_v = [knots_v[dto.degree_v], knots_v[columns]];
+    check_surface_domain(dto.domain_u, domain_u, path, "domainU")?;
+    check_surface_domain(dto.domain_v, domain_v, path, "domainV")?;
+
     Ok(NurbsSurface {
         degree_u: dto.degree_u,
         degree_v: dto.degree_v,
@@ -1280,8 +1408,8 @@ fn parse_nurbs_surface(dto: ThreeDmNurbsSurface, path: &str) -> Result<NurbsSurf
         control_points,
         weights,
         rational,
-        periodic_u: false,
-        periodic_v: false,
+        periodic_u: dto.periodic_u.unwrap_or(false),
+        periodic_v: dto.periodic_v.unwrap_or(false),
     })
 }
 
@@ -1573,13 +1701,58 @@ fn typed_curve_from_object(
 /// - geom-core 自己回写的 `kind:"line"|"polyline"|"arc"|"ellipse"`（typed-only，
 ///   没有 NURBS 字段；`edge.domain` 已经是类型自然参数域）。
 enum ParsedCurve {
-    /// NURBS 表示 + 可能存在的 typed 替身（带 `typedDomain` 时才能切换）。
-    Nurbs { nurbs: Curve, typed: Option<Curve> },
+    /// NURBS 表示 + 可能存在的 typed 替身（带 `typedDomain` 时才能切换）；
+    /// `source_domain` 记录类型化曲线的源参数域（R7）。
+    Nurbs {
+        nurbs: Curve,
+        typed: Option<Curve>,
+        source_domain: Option<[f64; 2]>,
+    },
     /// 直接就是类型化曲线；参数域已经是类型自然域，不再有 NURBS 兜底。
-    Typed(Curve),
+    Typed {
+        curve: Curve,
+        source_domain: Option<[f64; 2]>,
+    },
 }
 
-/// 解析一条曲线：NURBS 表示（权威） + 可选的类型化表示。
+/// 解析 3dm 曲线对象的 `sourceDomain`（可选；有限、递增）。
+fn parse_source_domain(value: &Value, path: &str) -> Result<Option<[f64; 2]>, ThreeDmError> {
+    let Some(source) = value.get("sourceDomain") else {
+        return Ok(None);
+    };
+    if source.is_null() {
+        return Ok(None);
+    }
+    let domain: [f64; 2] = from_value(source, &format!("{path}.sourceDomain"))?;
+    if !domain[0].is_finite() || !domain[1].is_finite() || domain[1] <= domain[0] {
+        return Err(ThreeDmError::invalid(
+            "curve.source-domain",
+            format!("{path}.sourceDomain"),
+            format!(
+                "sourceDomain 必须是有限且递增的区间，实际为 [{}, {}]",
+                domain[0], domain[1]
+            ),
+        ));
+    }
+    Ok(Some(domain))
+}
+
+/// 类型化曲线的源参数域是否就是它的类型自然域（差一个仿射刻度也算“不同”）。
+fn source_domain_matches_natural(curve: &Curve, source: [f64; 2]) -> bool {
+    let Some(natural) = curve.domain() else {
+        return false;
+    };
+    let scale = source[0]
+        .abs()
+        .max(source[1].abs())
+        .max(natural[0].abs())
+        .max(natural[1].abs())
+        .max(1.0);
+    let tolerance = 1e-9 * scale;
+    (source[0] - natural[0]).abs() <= tolerance && (source[1] - natural[1]).abs() <= tolerance
+}
+
+/// 解析一条曲线：NURBS 表示（权威） + 可选的类型化表示 + 可选源参数域。
 fn parse_curve_pair(
     value: &Value,
     path: &str,
@@ -1609,8 +1782,12 @@ fn parse_curve_pair(
             reversed,
         };
         let typed = typed_curve_from_object(object, kind, path, dimension, &dto)?;
+        let source_domain = parse_source_domain(value, path)?;
         return Ok(match typed {
-            Some(curve) => ParsedCurve::Typed(curve),
+            Some(curve) => ParsedCurve::Typed {
+                curve,
+                source_domain,
+            },
             None => {
                 return Err(ThreeDmError::invalid(
                     "curve.typed-invalid",
@@ -1703,6 +1880,18 @@ fn parse_curve_pair(
         }
     }
 
+    // R7：类型化曲线的源参数域。显式 `sourceDomain` 优先；否则用 3dm 的
+    // `domain`（sidecar 对整条曲线给的就是结点域）。只在使用 typed 替身时保留，
+    // 退回 NURBS 时域由结点本身表达。
+    let source_domain = match parse_source_domain(value, path)? {
+        Some(domain) => Some(domain),
+        None => dto.domain.or_else(|| {
+            knots
+                .get(dto.degree)
+                .zip(knots.get(control_count))
+                .map(|(start, end)| [*start, *end])
+        }),
+    };
     let nurbs = Curve::Nurbs(NurbsCurve {
         reversed: dto.reversed,
         degree: dto.degree,
@@ -1714,15 +1903,38 @@ fn parse_curve_pair(
         periodic: false,
     });
     let typed = typed_curve_from_value(value, path, dimension, &dto, &knots, control_count)?;
-    Ok(ParsedCurve::Nurbs { nurbs, typed })
+    Ok(ParsedCurve::Nurbs {
+        nurbs,
+        typed,
+        source_domain,
+    })
 }
 
 /// 解析一条曲线：优先用 typed 字段构建 `Line`/`Arc`/`Ellipse`/`Polyline`，
 /// 无 typed（或缺字段/非法/只用了子区间）时回退 NURBS。
 fn parse_curve(value: &Value, path: &str, dimension: usize) -> Result<Curve, ThreeDmError> {
+    Ok(parse_curve_with_source(value, path, dimension)?.0)
+}
+
+/// 解析一条曲线 + 它的源参数域（类型化曲线才有意义）。
+fn parse_curve_with_source(
+    value: &Value,
+    path: &str,
+    dimension: usize,
+) -> Result<(Curve, Option<[f64; 2]>), ThreeDmError> {
     Ok(match parse_curve_pair(value, path, dimension)? {
-        ParsedCurve::Nurbs { nurbs, typed } => typed.unwrap_or(nurbs),
-        ParsedCurve::Typed(curve) => curve,
+        ParsedCurve::Nurbs {
+            nurbs,
+            typed,
+            source_domain,
+        } => match typed {
+            Some(typed) => (typed, source_domain),
+            None => (nurbs, None),
+        },
+        ParsedCurve::Typed {
+            curve,
+            source_domain,
+        } => (curve, source_domain),
     })
 }
 
@@ -1759,6 +1971,13 @@ fn expand_knots(
     Ok(expanded)
 }
 
+/// 把有限参数域写进 JSON 对象；无界方向不写（JSON 没有 ±∞）。
+fn insert_finite_domain(object: &mut serde_json::Map<String, Value>, key: &str, domain: [f64; 2]) {
+    if domain[0].is_finite() && domain[1].is_finite() {
+        object.insert(key.to_string(), json!([domain[0], domain[1]]));
+    }
+}
+
 fn surface_to_value(surface: &Surface, path: &str) -> Result<Value, ThreeDmError> {
     match surface {
         Surface::Plane(plane) => Ok(json!({
@@ -1768,27 +1987,53 @@ fn surface_to_value(surface: &Surface, path: &str) -> Result<Value, ThreeDmError
             "xAxis": [plane.x_axis.x, plane.x_axis.y, plane.x_axis.z],
         })),
         Surface::Nurbs(nurbs) => nurbs_surface_to_value(nurbs, path),
-        Surface::Revolution(revolution) => Ok(json!({
-            "kind": "revolution",
-            "curve": curve_to_value(&revolution.curve, 3, &format!("{path}.curve"))?,
-            "axis": {
-                "origin": point3_value(revolution.axis_origin),
-                "direction": [
-                    revolution.axis_direction.x,
-                    revolution.axis_direction.y,
-                    revolution.axis_direction.z
-                ],
-            },
-        })),
-        Surface::Extrusion(extrusion) => Ok(json!({
-            "kind": "extrusion",
-            "profile": curve_to_value(&extrusion.profile, 3, &format!("{path}.profile"))?,
-            "vector": [
-                extrusion.vector.x,
-                extrusion.vector.y,
-                extrusion.vector.z
-            ],
-        })),
+        Surface::Revolution(revolution) => {
+            let mut object = serde_json::Map::new();
+            object.insert("kind".to_string(), json!("revolution"));
+            object.insert(
+                "curve".to_string(),
+                curve_to_value(&revolution.curve, 3, &format!("{path}.curve"))?,
+            );
+            object.insert(
+                "axis".to_string(),
+                json!({
+                    "origin": point3_value(revolution.axis_origin),
+                    "direction": [
+                        revolution.axis_direction.x,
+                        revolution.axis_direction.y,
+                        revolution.axis_direction.z
+                    ],
+                }),
+            );
+            // R7：显式 u/v 域 + 周期/接缝（旋转曲面 u 天然周期）。
+            let natural = surface.natural_domain().expect("revolution 域可求");
+            insert_finite_domain(&mut object, "domainU", natural.0);
+            insert_finite_domain(&mut object, "domainV", natural.1);
+            object.insert("periodicU".to_string(), json!(true));
+            object.insert("periodicV".to_string(), json!(false));
+            object.insert("seamU".to_string(), json!(natural.0[0]));
+            Ok(Value::Object(object))
+        }
+        Surface::Extrusion(extrusion) => {
+            let mut object = serde_json::Map::new();
+            object.insert("kind".to_string(), json!("extrusion"));
+            object.insert(
+                "profile".to_string(),
+                curve_to_value(&extrusion.profile, 3, &format!("{path}.profile"))?,
+            );
+            object.insert(
+                "vector".to_string(),
+                json!([extrusion.vector.x, extrusion.vector.y, extrusion.vector.z]),
+            );
+            // 3dm 的 u = 轮廓参数（中性 v），v = 路径参数（中性 u）；
+            // 路径域无界时不写（3dm 只表达有限路径）。
+            let natural = surface.natural_domain().expect("extrusion 域可求");
+            insert_finite_domain(&mut object, "domainU", natural.1);
+            insert_finite_domain(&mut object, "domainV", natural.0);
+            object.insert("periodicU".to_string(), json!(false));
+            object.insert("periodicV".to_string(), json!(false));
+            Ok(Value::Object(object))
+        }
         other => Err(ThreeDmError::UnsupportedSurface {
             kind: other.kind().to_string(),
             path: path.to_string(),
@@ -1894,6 +2139,20 @@ fn nurbs_surface_to_value(nurbs: &NurbsSurface, path: &str) -> Result<Value, Thr
     object.insert("multiplicitiesU".to_string(), json!(multiplicities_u));
     object.insert("knotsV".to_string(), json!(knots_v));
     object.insert("multiplicitiesV".to_string(), json!(multiplicities_v));
+    // R7：显式 u/v 域 + 周期/接缝。NURBS 的域来自结点，这里冗余输出一份，
+    // 消费方（含 sidecar 回写）可以不做“从结点反推域”的二次解释。
+    if let Some((u, v)) = nurbs.knot_domain() {
+        insert_finite_domain(&mut object, "domainU", u);
+        insert_finite_domain(&mut object, "domainV", v);
+        object.insert("periodicU".to_string(), json!(nurbs.periodic_u));
+        object.insert("periodicV".to_string(), json!(nurbs.periodic_v));
+        if nurbs.periodic_u {
+            object.insert("seamU".to_string(), json!(u[0]));
+        }
+        if nurbs.periodic_v {
+            object.insert("seamV".to_string(), json!(v[0]));
+        }
+    }
     Ok(Value::Object(object))
 }
 
@@ -1914,8 +2173,18 @@ fn typed_vector_value(vector: Vec3, two_dimensional: bool) -> Value {
     }
 }
 
+/// 类型化曲线的 `sourceDomain`：显式记录优先，否则用类型自然域（线/折线 `[0,1]`、
+/// 圆弧/椭圆角度区间）。这是 3dm 契约里 typed 曲线的**可选加法字段**。
+fn insert_source_domain(object: &mut serde_json::Map<String, Value>, domain: [f64; 2]) {
+    object.insert("sourceDomain".to_string(), json!([domain[0], domain[1]]));
+}
+
 /// `kind:"line"` 的写回形态。
-fn typed_line_to_value(line: &LineCurve, two_dimensional: bool) -> Result<Value, ThreeDmError> {
+fn typed_line_to_value(
+    line: &LineCurve,
+    two_dimensional: bool,
+    source_domain: Option<[f64; 2]>,
+) -> Result<Value, ThreeDmError> {
     ensure_finite_point(line.start, "curve.start")?;
     ensure_finite_point(line.end, "curve.end")?;
     let mut object = serde_json::Map::new();
@@ -1928,6 +2197,7 @@ fn typed_line_to_value(line: &LineCurve, two_dimensional: bool) -> Result<Value,
             "end": typed_point_value(line.end, two_dimensional),
         }),
     );
+    insert_source_domain(&mut object, source_domain.unwrap_or([0.0, 1.0]));
     Ok(Value::Object(object))
 }
 
@@ -1935,6 +2205,7 @@ fn typed_line_to_value(line: &LineCurve, two_dimensional: bool) -> Result<Value,
 fn typed_polyline_to_value(
     polyline: &PolylineCurve,
     two_dimensional: bool,
+    source_domain: Option<[f64; 2]>,
 ) -> Result<Value, ThreeDmError> {
     if polyline.points.len() < 2 {
         return Err(ThreeDmError::invalid(
@@ -1955,11 +2226,16 @@ fn typed_polyline_to_value(
         "typedCurve".to_string(),
         json!({ "points": points, "closed": polyline.closed }),
     );
+    insert_source_domain(&mut object, source_domain.unwrap_or([0.0, 1.0]));
     Ok(Value::Object(object))
 }
 
 /// `kind:"arc"` 的写回形态（2D 时省略 normal，隐含 +Z）。
-fn typed_arc_to_value(arc: &ArcCurve, two_dimensional: bool) -> Result<Value, ThreeDmError> {
+fn typed_arc_to_value(
+    arc: &ArcCurve,
+    two_dimensional: bool,
+    source_domain: Option<[f64; 2]>,
+) -> Result<Value, ThreeDmError> {
     ensure_finite_point(arc.center, "curve.center")?;
     if arc.radius <= 0.0 || !arc.radius.is_finite() {
         return Err(ThreeDmError::invalid(
@@ -1994,6 +2270,10 @@ fn typed_arc_to_value(arc: &ArcCurve, two_dimensional: bool) -> Result<Value, Th
     object.insert("kind".to_string(), json!("arc"));
     object.insert("reversed".to_string(), json!(arc.reversed));
     object.insert("typedCurve".to_string(), Value::Object(typed));
+    insert_source_domain(
+        &mut object,
+        source_domain.unwrap_or([arc.start_angle, arc.end_angle]),
+    );
     Ok(Value::Object(object))
 }
 
@@ -2001,6 +2281,7 @@ fn typed_arc_to_value(arc: &ArcCurve, two_dimensional: bool) -> Result<Value, Th
 fn typed_ellipse_to_value(
     ellipse: &EllipseCurve,
     two_dimensional: bool,
+    source_domain: Option<[f64; 2]>,
 ) -> Result<Value, ThreeDmError> {
     ensure_finite_point(ellipse.center, "curve.center")?;
     if ellipse.major_radius <= 0.0
@@ -2043,16 +2324,39 @@ fn typed_ellipse_to_value(
     object.insert("kind".to_string(), json!("ellipse"));
     object.insert("reversed".to_string(), json!(ellipse.reversed));
     object.insert("typedCurve".to_string(), Value::Object(typed));
+    insert_source_domain(
+        &mut object,
+        source_domain.unwrap_or([ellipse.start_angle, ellipse.end_angle]),
+    );
     Ok(Value::Object(object))
 }
 
+/// 曲线 → 3dm JSON。
+///
+/// `source_domain` 是曲线级附加属性（[`crate::brep::CurveAttributes`]）里的
+/// 类型化曲线原始域；NURBS 由结点向量本身表达，忽略该参数。
 fn curve_to_value(curve: &Curve, dimension: usize, path: &str) -> Result<Value, ThreeDmError> {
+    curve_to_value_with_source(curve, None, dimension, path)
+}
+
+fn curve_to_value_with_source(
+    curve: &Curve,
+    source_domain: Option<[f64; 2]>,
+    dimension: usize,
+    path: &str,
+) -> Result<Value, ThreeDmError> {
     let two_dimensional = dimension == 2;
     match curve {
-        Curve::Line(line) => return typed_line_to_value(line, two_dimensional),
-        Curve::Polyline(polyline) => return typed_polyline_to_value(polyline, two_dimensional),
-        Curve::Arc(arc) => return typed_arc_to_value(arc, two_dimensional),
-        Curve::Ellipse(ellipse) => return typed_ellipse_to_value(ellipse, two_dimensional),
+        Curve::Line(line) => {
+            return typed_line_to_value(line, two_dimensional, source_domain);
+        }
+        Curve::Polyline(polyline) => {
+            return typed_polyline_to_value(polyline, two_dimensional, source_domain);
+        }
+        Curve::Arc(arc) => return typed_arc_to_value(arc, two_dimensional, source_domain),
+        Curve::Ellipse(ellipse) => {
+            return typed_ellipse_to_value(ellipse, two_dimensional, source_domain);
+        }
         Curve::Nurbs(_) => {}
         Curve::PolyCurve(_) => {
             // 复合曲线没有单条 NURBS 表示；3dm 写回通道不接受 polycurve。
@@ -2347,6 +2651,7 @@ struct ThreeDmCurve {
     knots: Vec<f64>,
     #[serde(default)]
     multiplicities: Vec<usize>,
+    /// 3dm 的曲线域（NURBS 参数空间；typed 曲线的原始参数域也在这里）。
     #[serde(default)]
     domain: Option<[f64; 2]>,
     #[serde(default)]
@@ -2372,12 +2677,25 @@ struct ThreeDmNurbsSurface {
     knots_v: Vec<f64>,
     #[serde(rename = "multiplicitiesV")]
     multiplicities_v: Vec<usize>,
+    /// R7：显式 u/v 参数域（必须与展开后的结点域一致）。
+    #[serde(rename = "domainU", default)]
+    domain_u: Option<[f64; 2]>,
+    #[serde(rename = "domainV", default)]
+    domain_v: Option<[f64; 2]>,
+    #[serde(rename = "periodicU", default)]
+    periodic_u: Option<bool>,
+    #[serde(rename = "periodicV", default)]
+    periodic_v: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
 struct ThreeDmRevolution {
     curve: Value,
     axis: ThreeDmAxis,
+    #[serde(rename = "domainU", default)]
+    domain_u: Option<[f64; 2]>,
+    #[serde(rename = "domainV", default)]
+    domain_v: Option<[f64; 2]>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2390,6 +2708,10 @@ struct ThreeDmAxis {
 struct ThreeDmExtrusion {
     profile: Value,
     vector: [f64; 3],
+    #[serde(rename = "domainU", default)]
+    domain_u: Option<[f64; 2]>,
+    #[serde(rename = "domainV", default)]
+    domain_v: Option<[f64; 2]>,
 }
 
 #[cfg(test)]
@@ -2926,5 +3248,179 @@ mod tests {
         });
         let error = to_three_dm_value(&brep).unwrap_err();
         assert!(matches!(error, ThreeDmError::UnsupportedTopology { .. }));
+    }
+
+    /* ───────────────── R7 参数域契约 ───────────────── */
+
+    /// 一条 NURBS-only 直线，参数域可以不是 [0,1]（结点域即权威域）。
+    fn shifted_line(start: [f64; 3], end: [f64; 3], a: f64, b: f64) -> Value {
+        json!({
+            "kind": "bspline",
+            "degree": 1,
+            "poles": [start, end],
+            "knots": [a, b],
+            "multiplicities": [2, 2],
+            "domain": [a, b],
+            "reversed": false,
+        })
+    }
+
+    #[test]
+    fn nurbs_curve_domain_roundtrips_exactly() {
+        let value = shifted_line([0.0, 0.0, 0.0], [2.0, 0.0, 0.0], 2.0, 5.0);
+        let curve = parse_curve(&value, "curves[0]", 3).unwrap();
+        assert_eq!(curve.domain(), Some([2.0, 5.0]), "NURBS 域来自结点");
+        let exported = curve_to_value(&curve, 3, "curves[0]").unwrap();
+        let reparsed = parse_curve(&exported, "curves[0]", 3).unwrap();
+        let before = curve.domain().unwrap();
+        let after = reparsed.domain().unwrap();
+        assert!((before[0] - after[0]).abs() == 0.0 && (before[1] - after[1]).abs() == 0.0);
+    }
+
+    #[test]
+    fn typed_curve_source_domain_roundtrips_and_is_recorded() {
+        // 源 NURBS 域 [2,5]，但 typed 线段自然域是 [0,1]：源域必须记进
+        // curveAttributes 并随回写以 sourceDomain 带回来。
+        let mut value = line_curve([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], true);
+        value["knots"] = json!([2.0, 5.0]);
+        value["multiplicities"] = json!([2, 2]);
+        value["domain"] = json!([2.0, 5.0]);
+        let imported = import_value(&square_with_curve(value)).expect("typed 方形应能导入");
+        assert!(matches!(imported.brep.curves[0], Curve::Line(_)));
+        assert_eq!(
+            imported.brep.curve_source_domain(0),
+            Some([2.0, 5.0]),
+            "typed 曲线的源域必须记录"
+        );
+        assert!(
+            imported
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("源参数域")),
+            "源域与类型自然域不同应给出聚合 warning：{:?}",
+            imported.warnings
+        );
+
+        let exported = to_three_dm_value(&imported.brep).expect("typed Brep 回写");
+        assert_eq!(
+            exported["topology"]["curves"][0]["sourceDomain"],
+            json!([2.0, 5.0]),
+            "回写必须带 sourceDomain"
+        );
+        let reimported = import_value(&exported).expect("sourceDomain 回写应能再读");
+        assert_eq!(reimported.brep.curve_source_domain(0), Some([2.0, 5.0]));
+        assert!(matches!(reimported.brep.curves[0], Curve::Line(_)));
+    }
+
+    /// 方形单面，但第一条 3D 曲线换成给定值（其余保持）。
+    fn square_with_curve(first_curve: Value) -> Value {
+        let mut value = square_brep(true);
+        value["topology"]["curves"][0] = first_curve;
+        value
+    }
+
+    #[test]
+    fn invalid_source_domain_is_rejected() {
+        let mut value = line_curve([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], false);
+        value["sourceDomain"] = json!([2.0, 2.0]);
+        let error = parse_curve(&value, "curves[0]", 3).unwrap_err();
+        assert!(matches!(
+            error,
+            ThreeDmError::Invalid {
+                code: "curve.source-domain",
+                ..
+            }
+        ));
+    }
+
+    fn nurbs_surface_value() -> Value {
+        json!({
+            "kind": "bspline",
+            "degreeU": 1,
+            "degreeV": 1,
+            "poles": [
+                [[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                [[1.0, 0.0, 0.0], [1.0, 1.0, 0.0]],
+            ],
+            "knotsU": [2.0, 5.0],
+            "multiplicitiesU": [2, 2],
+            "knotsV": [-1.0, 1.0],
+            "multiplicitiesV": [2, 2],
+            "domainU": [2.0, 5.0],
+            "domainV": [-1.0, 1.0],
+            "periodicU": false,
+            "periodicV": false,
+        })
+    }
+
+    #[test]
+    fn nurbs_surface_domain_roundtrips_exactly() {
+        let surface = parse_surface(&nurbs_surface_value(), "surfaces[0]").unwrap();
+        assert_eq!(
+            surface.natural_domain(),
+            Some(([2.0, 5.0], [-1.0, 1.0])),
+            "NURBS 曲面域必须来自结点"
+        );
+        let exported = surface_to_value(&surface, "surfaces[0]").unwrap();
+        assert_eq!(exported["domainU"], json!([2.0, 5.0]));
+        assert_eq!(exported["domainV"], json!([-1.0, 1.0]));
+        assert_eq!(exported["periodicU"], json!(false));
+        let reparsed = parse_surface(&exported, "surfaces[0]").unwrap();
+        assert_eq!(reparsed.natural_domain(), surface.natural_domain());
+    }
+
+    #[test]
+    fn surface_domain_mismatch_with_knots_is_rejected() {
+        let mut value = nurbs_surface_value();
+        value["domainU"] = json!([0.0, 1.0]);
+        let error = parse_surface(&value, "surfaces[0]").unwrap_err();
+        assert!(matches!(
+            error,
+            ThreeDmError::Invalid {
+                code: "surface.domain-mismatch",
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn revolution_and_extrusion_domains_roundtrip() {
+        let revolution = json!({
+            "kind": "revolution",
+            "curve": shifted_line([1.0, 0.0, 0.0], [1.0, 0.0, 3.0], 0.0, 1.0),
+            "axis": { "origin": [0.0, 0.0, 0.0], "direction": [0.0, 0.0, 1.0] },
+            "domainU": [0.0, 1.0],
+            "domainV": [0.0, 1.0],
+        });
+        let surface = parse_surface(&revolution, "surfaces[0]").unwrap();
+        assert_eq!(
+            surface.natural_domain(),
+            Some(([0.0, 1.0], [0.0, 1.0])),
+            "旋转曲面显式域应优先于默认 [0,2π]"
+        );
+        assert!(surface.periodic().0);
+        assert_eq!(surface.seam().0, Some(0.0));
+        let exported = surface_to_value(&surface, "surfaces[0]").unwrap();
+        assert_eq!(exported["domainU"], json!([0.0, 1.0]));
+        assert_eq!(exported["periodicU"], json!(true));
+        assert_eq!(exported["seamU"], json!(0.0));
+        let reparsed = parse_surface(&exported, "surfaces[0]").unwrap();
+        assert_eq!(reparsed.natural_domain(), surface.natural_domain());
+
+        let extrusion = json!({
+            "kind": "extrusion",
+            "profile": shifted_line([0.0, 0.0, 0.0], [0.0, 1.0, 0.0], 0.0, 1.0),
+            "vector": [2.0, 0.0, 0.0],
+            // 3dm 约定：u = 轮廓参数、v = 路径长度；中性层 u = 路径比例、v = 轮廓参数。
+            "domainU": [0.0, 1.0],
+            "domainV": [0.0, 2.0],
+        });
+        let surface = parse_surface(&extrusion, "surfaces[0]").unwrap();
+        assert_eq!(surface.natural_domain(), Some(([0.0, 2.0], [0.0, 1.0])));
+        let exported = surface_to_value(&surface, "surfaces[0]").unwrap();
+        assert_eq!(exported["domainU"], json!([0.0, 1.0]), "3dm u 仍是轮廓域");
+        assert_eq!(exported["domainV"], json!([0.0, 2.0]), "3dm v 仍是路径域");
+        let reparsed = parse_surface(&exported, "surfaces[0]").unwrap();
+        assert_eq!(reparsed.natural_domain(), surface.natural_domain());
     }
 }

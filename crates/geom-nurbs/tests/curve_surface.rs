@@ -354,6 +354,8 @@ fn line_revolution_surface_two_hits() {
         curve: profile,
         axis_origin: Point3::ORIGIN,
         axis_direction: Vec3::Z,
+        u_domain: None,
+        v_domain: None,
     });
     let curve = line_curve(Point3::new(-2.0, 0.0, 1.0), Point3::new(2.0, 0.0, 1.0));
     let hits = intersect_curve_surface(&curve, &surface, &options()).unwrap();
@@ -370,6 +372,8 @@ fn line_extrusion_surface_hits_in_parameter_domain() {
     let surface = Surface::Extrusion(ExtrusionSurface {
         profile,
         vector: Vec3::X,
+        u_domain: None,
+        v_domain: None,
     });
     let curve = line_curve(Point3::new(0.5, 0.5, -1.0), Point3::new(0.5, 0.5, 1.0));
     let hits = intersect_curve_surface(&curve, &surface, &options()).unwrap();

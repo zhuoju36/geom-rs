@@ -1230,6 +1230,8 @@ pub fn rail_revolve(
                 curve: profile.clone(),
                 axis_origin,
                 axis_direction: axis,
+                u_domain: None,
+                v_domain: None,
             })),
             domain,
         )

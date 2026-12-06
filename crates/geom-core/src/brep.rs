@@ -154,6 +154,24 @@ pub struct FaceAttributes {
     pub trim_history: Option<TrimHistory>,
 }
 
+/// 曲线级附加属性（R7，加法式）：类型化曲线**原始参数域**。
+///
+/// R3 的类型化曲线只保留类型自然参数化（line `[0,1]`、arc 角度、polyline
+/// `[0,1]`），丢掉了源 NURBS 的结点域。3dm 契约用可选 `sourceDomain` 把这份
+/// 信息带回来；为不破坏 `Curve` 各变体的结构体字面量，属性放进 `Brep` 的平行表
+/// [`Brep::curve_attributes`]，与 [`FaceAttributes`] 同一种加法式设计。
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CurveAttributes {
+    /// 源曲线参数域（typed 曲线的 NURBS 原始域）；`None` 表示未记录。
+    ///
+    /// 只有类型化曲线需要它：NURBS 曲线的参数域由结点向量本身给出。
+    /// 回写 3dm 时作为 `sourceDomain` 输出；无法在类型自然域中表达时由消费方
+    /// 明确 warning，而不是伪造一个域。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_domain: Option<[f64; 2]>,
+}
+
 /// 边：一条 3D 曲线 + 可选起止顶点。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -276,6 +294,9 @@ pub struct Brep {
     /// 空表不序列化，保证 M0/M1/M4.0 的旧 JSON 完全不变。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub face_attributes: Vec<FaceAttributes>,
+    /// 曲线级附加属性表，与 `curves` 平行（R7；空表不序列化）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub curve_attributes: Vec<CurveAttributes>,
     /// 全局建模容差。
     #[serde(default = "default_tolerance")]
     pub tolerance: f64,
@@ -295,6 +316,7 @@ impl Default for Brep {
             vertices: Vec::new(),
             shells: Vec::new(),
             face_attributes: Vec::new(),
+            curve_attributes: Vec::new(),
             tolerance: default_tolerance(),
             flags: BrepFlags::default(),
         }
@@ -352,6 +374,48 @@ impl Brep {
         }
         self.ensure_face_attributes();
         self.face_attributes[face] = attributes;
+        true
+    }
+
+    /// 取曲线级附加属性；表为空或索引越界时返回 `None`。
+    pub fn curve_attributes(&self, curve: usize) -> Option<&CurveAttributes> {
+        self.curve_attributes.get(curve)
+    }
+
+    /// 取类型化曲线的源参数域（未记录时返回 `None`）。
+    pub fn curve_source_domain(&self, curve: usize) -> Option<[f64; 2]> {
+        self.curve_attributes(curve)
+            .and_then(|attributes| attributes.source_domain)
+    }
+
+    /// 把曲线平行表补齐到 `curves.len()`（只增不减）。
+    pub fn ensure_curve_attributes(&mut self) {
+        if self.curve_attributes.len() < self.curves.len() {
+            self.curve_attributes
+                .resize(self.curves.len(), CurveAttributes::default());
+        }
+    }
+
+    /// 写入曲线级附加属性；必要时先补齐平行表。曲线索引越界时返回 `false`。
+    pub fn set_curve_attributes(&mut self, curve: usize, attributes: CurveAttributes) -> bool {
+        if curve >= self.curves.len() {
+            return false;
+        }
+        self.ensure_curve_attributes();
+        self.curve_attributes[curve] = attributes;
+        true
+    }
+
+    /// 记录类型化曲线的源参数域；曲线索引越界或域非法时返回 `false`。
+    pub fn set_curve_source_domain(&mut self, curve: usize, domain: [f64; 2]) -> bool {
+        if !domain[0].is_finite() || !domain[1].is_finite() || domain[0] >= domain[1] {
+            return false;
+        }
+        if curve >= self.curves.len() {
+            return false;
+        }
+        self.ensure_curve_attributes();
+        self.curve_attributes[curve].source_domain = Some(domain);
         true
     }
 
@@ -504,6 +568,37 @@ mod tests {
 
         let parsed: Brep = serde_json::from_value(value).unwrap();
         assert_eq!(parsed, brep);
+    }
+
+    #[test]
+    fn curve_attributes_are_skipped_when_absent_and_roundtrip() {
+        let mut brep = Brep::default();
+        brep.curves
+            .push(crate::curve::Curve::Line(crate::curve::LineCurve {
+                reversed: false,
+                start: Point3::ORIGIN,
+                end: Point3::new(1.0, 0.0, 0.0),
+            }));
+        // 空表不落盘（旧 JSON 不变）。
+        let value = serde_json::to_value(&brep).unwrap();
+        assert!(value.get("curveAttributes").is_none());
+        assert_eq!(brep.curve_source_domain(0), None);
+
+        assert!(brep.set_curve_source_domain(0, [2.0, 5.0]));
+        assert_eq!(brep.curve_source_domain(0), Some([2.0, 5.0]));
+        // 非法域拒绝写入。
+        assert!(!brep.set_curve_source_domain(0, [5.0, 2.0]));
+        assert!(!brep.set_curve_source_domain(0, [1.0, 1.0]));
+        assert_eq!(brep.curve_source_domain(0), Some([2.0, 5.0]));
+
+        let value = serde_json::to_value(&brep).unwrap();
+        assert_eq!(
+            value["curveAttributes"][0]["sourceDomain"],
+            serde_json::json!([2.0, 5.0])
+        );
+        let parsed: Brep = serde_json::from_value(value).unwrap();
+        assert_eq!(parsed.curve_source_domain(0), Some([2.0, 5.0]));
+        assert_eq!(parsed.curves, brep.curves);
     }
 
     #[test]

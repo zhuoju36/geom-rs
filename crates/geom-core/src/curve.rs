@@ -94,6 +94,36 @@ impl Curve {
         }
     }
 
+    /// 参数域的**统一入口**（R7）：等价于 [`Curve::natural_domain`]。
+    ///
+    /// 保留两个名字是因为历史调用点读的是 `natural_domain`，而编辑/IO 层更
+    /// 关心“这条曲线的参数域是什么”。两者永远返回同一个值，不引入第二套
+    /// 真值；需要“规范域”语义时用 `geom_nurbs::domain_is_natural`。
+    pub fn domain(&self) -> Option<[f64; 2]> {
+        self.natural_domain()
+    }
+
+    /// 曲线是否**周期**（参数按周期回绕，而不是仅几何闭合）。
+    ///
+    /// - NURBS：`periodic` 标志；
+    /// - 整圆/整椭圆：角度参数按 2π 回绕；
+    /// - PolyCurve：任一段周期即视为周期（无法映射为单张量域）。
+    ///
+    /// 矩形/闭合折线等“闭合但非周期”的曲线返回 `false`。
+    pub fn is_periodic(&self) -> bool {
+        match self {
+            Self::Line(_) | Self::Polyline(_) => false,
+            Self::Arc(arc) => {
+                (arc.end_angle - arc.start_angle).abs() >= std::f64::consts::TAU - 1e-12
+            }
+            Self::Ellipse(ellipse) => {
+                (ellipse.end_angle - ellipse.start_angle).abs() >= std::f64::consts::TAU - 1e-12
+            }
+            Self::PolyCurve(polycurve) => polycurve.segments.iter().any(Curve::is_periodic),
+            Self::Nurbs(nurbs) => nurbs.periodic,
+        }
+    }
+
     /// 按使用方向（`reversed`）返回起点。
     pub fn directed_start(&self) -> Option<Point3> {
         if self.reversed() {

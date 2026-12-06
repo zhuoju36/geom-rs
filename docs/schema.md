@@ -551,3 +551,69 @@ M2-A 另加 `tests/fixtures/brep-rational-circle.json`：单位圆（degree 2、
   - cone/revolution/extrusion 见 `geom-nurbs::surface` 文档。
 - NURBS 曲面用结点域；`periodicU/V` 为真时 `(u,v)` 按周期平移。
 - trim 的 `curve2d` 必须是参数域曲线；M2-A 缺少 2D pcurve 的面会跳过。
+
+## 10. R7 参数域字段（加法）
+
+R7 起 3dm 契约与中性模型**显式**携带参数域/周期/接缝（缺省不写，旧 JSON 不变）。
+
+### 10.1 曲线
+
+```json
+{
+  "kind": "bspline",
+  "degree": 1,
+  "poles": [[0,0,0],[1,0,0]],
+  "weights": null,
+  "knots": [2, 5],
+  "multiplicities": [2, 2],
+  "domain": [2, 5],
+  "reversed": false,
+  "curveType": "line",
+  "typedCurve": { "start": [0,0,0], "end": [1,0,0] },
+  "sourceDomain": [2, 5]
+}
+```
+
+| 字段 | 适用 | 说明 |
+|---|---|---|
+| `domain` | NURBS / typed | NURBS 参数域，必须落在结点域内；中性层以结点为权威 |
+| `sourceDomain` | typed 曲线（可选） | 类型化曲线的**源**参数域；与类型自然域不同时由消费方显式映射 |
+| `curveType` / `typedCurve` | typed（R3） | 不变 |
+| `typedDomain`（edge） | typed edge（R3） | 不变 |
+
+中性层对应 `Brep.curve_attributes[i].sourceDomain`（平行表，空表不序列化）。
+`sourceDomain` 与类型自然域不同时，`import_value` 追加一条聚合 warning，但域不丢。
+
+### 10.2 曲面
+
+```json
+{
+  "kind": "revolution",
+  "curve": { "kind": "bspline", "...": "..." },
+  "axis": { "origin": [0,0,0], "direction": [0,0,1] },
+  "domainU": [0, 6.283185307179586],
+  "domainV": [0, 1],
+  "periodicU": true,
+  "periodicV": false,
+  "seamU": 0
+}
+```
+
+| 字段 | 适用 | 说明 |
+|---|---|---|
+| `domainU` / `domainV` | nurbs/revolution/extrusion | 显式 u/v 参数域；NURBS 必须与结点域一致（`surface.domain-mismatch`） |
+| `periodicU` / `periodicV` | nurbs/revolution/extrusion | 周期标志；周期 NURBS 曲面 sidecar 仍显式不支持（不伪造 true） |
+| `seamU` / `seamV` | 周期方向 | 接缝参数 = 自然域起点 |
+
+**u/v 约定差异**：`ON_Extrusion` 的 u = 轮廓参数、v = 路径参数；中性
+`ExtrusionSurface` 的 u = 沿 `vector` 的比例、v = 轮廓参数。IO 在边界交换
+（`3dm.domainU → vDomain`、`3dm.domainV → uDomain`），revolution 不交换。
+中性侧字段：`RevolutionSurface.uDomain/vDomain`、`ExtrusionSurface.uDomain/vDomain`
+（均 `Option`，缺省按“整周/轮廓自然域”或“u 无界”推导）。
+
+### 10.3 查询 API
+
+`Curve::domain()`、`Surface::natural_domain()` / `periodic()` / `seam()` /
+`domain_info()`；重参数化与规范域见 `geom-nurbs::reparam`
+（`reparameterize_curve/surface`、`normalize_domain`、`domain_is_natural`）。
+详见 `docs/r7-parameterization.md`。

@@ -17,8 +17,8 @@ pub use construct::{
 };
 pub use curve::{
     curve_domain, curve_evaluate, curve_is_closed, curve_is_periodic, curve_tangent, extend_curve,
-    join_curves, reverse_curve, safe_domain, split_curve, trim_curve, CurveEnd, ExtendMode,
-    TrimMode,
+    join_curves, reverse_curve, safe_domain, split_curve, split_curve_with_domains, trim_curve,
+    trim_curve_with_domains, CurveDomainMap, CurveEnd, ExtendMode, MappedCurve, TrimMode,
 };
 pub use error::{OpsError, OpsResult};
 pub use face::{
