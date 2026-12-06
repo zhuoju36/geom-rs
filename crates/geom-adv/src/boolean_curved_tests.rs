@@ -141,34 +141,82 @@ fn perpendicular_cylinders_intersection_matches_steinmetz_volume() {
         "Steinmetz 体积",
     );
 
-    // 并集/差集：跨接缝缠绕的交线在两侧面域里可能落到不同区域，当前实现
-    // 对这类配置**显式**报 non-manifold（不伪造闭合），成功时必须水密。
-    let union = union_curved(&along_z, &along_x, &options);
-    match union {
-        Ok(value) => {
-            assert_watertight(&value);
-            let single = PI * 0.25 * 2.0;
-            assert_relative(
-                value.report.volume,
-                2.0 * single - 16.0 * 0.125 / 3.0,
-                1e-4,
-                "并集体积",
-            );
-        }
-        Err(error) => assert_eq!(error.code, "boolean.curved-non-manifold"),
-    }
-    let difference = difference_curved(&along_z, &along_x, &options);
-    match difference {
-        Ok(value) => {
-            assert_watertight(&value);
-            assert_relative(
-                value.report.volume,
-                PI * 0.25 * 2.0 - 16.0 * 0.125 / 3.0,
-                1e-4,
-                "差集体积",
-            );
-        }
-        Err(error) => assert_eq!(error.code, "boolean.curved-non-manifold"),
+    // 并集/差集：交线绕两张圆柱面各一整圈，接缝两侧面域必须在接缝事件处
+    // 正规化（同一顶点、同一环）。修复后三种 op 都必须成功且水密。
+    let single = PI * 0.25 * 2.0;
+    let union = union_curved(&along_z, &along_x, &options).expect("垂直圆柱并集");
+    assert_watertight(&union);
+    assert_relative(
+        union.report.volume,
+        2.0 * single - 16.0 * 0.125 / 3.0,
+        1e-4,
+        "并集体积",
+    );
+    let difference = difference_curved(&along_z, &along_x, &options).expect("垂直圆柱差集");
+    assert_watertight(&difference);
+    assert_relative(
+        difference.report.volume,
+        single - 16.0 * 0.125 / 3.0,
+        1e-4,
+        "差集体积",
+    );
+}
+
+/// 垂直轴交圆柱：多种半径/高度组合的并/交/差都对拍 Steinmetz 解析体积。
+///
+/// 两轴在原点正交、长度 `h` 都完全覆盖 `|x|≤r`（`h ≥ 2r`），因此交集是完整
+/// 的 Steinmetz 双圆柱：`V∩ = 16r³/3`；单根圆柱 `V = πr²h`。
+#[test]
+fn perpendicular_cylinders_union_intersection_difference_match_steinmetz() {
+    for &(radius, height) in &[(0.5_f64, 2.0_f64), (0.4, 2.0), (0.3, 1.5), (0.6, 3.0)] {
+        assert!(height >= 2.0 * radius, "用例必须覆盖完整 Steinmetz 体");
+        let along_z = analytic_cylinder_brep_along(
+            Point3::new(0.0, 0.0, -0.5 * height),
+            Vec3::Z,
+            Vec3::X,
+            radius,
+            height,
+        );
+        let along_x = analytic_cylinder_brep_along(
+            Point3::new(-0.5 * height, 0.0, 0.0),
+            Vec3::X,
+            Vec3::Y,
+            radius,
+            height,
+        );
+        let options = CurvedBooleanOptions::default();
+        let single = PI * radius * radius * height;
+        let steinmetz = 16.0 * radius.powi(3) / 3.0;
+
+        let intersection = intersection_curved(&along_z, &along_x, &options)
+            .unwrap_or_else(|error| panic!("r={radius}: 交集失败 {error}"));
+        assert_watertight(&intersection);
+        assert_relative(
+            intersection.report.volume,
+            steinmetz,
+            1e-4,
+            &format!("r={radius} 交集体积"),
+        );
+
+        let union = union_curved(&along_z, &along_x, &options)
+            .unwrap_or_else(|error| panic!("r={radius}: 并集失败 {error}"));
+        assert_watertight(&union);
+        assert_relative(
+            union.report.volume,
+            2.0 * single - steinmetz,
+            1e-4,
+            &format!("r={radius} 并集体积"),
+        );
+
+        let difference = difference_curved(&along_z, &along_x, &options)
+            .unwrap_or_else(|error| panic!("r={radius}: 差集失败 {error}"));
+        assert_watertight(&difference);
+        assert_relative(
+            difference.report.volume,
+            single - steinmetz,
+            1e-4,
+            &format!("r={radius} 差集体积"),
+        );
     }
 }
 
@@ -226,6 +274,46 @@ fn sphere_union_and_difference_match_analytic() {
         1e-4,
         "盒-球差集体积",
     );
+}
+
+/// 球切片 phase 无关性：同一球/盒几何，球面切片经线起点 phase 只改变表示，
+/// 不改变实体。修复前 phase=0.0/0.27 三个 op 都显式 `boolean.curved-non-manifold`，
+/// phase=0.4 还会出现「水密但体积少了一个球冠」的静默错误；现在必须与解析值对拍。
+#[test]
+fn sphere_slice_boolean_is_phase_independent() {
+    let center = Point3::new(0.2, 0.0, 0.0);
+    let radius = 1.0_f64;
+    let boxb = box_brep(Point3::new(-1.5, -1.5, -0.75), Point3::new(1.5, 1.5, 0.5));
+    let options = CurvedBooleanOptions::default();
+
+    // 解析参考：盒把球切成 z ∈ [-0.75, 0.5]，球在盒内的部分 = 球 − 两个球冠；
+    // 盒体积 3×3×1.25 = 11.25。
+    let sphere_volume = 4.0 / 3.0 * PI * radius.powi(3);
+    let upper_cap = PI * 0.25 * (3.0 * radius - 0.5) / 3.0;
+    let lower_cap = PI * 0.0625 * (3.0 * radius - 0.25) / 3.0;
+    let inside = sphere_volume - upper_cap - lower_cap;
+    let expected = [
+        (BooleanOp::Union, 11.25 + sphere_volume - inside),
+        (BooleanOp::Intersection, inside),
+        (BooleanOp::Difference, upper_cap + lower_cap),
+    ];
+
+    // 0.0 / 0.27 是修复前必然失败的两个相位；0.147… 原本可用；0.4 原本
+    // 水密但体积错误；0.9 覆盖一般相位。
+    for phase in [0.0, 0.14711199234250705, 0.27, 0.4, 0.9] {
+        let sphere = sphere_slices_brep(center, radius, phase);
+        for &(op, expected_volume) in &expected {
+            let result = boolean_curved(&sphere, &boxb, op, &options)
+                .unwrap_or_else(|error| panic!("phase={phase} {op:?}: {error}"));
+            assert_watertight(&result);
+            assert_relative(
+                result.report.volume,
+                expected_volume,
+                1e-4,
+                &format!("phase={phase} {op:?} 体积"),
+            );
+        }
+    }
 }
 
 #[test]

@@ -19,13 +19,17 @@
 //!    [`CurvedBooleanOptions::allow_numeric`]，否则显式 `boolean.curved-numeric`。
 //! 3. **切分事件**：每条交线与它所属两张面的所有边（3D 折线）求交，交点参数
 //!    记到「交线源」和「边源」上；共享同一张面的两条交线也互相求交；交线跨
-//!    周期接缝（`u = u_min + k·period`）时补接缝事件。事件参数是**源参数**
-//!    且带同一个**规范 3D 点**，因此两张面切出的片段在参数和顶点上都完全一致，
-//!    装配时天然共享边、无 T 顶点。
+//!    周期接缝（`u = u_min + k·period`）时补接缝事件。最后做**事件正规化**：
+//!    把跨交线源/边源、3D 距离在事件容差内的同一拓扑顶点聚成一类，统一成同一
+//!    个规范 3D 点，并合并同一源上的重复事件。因此两张面切出的片段在参数和
+//!    顶点上都完全一致，装配时天然共享边、无 T 顶点。
+//!    闭式交线（圆/椭圆）的采样密度按弦高目标 `2×chord_tolerance` 反解，
+//!    避免折线弦高大于事件求交容差导致事件时有时无（球切片 phase 敏感的根因）。
 //! 4. **面片 + 分类**：每张面把边源按事件切成边界片、把交线按事件切成切割片
 //!    （只保留**两侧面域**都包含的片），建平面图；按「左侧为内部」做面追踪
 //!    得到环（正面积 = 区域外环，负面积 = 洞/外部），洞挂到包含它的最小正环。
-//!    每个区域在 UV 内取内点 → 曲面求值 → 沿外法向 ± `classification_offset`
+//!    每个区域在 UV 内取内点（近似「不可达极点」：离边界最远的网格点，扣除洞，
+//!    避免切点附近分类翻转）→ 曲面求值 → 沿外法向 ± `classification_offset`
 //!    两点，用另一实体的**射线奇偶**判体内外（plane/cylinder/sphere 解析求根，
 //!    NURBS 走曲线-曲面求交），按 union/intersection/difference 规则保留。
 //! 5. **装配**：保留区域重建为面（曲面类型 / `face.reversed` 保留），片段按
@@ -43,13 +47,19 @@
 //! - 相切/重合：S-S 报 `coincident`（平面-平面共面除外）→
 //!   `boolean.curved-coincident`；真正相切（无交线）或交线与面边界重合 →
 //!   `boolean.curved-tangent`；
-//! - 垂直轴交圆柱的并集/差集：交线绕两面各一整圈，两侧面域可能落到不同区域，
-//!   当前显式 `boolean.curved-non-manifold`（交集正确）；不伪造闭合；
 //! - S-S 的 `tangential` warning 只作为诊断（解析圆柱-圆柱对垂直轴交也会给
 //!   该 warning，但采样点仍满足精度），不拒绝；`tangent` 才拒绝；
 //! - 开壳/非流形/自交输入 → `boolean.curved-open` / `boolean.curved-non-manifold`；
-//! - 输出边/trim 用**折线**近似（弦高 `chord_tolerance`），曲面类型保留；
-//!   体积/面积误差随弦高线性收敛（典型 1e-5 量级）。
+//! - 输出边/trim 用**折线**近似，曲面类型保留；输入边按 `chord_tolerance` 采样，
+//!   闭式交线按 `2×chord_tolerance` 的弦高目标采样（上限 4096 点）；
+//!   体积/面积误差随弦高线性收敛（典型 1e-5 ~ 1e-4 量级）。
+//!
+//! # 正确性回归
+//!
+//! 球切片相位（`phase`）不影响结果：任意相位下三种 op 一致（回归：
+//! `boolean_curved_tests::sphere_slice_boolean_is_phase_independent`）；垂直轴交
+//! 圆柱的并/交/差全部成功且对拍 Steinmetz 解析体积（回归：
+//! `boolean_curved_tests::perpendicular_cylinders_union_intersection_difference_match_steinmetz`）。
 //!
 //! # 质量属性
 //!
@@ -926,15 +936,28 @@ impl Analysis {
                 }
             }
         }
-        let ss_options = SsOptions {
-            tolerance: self.options.tolerance.min(1e-8),
-            closed_samples: 256,
-            ..SsOptions::default()
-        };
         let mut warnings: Vec<String> = Vec::new();
         let mut intersections = 0usize;
         for (key, pairs) in groups {
             let (first_face_index, second_face_index) = pairs[0];
+            // 闭式交线（圆/椭圆）的采样点数要满足弦高目标：圆半径 R 的最大
+            // 弦高约 R·π²/(2n²)，反解 n ≥ π·√(R/(2·target_chord))。M5.0
+            // 默认 256 点对半径 ~1 的圆弦高约 7.5e-5，比 chord_tolerance 大
+            // 一个数量级；弦高过大时「交线-边界」折线求交的最近距离会随相位
+            // 在 4e-5 附近浮动、事件时有时无——这正是球切片 phase 敏感的根因。
+            // 这里取 2×chord_tolerance 作为弦高目标（事件求交容差为
+            // 4×chord_tolerance，留 2 倍余量），兼顾稳定性与 O(n·m) 求交成本。
+            let radius_bound = (0.5
+                * bbox_diagonal(self.faces[first_face_index].bbox)
+                    .max(bbox_diagonal(self.faces[second_face_index].bbox)))
+            .max(self.options.chord_tolerance);
+            let target_chord = (2.0 * self.options.chord_tolerance).max(1e-12);
+            let needed = std::f64::consts::PI * (radius_bound / (2.0 * target_chord)).sqrt();
+            let ss_options = SsOptions {
+                tolerance: self.options.tolerance.min(1e-8),
+                closed_samples: (needed.ceil() as usize).clamp(256, 4096),
+                ..SsOptions::default()
+            };
             let (first_surface, second_surface) = {
                 let first_face = &self.faces[first_face_index];
                 let second_face = &self.faces[second_face_index];
@@ -1282,7 +1305,100 @@ impl Analysis {
                 }
             }
         }
+        self.canonicalize_events();
         Ok(())
+    }
+
+    /// 全局事件点正规化：同一个拓扑顶点会同时出现在「交线源」和「面边界源」
+    /// （以及同一条源被多条路径重复发现的位置），受折线弦高与 S-S 数值残差
+    /// 影响，各处的 3D 点会相差 1e-6 量级。这里按 3D 近邻把事件聚成一组，
+    /// 组内统一使用同一个规范点（质心），再合并同一源上参数几乎相同的重复
+    /// 事件。这样两侧片段都以**同一个**点收尾，环闭合、装配顶点一致，不再
+    /// 依赖焊接容差去掩盖差异。
+    fn canonicalize_events(&mut self) {
+        let snap = self.event_snap_distance();
+        let mut entries: Vec<(usize, usize)> = Vec::new();
+        for (source_index, source) in self.sources.iter().enumerate() {
+            for event_index in 0..source.events.len() {
+                entries.push((source_index, event_index));
+            }
+        }
+        if entries.is_empty() {
+            return;
+        }
+        let mut parent: Vec<usize> = (0..entries.len()).collect();
+        fn find(parent: &mut [usize], index: usize) -> usize {
+            let mut root = index;
+            while parent[root] != root {
+                root = parent[root];
+            }
+            let mut current = index;
+            while parent[current] != root {
+                let next = parent[current];
+                parent[current] = root;
+                current = next;
+            }
+            root
+        }
+        for left in 0..entries.len() {
+            for right in (left + 1)..entries.len() {
+                let (left_source, left_event) = entries[left];
+                let (right_source, right_event) = entries[right];
+                if left_source == right_source {
+                    continue;
+                }
+                let left_point = self.sources[left_source].events[left_event].point;
+                let right_point = self.sources[right_source].events[right_event].point;
+                if left_point.distance_to(right_point) <= snap {
+                    let left_root = find(&mut parent, left);
+                    let right_root = find(&mut parent, right);
+                    if left_root != right_root {
+                        parent[right_root] = left_root;
+                    }
+                }
+            }
+        }
+        // 组质心。
+        let mut sums: Vec<(Point3, usize)> = vec![(Point3::ORIGIN, 0); entries.len()];
+        for (index, &(source_index, event_index)) in entries.iter().enumerate() {
+            let root = find(&mut parent, index);
+            let point = self.sources[source_index].events[event_index].point;
+            sums[root].0 = Point3::new(
+                sums[root].0.x + point.x,
+                sums[root].0.y + point.y,
+                sums[root].0.z + point.z,
+            );
+            sums[root].1 += 1;
+        }
+        let mut canonical: Vec<Point3> = vec![Point3::ORIGIN; entries.len()];
+        for (index, slot) in canonical.iter_mut().enumerate() {
+            let root = find(&mut parent, index);
+            let (sum, count) = sums[root];
+            let count = count.max(1) as f64;
+            *slot = Point3::new(sum.x / count, sum.y / count, sum.z / count);
+        }
+        for (point, &(source_index, event_index)) in canonical.iter().zip(entries.iter()) {
+            self.sources[source_index].events[event_index].point = *point;
+        }
+        // 同一源上参数近似相同、点相同的重复事件合并（保留较早的参数）。
+        for source in self.sources.iter_mut() {
+            let closed = source.closed;
+            let mut merged: Vec<Event> = Vec::with_capacity(source.events.len());
+            for event in source.events.drain(..) {
+                let duplicate = merged.last().map(|previous: &Event| {
+                    let near_t = (event.t - previous.t).abs() <= 1e-6;
+                    let near_point = event.point.distance_to(previous.point) <= snap;
+                    // 闭合源的 t=0 与 t=1 是同一接缝的两个端点，不能合并。
+                    let seam_pair = closed && previous.t <= 1e-9 && event.t >= 1.0 - 1e-9;
+                    near_t && near_point && !seam_pair
+                });
+                if duplicate == Some(true) {
+                    continue;
+                }
+                merged.push(event);
+            }
+            source.events = merged;
+        }
     }
 
     /// 交线-边交点的规范 3D 点：取两侧折线最近点之间的中点；若两侧都是
@@ -1317,12 +1433,22 @@ impl Analysis {
         if closed && param > 1.0 - 1e-9 {
             param = 0.0;
         }
+        // 同一参数只保留一个事件；跨源/近邻的重复事件与顶点统一交给
+        // `canonicalize_events` 处理（那里按 3D 距离聚类，能同时覆盖两条源
+        // 折线因弦高不同而产生的 1e-6 级顶点差异）。
         let events = &mut self.sources[source].events;
         if !events.iter().any(|event| (event.t - param).abs() <= 1e-9) {
             events.push(Event { t: param, point });
             events.sort_by(|left, right| left.t.total_cmp(&right.t));
         }
         Ok(())
+    }
+
+    /// 事件正规化的 3D 距离阈值：覆盖折线弦高与 S-S 数值残差（默认
+    /// `max(tolerance*10, chord_tolerance*4)`），同时远小于
+    /// `classification_offset`，不会把真实的小特征事件合并掉。
+    fn event_snap_distance(&self) -> f64 {
+        (self.options.tolerance * 10.0).max(self.options.chord_tolerance * 4.0)
     }
 
     /* ───────────── 面片与区域 ───────────── */
@@ -1685,14 +1811,26 @@ fn trace_regions(
 
     let mut regions: Vec<Region> = Vec::new();
     for &outer in &positive {
-        let Some(sample) = traced[outer].left_sample else {
-            continue;
-        };
+        // 区域分类采样点：优先取多边形内部「离边界最远」的点（近似不可达
+        // 极点），而不是第一条片段的左侧偏移点。两条交线在切点处相切时，
+        // 片段端点可能恰好落在切点附近，偏移 1e-5 的两点会同时落在另一实体
+        // 表面的一侧 → 分类翻转（垂直轴交圆柱并/差曾因此把「内部带」留下，
+        // 边使用次数变成 3）。网格采样只依赖区域多边形本身，与片段顺序无关。
         let holes: Vec<Vec<(usize, bool)>> = negative
             .iter()
             .filter(|hole| hole_owner[**hole] == Some(outer))
             .map(|hole| cycle_to_pieces(&half_edges, &traced[*hole].half_edges))
             .collect();
+        let hole_polygons: Vec<Vec<Uv>> = negative
+            .iter()
+            .filter(|hole| hole_owner[**hole] == Some(outer))
+            .map(|hole| cycle_polygon(&half_edges, pieces, &traced[*hole].half_edges))
+            .collect();
+        let sample = pole_of_inaccessibility(&traced[outer].polygon, &hole_polygons)
+            .or(traced[outer].left_sample);
+        let Some(sample) = sample else {
+            continue;
+        };
         regions.push(Region {
             outer: cycle_to_pieces(&half_edges, &traced[outer].half_edges),
             holes,
@@ -1727,6 +1865,10 @@ fn trace_regions(
 }
 
 /// 环的有向边界内侧/外侧采样点：`left = true` 取左法向（有界面一侧）。
+///
+/// 每个片段只取若干「弧长比例中点」作为候选（不再遍历片段的每个采样点），
+/// 每条候选只做一次点在多边形内判定；否则上千采样点的交线片段会让
+/// `O(采样点 × 多边形点数)` 的判定主导布尔耗时。
 fn side_sample(
     half_edges: &[(usize, bool)],
     pieces: &[Piece],
@@ -1744,22 +1886,21 @@ fn side_sample(
         } else {
             piece.uv.iter().rev().copied().collect()
         };
-        for pair in points.windows(2) {
-            let (start, end) = (pair[0], pair[1]);
-            let du = end[0] - start[0];
-            let dv = end[1] - start[1];
-            let length = (du * du + dv * dv).sqrt();
+        for fraction in [0.5_f64, 0.25, 0.75, 0.1, 0.9] {
+            let Some((middle, tangent)) = polyline_query(&points, fraction) else {
+                continue;
+            };
+            let length = (tangent[0] * tangent[0] + tangent[1] * tangent[1]).sqrt();
             if length <= 0.0 {
                 continue;
             }
-            let middle = [(start[0] + end[0]) * 0.5, (start[1] + end[1]) * 0.5];
-            let left_normal = [-dv / length, du / length];
+            let left_normal = [-tangent[1] / length, tangent[0] / length];
             let candidate = [
                 middle[0] + left_normal[0] * epsilon,
                 middle[1] + left_normal[1] * epsilon,
             ];
             // 正环：左法向在环内；负环（洞/外环反向）左法向在环外。按期望
-            // 语义接受，避免在第一个片段就失败后把整个大环扫一遍（O(n²)）。
+            // 语义接受，避免在第一个片段就失败后把整个大环扫一遍。
             if point_in_polygon(candidate, polygon) == want_inside {
                 return Some(candidate);
             }
@@ -1767,6 +1908,136 @@ fn side_sample(
     }
     let center = centroid(polygon);
     point_in_polygon(center, polygon).then_some(center)
+}
+
+/// 折线上按弧长比例取点与切向。
+fn polyline_query(points: &[Uv], fraction: f64) -> Option<(Uv, Uv)> {
+    if points.len() < 2 {
+        return None;
+    }
+    let mut lengths: Vec<f64> = Vec::with_capacity(points.len() - 1);
+    let mut total = 0.0;
+    for pair in points.windows(2) {
+        let length = uv_distance(pair[0], pair[1]);
+        lengths.push(length);
+        total += length;
+    }
+    if total <= 0.0 {
+        return None;
+    }
+    let mut remaining = total * fraction.clamp(0.0, 1.0);
+    for (index, length) in lengths.iter().enumerate() {
+        if remaining <= *length {
+            let ratio = if *length > 0.0 {
+                remaining / length
+            } else {
+                0.0
+            };
+            let start = points[index];
+            let end = points[index + 1];
+            let point = [
+                start[0] + (end[0] - start[0]) * ratio,
+                start[1] + (end[1] - start[1]) * ratio,
+            ];
+            return Some((point, [end[0] - start[0], end[1] - start[1]]));
+        }
+        remaining -= *length;
+    }
+    let last = *points.last().unwrap();
+    let before = points[points.len() - 2];
+    Some((last, [last[0] - before[0], last[1] - before[1]]))
+}
+
+/// 多边形内部离边界最远点的近似（网格采样）：用于区域分类的稳定内点。
+///
+/// 只依赖多边形本身；与片段/事件顺序无关，避免在两条交线相切处因片段的
+/// 首个偏移点落在切点附近而得到错误的里外判定。
+fn pole_of_inaccessibility(polygon: &[Uv], holes: &[Vec<Uv>]) -> Option<Uv> {
+    if polygon.len() < 3 {
+        return None;
+    }
+    let (u_min, u_max, v_min, v_max) = polygon_extent(polygon);
+    let (du, dv) = (u_max - u_min, v_max - v_min);
+    if du <= 0.0 || dv <= 0.0 {
+        return None;
+    }
+    // 交线片段的多边形动辄上千个点；判别内点只需要区域的「形状」，因此
+    // 用抽稀后的边界做网格打分，最后再用完整多边形复核候选点，避免
+    // O(网格 × 全部采样点) 把布尔耗时放大一个量级。
+    let step = (polygon.len() / 96).max(1);
+    let coarse: Vec<Uv> = polygon.iter().step_by(step).copied().collect();
+    if coarse.len() < 3 {
+        return None;
+    }
+    const GRID: usize = 16;
+    let mut best: Option<(f64, Uv)> = None;
+    for i in 0..GRID {
+        for j in 0..GRID {
+            let u = u_min + du * (i as f64 + 0.5) / GRID as f64;
+            let v = v_min + dv * (j as f64 + 0.5) / GRID as f64;
+            let candidate = [u, v];
+            if !point_in_polygon(candidate, &coarse) {
+                continue;
+            }
+            // 带孔区域（例如盒面上的球形洞）的内点必须落在所有洞之外，
+            // 否则分类会把「洞内」当成区域内部。
+            if holes
+                .iter()
+                .any(|hole| hole.len() >= 3 && point_in_polygon(candidate, hole))
+            {
+                continue;
+            }
+            let clearance = distance_to_polygon_boundary(candidate, &coarse);
+            if best
+                .map(|(best_clearance, _)| clearance > best_clearance)
+                .unwrap_or(true)
+            {
+                best = Some((clearance, candidate));
+            }
+        }
+    }
+    // 网格可能落在很窄的区域外（或抽稀后形状失真）；用完整多边形复核，
+    // 退化时交由调用方回退到片段偏移点。
+    let best = best.map(|(_, point)| point)?;
+    if !point_in_polygon(best, polygon)
+        || holes
+            .iter()
+            .any(|hole| hole.len() >= 3 && point_in_polygon(best, hole))
+    {
+        return None;
+    }
+    Some(best)
+}
+
+/// 点到一个多边形边界（闭合折线）的最小距离。
+fn distance_to_polygon_boundary(point: Uv, polygon: &[Uv]) -> f64 {
+    let count = polygon.len();
+    if count < 2 {
+        return f64::INFINITY;
+    }
+    let mut best = f64::INFINITY;
+    for index in 0..count {
+        let start = polygon[index];
+        let end = polygon[(index + 1) % count];
+        let distance = distance_point_segment_uv(point, start, end);
+        if distance < best {
+            best = distance;
+        }
+    }
+    best
+}
+
+fn distance_point_segment_uv(point: Uv, start: Uv, end: Uv) -> f64 {
+    let du = end[0] - start[0];
+    let dv = end[1] - start[1];
+    let length_squared = du * du + dv * dv;
+    if length_squared <= 0.0 {
+        return uv_distance(point, start);
+    }
+    let t = (((point[0] - start[0]) * du + (point[1] - start[1]) * dv) / length_squared)
+        .clamp(0.0, 1.0);
+    let closest = [start[0] + du * t, start[1] + dv * t];
+    uv_distance(point, closest)
 }
 
 fn cycle_to_pieces(half_edges: &[(usize, bool)], cycle: &[usize]) -> Vec<(usize, bool)> {
@@ -2687,6 +2958,12 @@ fn check_input_solid(brep: &Brep, label: &str) -> AdvResult<()> {
         ));
     }
     Ok(())
+}
+
+/// 包围盒对角线长度（交线采样密度估计用）。
+fn bbox_diagonal(bbox: Box3) -> f64 {
+    let delta = bbox.max - bbox.min;
+    delta.length()
 }
 
 fn boxes_overlap(a: Box3, b: Box3, margin: f64) -> bool {

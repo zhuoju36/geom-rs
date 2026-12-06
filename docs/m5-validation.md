@@ -16,7 +16,7 @@
 
 | 仓库 | 命令 | 结果 |
 |---|---|---|
-| geom-rs | `cargo test --workspace` | **954 passed / 0 failed**；5 ignored（4 个 M5 手跑用例 + 既有 `m51_performance_smoke`） |
+| geom-rs | `cargo test --workspace` | **954 passed / 0 failed**（修复前基线）；5 ignored（4 个 M5 手跑用例 + 既有 `m51_performance_smoke`）。M5.1 修复后 `cargo test -p geom-adv --lib --test blend_shell --test m45_volume_cavity --test planar_boolean` 为 lib 160 + 集成 44 全绿（新增 2 个用例） |
 | geom-rs | `cargo fmt --all --check` | 通过 |
 | bio | `pnpm test`（含 `tsc -b`、AI 工具手册/品牌检查） | **11,752 tests / 11,731 pass / 0 fail / 21 skipped**（201 suites） |
 | bio | `pnpm run typecheck`（全部 tsconfig + 检查脚本） | 通过（exit 0） |
@@ -46,6 +46,10 @@
 | sphere-box | 18 | 0 | 27.90 ms |
 | cylinder-cylinder | 2 | 7（`boolean.curved-non-manifold`） | 21.91 ms |
 | **合计** | **41**（含 1 个显式空结果） | **10** | 总 3.53 s |
+
+> 上表是**修复前**基线。M5.1 修复后复测：box-cylinder 21/3、sphere-box 18/0、
+> cylinder-cylinder 9/0，合计 **48 成功 / 3 显式错误**（仅剩相切），总 7.17 s；
+> 详见 §6.1。
 
 断言口径：
 
@@ -121,6 +125,11 @@ geom 侧 `boolean_curved` + `trimmed_solid_volume/area`，OCCT 侧 bio
 
 - **14/14 PASS**：体积相对误差 2.06e-7 ~ 8.40e-5，全部 < 1e-4；OCCT
   `query(valid)` 14/14 为 `true`；没有放宽阈值。
+> 上表是修复前（14 组）的记录。M5.1 修复后用例扩到 **27 组**（新增 corner
+> phase 0.0/0.27/0.4 与垂直轴交圆柱 union/difference r=0.4/0.5），
+> **27/27 PASS**，体积相对误差 1e-9 ~ 5.74e-5；复测表见
+> [`tests/bench/m5-occt-table.md`](../tests/bench/m5-occt-table.md)。
+
 - 误差最大的三个用例都来自 geom-rs 的**输出折线/面片近似**（与 M5 总结一致，
   不是对拍口径差异）：
   - `cyl-cyl-*-steinmetz` 5.02e-5：geom 输出折线近似，解析值 16r³/3；OCCT
@@ -155,23 +164,44 @@ bio `pnpm test` 与 `pnpm run typecheck` 均已结束；未同时跑编译器/�
 
 ## 6. 失败 / 已知问题（不伪造、不修改算法）
 
-1. **球切片接缝相位敏感（真 bug 候选，本次只报告不修）**：
+> **2026-12-06 修复说明**：本节第 1、2 条记录的问题已在 M5.1 正确性修复中解决，
+> 详见 [`m5.1-curved-boolean.md` §7 修复记录](./m5.1-curved-boolean.md)。
+> 修复只动 `crates/geom-adv/src/boolean_curved.rs` 与 `boolean_curved_tests.rs`，
+> 未改 geom-core/nurbs/ops 算法；修复后复测数据见本节末尾的「复测」小节。
+
+1. **球切片接缝相位敏感（已修复）**：
    同一 corner 几何（球 r=1.0 @ (0.2,0,0)，盒 `[-1.5,-1.5,-0.75]..[1.5,1.5,0.5]`），
-   `sphere_slices_brep` 的 phase = 0.0 与 0.27 时 `boolean_curved` 三个 op 都返回
-   `boolean.curved-non-manifold`（“装配后 6 条边使用次数 != 2”）；phase =
-   0.14711199234250705（压力测试同相位）则三个 op 全部成功。OCCT 球无此相位概念
-   （旋转对称），说明 geom-rs 的球切片接缝表示会影响布尔装配，属表示敏感点，
-   建议后续正规化接缝/补该回归；本次未改算法，对拍表使用可成功的合法表示，
-   phase 已写进 `m5-occt-cases.json`。复现：把对应 3 个 case 的 `phase` 改 0.0
-   或 0.27 后重跑 §7 的 OCCT geom 侧命令即可得到显式错误（不是 panic）。
-2. 曲面布尔的显式拒绝（10/51，均无 panic、带可读原因）：
+   修复前 `sphere_slices_brep` 的 phase = 0.0 与 0.27 时 `boolean_curved` 三个 op
+   都返回 `boolean.curved-non-manifold`；phase = 0.14711199234250705（压力测试同
+   相位）正常。根因是交线折线弦高（~6.5e-5）大于事件求交容差（4e-5），事件时有时
+   无；另外 phase=0.4/0.6 修复前会「水密但静默少一个球冠」。修复后任意相位三个 op
+   一致且与解析体积对拍（OCCT 用例已加入 phase=0.0/0.27/0.4）。
+2. 曲面布尔的显式拒绝（修复后 3/51，均无 panic、带可读原因）：
    - `boolean.curved-tangent`：圆柱半径恰等于盒半宽（相切）；
-   - `boolean.curved-non-manifold`：垂直轴圆柱的并/差，本组平行轴偏心圆柱的
-     并/交/差（交集 Steinmetz 本身成功）；
    - 完全内含的球−盒差集 → 显式空结果（`empty=true`，V=0），不是失败。
+   修复前另有 7 组 `boolean.curved-non-manifold`（垂直轴圆柱并/差、平行轴偏心
+   圆柱），现已全部成功且水密。
 3. OCCT 最小构建不支持 STEP/IGES（DataExchange 未编译），与本任务对拍项无关；
    N/A 项已在 §4 逐条给出原因。
-4. 未发现死循环：S-S 单对 30 s 看门狗、布尔全组总耗时 3.53 s 均正常结束。
+4. 未发现死循环：S-S 单对 30 s 看门狗正常结束；修复后曲面布尔 51 组总耗时 7.17 s
+   （交线采样加密的代价）。
+
+### 6.1 修复后复测（release，2026-12-06）
+
+| 类别 | 修复前成功/错误 | 修复后成功/错误 | 中位耗时（修复前 → 后） |
+|---|---:|---:|---:|
+| box-cylinder | 21 / 3 | 21 / 3（仅相切） | 10.67 → 25.95 ms |
+| sphere-box | 18 / 0 | 18 / 0 | 27.90 → 62.30 ms |
+| cylinder-cylinder | 2 / 7 | **9 / 0** | 21.91 → 56.85 ms |
+| 合计 | 41 / 10 | **48 / 3** | 3.53 → 7.17 s（总） |
+
+- OCCT 对拍扩到 **27 组**（corner phase 0.0/0.27/0.4/0.1471 三种 op，垂直轴交
+  圆柱 union/difference r=0.4/0.5），体积相对误差 1e-9 ~ 5.74e-5，**27/27 PASS**；
+  表见 [`tests/bench/m5-occt-table.md`](../tests/bench/m5-occt-table.md)。
+- 球切片 phase 0.0/0.1471/0.27/0.4/0.9 与开发期 20 个相位（0…6 rad）三种 op
+  全部成功/水密，体积对拍解析值 <1e-4。
+- 上述「中位耗时」是同一台机器 release、空载下 `m5_stress` 复测；耗时增加来自
+  交线采样加密（弦高目标 2×`chord_tolerance`）与事件正规化，属正确性修复的代价。
 
 ## 7. 复现
 

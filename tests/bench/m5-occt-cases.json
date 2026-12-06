@@ -1,5 +1,5 @@
 {
-  "comment": "M5 OCCT 对拍用例（geom-rs boolean_curved ↔ bio NativeOcctSidecar bodyBoolean）。两侧从本文件读取同一组尺寸；op=union/intersection/difference，difference=A-B。sphere 的 phase 只是 geom-rs 球切片经线起点（OCCT 球旋转对称）；corner 用例用 0.14711199234250705：phase=0.0/0.27 时同几何会显式报 boolean.curved-non-manifold（见 docs/m5-validation.md §6，真 bug 候选，未修算法）。",
+  "comment": "M5 OCCT 对拍用例（geom-rs boolean_curved ↔ bio NativeOcctSidecar bodyBoolean）。两侧从本文件读取同一组尺寸；op=union/intersection/difference，difference=A-B。sphere 的 phase 只是 geom-rs 球切片经线起点（OCCT 球旋转对称），修复后布尔结果与 phase 无关：corner 用例显式覆盖 phase=0.0/0.27/0.4/0.14711199234250705 四组（见 docs/m5.1-curved-boolean.md §6）。",
   "cases": [
     {
       "id": "box-cyl-r1.2-h1-union",
@@ -286,7 +286,7 @@
           0.5
         ]
       },
-      "representation_note": "phase=0.14711199234250705 是压力测试同相位；phase=0.0/0.27 会触发 boolean.curved-non-manifold（显式错误），详见 docs/m5-validation.md §6。"
+      "representation_note": "phase=0.14711199234250705 仅表示球切片经线起点；phase=0.0/0.27/0.4 现在也必须成功（修复了 phase 敏感）。"
     },
     {
       "id": "sphere-box-r1.0-corner-intersection",
@@ -315,7 +315,7 @@
           0.5
         ]
       },
-      "representation_note": "phase=0.14711199234250705 是压力测试同相位；phase=0.0/0.27 会触发 boolean.curved-non-manifold（显式错误），详见 docs/m5-validation.md §6。"
+      "representation_note": "phase=0.14711199234250705 仅表示球切片经线起点；phase=0.0/0.27/0.4 现在也必须成功（修复了 phase 敏感）。"
     },
     {
       "id": "sphere-box-r1.0-corner-difference",
@@ -344,7 +344,7 @@
           0.5
         ]
       },
-      "representation_note": "phase=0.14711199234250705 是压力测试同相位；phase=0.0/0.27 会触发 boolean.curved-non-manifold（显式错误），详见 docs/m5-validation.md §6。"
+      "representation_note": "phase=0.14711199234250705 仅表示球切片经线起点；phase=0.0/0.27/0.4 现在也必须成功（修复了 phase 敏感）。"
     },
     {
       "id": "cyl-cyl-r0.5-steinmetz-intersection",
@@ -377,6 +377,375 @@
       "id": "cyl-cyl-r0.4-steinmetz-intersection",
       "category": "cylinder-cylinder",
       "op": "intersection",
+      "a": {
+        "kind": "cylinder",
+        "origin": [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        "axis": "z",
+        "radius": 0.4,
+        "height": 2.0
+      },
+      "b": {
+        "kind": "cylinder",
+        "origin": [
+          -1.0,
+          0.0,
+          0.0
+        ],
+        "axis": "x",
+        "radius": 0.4,
+        "height": 2.0
+      }
+    },
+    {
+      "id": "sphere-box-r1.0-corner-union-phase0.0",
+      "category": "sphere-box",
+      "op": "union",
+      "a": {
+        "kind": "sphere",
+        "center": [
+          0.2,
+          0.0,
+          0.0
+        ],
+        "radius": 1.0,
+        "phase": 0.0
+      },
+      "b": {
+        "kind": "box",
+        "min": [
+          -1.5,
+          -1.5,
+          -0.75
+        ],
+        "max": [
+          1.5,
+          1.5,
+          0.5
+        ]
+      },
+      "representation_note": "phase 只是 geom-rs 球切片经线起点，不改变 OCCT 的球几何；修复后三种 op 与 phase 无关。"
+    },
+    {
+      "id": "sphere-box-r1.0-corner-intersection-phase0.0",
+      "category": "sphere-box",
+      "op": "intersection",
+      "a": {
+        "kind": "sphere",
+        "center": [
+          0.2,
+          0.0,
+          0.0
+        ],
+        "radius": 1.0,
+        "phase": 0.0
+      },
+      "b": {
+        "kind": "box",
+        "min": [
+          -1.5,
+          -1.5,
+          -0.75
+        ],
+        "max": [
+          1.5,
+          1.5,
+          0.5
+        ]
+      },
+      "representation_note": "phase 只是 geom-rs 球切片经线起点，不改变 OCCT 的球几何；修复后三种 op 与 phase 无关。"
+    },
+    {
+      "id": "sphere-box-r1.0-corner-difference-phase0.0",
+      "category": "sphere-box",
+      "op": "difference",
+      "a": {
+        "kind": "sphere",
+        "center": [
+          0.2,
+          0.0,
+          0.0
+        ],
+        "radius": 1.0,
+        "phase": 0.0
+      },
+      "b": {
+        "kind": "box",
+        "min": [
+          -1.5,
+          -1.5,
+          -0.75
+        ],
+        "max": [
+          1.5,
+          1.5,
+          0.5
+        ]
+      },
+      "representation_note": "phase 只是 geom-rs 球切片经线起点，不改变 OCCT 的球几何；修复后三种 op 与 phase 无关。"
+    },
+    {
+      "id": "sphere-box-r1.0-corner-union-phase0.27",
+      "category": "sphere-box",
+      "op": "union",
+      "a": {
+        "kind": "sphere",
+        "center": [
+          0.2,
+          0.0,
+          0.0
+        ],
+        "radius": 1.0,
+        "phase": 0.27
+      },
+      "b": {
+        "kind": "box",
+        "min": [
+          -1.5,
+          -1.5,
+          -0.75
+        ],
+        "max": [
+          1.5,
+          1.5,
+          0.5
+        ]
+      },
+      "representation_note": "phase 只是 geom-rs 球切片经线起点，不改变 OCCT 的球几何；修复后三种 op 与 phase 无关。"
+    },
+    {
+      "id": "sphere-box-r1.0-corner-intersection-phase0.27",
+      "category": "sphere-box",
+      "op": "intersection",
+      "a": {
+        "kind": "sphere",
+        "center": [
+          0.2,
+          0.0,
+          0.0
+        ],
+        "radius": 1.0,
+        "phase": 0.27
+      },
+      "b": {
+        "kind": "box",
+        "min": [
+          -1.5,
+          -1.5,
+          -0.75
+        ],
+        "max": [
+          1.5,
+          1.5,
+          0.5
+        ]
+      },
+      "representation_note": "phase 只是 geom-rs 球切片经线起点，不改变 OCCT 的球几何；修复后三种 op 与 phase 无关。"
+    },
+    {
+      "id": "sphere-box-r1.0-corner-difference-phase0.27",
+      "category": "sphere-box",
+      "op": "difference",
+      "a": {
+        "kind": "sphere",
+        "center": [
+          0.2,
+          0.0,
+          0.0
+        ],
+        "radius": 1.0,
+        "phase": 0.27
+      },
+      "b": {
+        "kind": "box",
+        "min": [
+          -1.5,
+          -1.5,
+          -0.75
+        ],
+        "max": [
+          1.5,
+          1.5,
+          0.5
+        ]
+      },
+      "representation_note": "phase 只是 geom-rs 球切片经线起点，不改变 OCCT 的球几何；修复后三种 op 与 phase 无关。"
+    },
+    {
+      "id": "sphere-box-r1.0-corner-union-phase0.4",
+      "category": "sphere-box",
+      "op": "union",
+      "a": {
+        "kind": "sphere",
+        "center": [
+          0.2,
+          0.0,
+          0.0
+        ],
+        "radius": 1.0,
+        "phase": 0.4
+      },
+      "b": {
+        "kind": "box",
+        "min": [
+          -1.5,
+          -1.5,
+          -0.75
+        ],
+        "max": [
+          1.5,
+          1.5,
+          0.5
+        ]
+      },
+      "representation_note": "phase 只是 geom-rs 球切片经线起点，不改变 OCCT 的球几何；修复后三种 op 与 phase 无关。"
+    },
+    {
+      "id": "sphere-box-r1.0-corner-intersection-phase0.4",
+      "category": "sphere-box",
+      "op": "intersection",
+      "a": {
+        "kind": "sphere",
+        "center": [
+          0.2,
+          0.0,
+          0.0
+        ],
+        "radius": 1.0,
+        "phase": 0.4
+      },
+      "b": {
+        "kind": "box",
+        "min": [
+          -1.5,
+          -1.5,
+          -0.75
+        ],
+        "max": [
+          1.5,
+          1.5,
+          0.5
+        ]
+      },
+      "representation_note": "phase 只是 geom-rs 球切片经线起点，不改变 OCCT 的球几何；修复后三种 op 与 phase 无关。"
+    },
+    {
+      "id": "sphere-box-r1.0-corner-difference-phase0.4",
+      "category": "sphere-box",
+      "op": "difference",
+      "a": {
+        "kind": "sphere",
+        "center": [
+          0.2,
+          0.0,
+          0.0
+        ],
+        "radius": 1.0,
+        "phase": 0.4
+      },
+      "b": {
+        "kind": "box",
+        "min": [
+          -1.5,
+          -1.5,
+          -0.75
+        ],
+        "max": [
+          1.5,
+          1.5,
+          0.5
+        ]
+      },
+      "representation_note": "phase 只是 geom-rs 球切片经线起点，不改变 OCCT 的球几何；修复后三种 op 与 phase 无关。"
+    },
+    {
+      "id": "cyl-cyl-r0.5-steinmetz-union",
+      "category": "cylinder-cylinder",
+      "op": "union",
+      "a": {
+        "kind": "cylinder",
+        "origin": [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        "axis": "z",
+        "radius": 0.5,
+        "height": 2.0
+      },
+      "b": {
+        "kind": "cylinder",
+        "origin": [
+          -1.0,
+          0.0,
+          0.0
+        ],
+        "axis": "x",
+        "radius": 0.5,
+        "height": 2.0
+      }
+    },
+    {
+      "id": "cyl-cyl-r0.5-steinmetz-difference",
+      "category": "cylinder-cylinder",
+      "op": "difference",
+      "a": {
+        "kind": "cylinder",
+        "origin": [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        "axis": "z",
+        "radius": 0.5,
+        "height": 2.0
+      },
+      "b": {
+        "kind": "cylinder",
+        "origin": [
+          -1.0,
+          0.0,
+          0.0
+        ],
+        "axis": "x",
+        "radius": 0.5,
+        "height": 2.0
+      }
+    },
+    {
+      "id": "cyl-cyl-r0.4-steinmetz-union",
+      "category": "cylinder-cylinder",
+      "op": "union",
+      "a": {
+        "kind": "cylinder",
+        "origin": [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        "axis": "z",
+        "radius": 0.4,
+        "height": 2.0
+      },
+      "b": {
+        "kind": "cylinder",
+        "origin": [
+          -1.0,
+          0.0,
+          0.0
+        ],
+        "axis": "x",
+        "radius": 0.4,
+        "height": 2.0
+      }
+    },
+    {
+      "id": "cyl-cyl-r0.4-steinmetz-difference",
+      "category": "cylinder-cylinder",
+      "op": "difference",
       "a": {
         "kind": "cylinder",
         "origin": [

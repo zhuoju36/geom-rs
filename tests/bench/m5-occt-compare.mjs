@@ -79,19 +79,30 @@ async function main() {
     },
   ]
 
-  // 已知问题（不在本脚本修算法；对拍用可成功的合法球切片表示）。
-  const findings = [
+  // 未解决的对拍问题；M5.1 修复后为空（历史问题记在 resolved_findings）。
+  const findings = []
+  const resolvedFindings = [
     {
       id: 'sphere-slice-seam-phase',
-      severity: 'medium',
+      status: 'resolved',
+      fixed_in: 'docs/m5.1-curved-boolean.md §7',
       summary:
-        '同一 corner 球/盒几何，sphere_slices_brep phase=0.0 或 0.27 时 ' +
-        'boolean_curved 三个 op 都显式返回 boolean.curved-non-manifold；' +
-        'phase=0.14711199234250705（压力测试同相位）全部成功。OCCT 球旋转对称、' +
-        '无此相位概念，说明 geom-rs 球切片接缝表示会影响布尔装配，属表示敏感点。',
-      repro:
-        '把 m5-occt-cases.json 里 sphere-box-r1.0-corner-* 的 phase 改成 0.0/0.27，' +
-        '重跑 tests/bench/m5-occt-compare.sh 的 geom 侧命令，即可看到显式错误（不是 panic）。',
+        '修复前 corner 球/盒几何在 sphere_slices_brep phase=0.0/0.27 时三个 op 都显式 ' +
+        'boolean.curved-non-manifold，phase=0.4 还会水密但静默少一个球冠。根因是交线折线' +
+        '弦高大于事件求交容差、事件顶点未正规化。',
+      verification:
+        '本表新增 corner phase=0.0/0.27/0.4 三组 op，27/27 PASS；回归测试 ' +
+        'boolean_curved_tests::sphere_slice_boolean_is_phase_independent（5 个相位 × 3 op）。',
+    },
+    {
+      id: 'perpendicular-cylinder-union-difference',
+      status: 'resolved',
+      fixed_in: 'docs/m5.1-curved-boolean.md §7',
+      summary:
+        '修复前垂直轴交圆柱（Steinmetz）的 union/difference 显式 boolean.curved-non-manifold。',
+      verification:
+        '本表新增 r=0.4/0.5 的 union/difference，27/27 PASS；回归测试 ' +
+        'perpendicular_cylinders_union_intersection_difference_match_steinmetz。',
     },
   ]
 
@@ -201,6 +212,7 @@ async function main() {
     cases: results,
     na,
     findings,
+    resolved_findings: resolvedFindings,
   }
   await writeFile(
     path.join(here, 'm5-occt-results.json'),
