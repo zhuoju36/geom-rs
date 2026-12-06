@@ -15,10 +15,16 @@
 //!   代价是平面/低曲率面也会被细分（由 `maxTriangles` 预算约束）；
 //! - 某类面缺 2D pcurve、环退化或耳切失败时**跳过该面并记录原因**，不伪造网格；
 //! - 质量检查（洞/翻转/自交）在 [`check_mesh`] 里单独做，默认不阻塞三角化。
+//!
+//! P4（并行）：[`tessellate`] 内部按 **face** 并行（面提取/状态建立/自适应
+//! 细分），并把顶点求值/3D 映射展平后按顶点/三角形并行；结果按下标/face 顺序
+//! 合并，与串行路径逐位一致。小模型（基础三角形 < 512 等）自动保持串行；
+//! 并行执行器见私有模块 `parallel`（只用 `std::thread::scope`，不新增依赖）。
 
 #![forbid(unsafe_code)]
 
 pub mod mesh;
+mod parallel;
 pub mod quality;
 pub mod tessellate;
 pub mod trim;

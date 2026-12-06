@@ -23,6 +23,7 @@ use geom_core::{Brep, Surface};
 use geom_nurbs::{evaluate_surface, surface_normal};
 
 use crate::mesh::{FaceStats, Mesh, TessellationOptions, TessellationResult};
+use crate::parallel;
 use crate::trim::{build_edge_samples, extract_face, refine_edge_samples_for_area, ParamFace};
 
 /// 单个三角形允许的最大二分深度（防止病态误差估计无限细分；预算也会兜底）。
@@ -31,7 +32,44 @@ const MAX_LEVEL: u8 = 14;
 /// 三角化整个 Brep。
 ///
 /// 不可三角化的面会被跳过并记录在 `face_stats` / `warnings`；不会为失败面伪造网格。
+///
+/// P4 起内部按 face 并行（见 [`crate::parallel`]）：并行度由可用核数决定，
+/// 小模型/单面模型自动保持串行。输出与串行路径逐位一致。
 pub fn tessellate(brep: &Brep, options: TessellationOptions) -> TessellationResult {
+    tessellate_with_threads(brep, options, parallel::available_threads())
+}
+
+/// 三角化实现：`threads` 为并行度上限（`1` = 全串行参考路径）。
+///
+/// `threads` 只在内部/测试使用；公共入口 [`tessellate`] 用可用核数。
+pub(crate) fn tessellate_with_threads(
+    brep: &Brep,
+    options: TessellationOptions,
+    threads: usize,
+) -> TessellationResult {
+    match tessellate_impl(brep, options, threads) {
+        Ok(result) => result,
+        Err(BudgetOverflow) => {
+            // 按面并行细分到收敛会越过 maxTriangles：串行全局队列会在预算处
+            // 截断，语义不同。丢弃并行结果，用全串行参考路径重跑一次——只有
+            // 预算真正受限时才会发生（正常 LOD 预算/测试用例），保证逐位一致。
+            match tessellate_impl(brep, options, 1) {
+                Ok(result) => result,
+                Err(BudgetOverflow) => unreachable!("串行参考路径不会返回预算溢出"),
+            }
+        }
+    }
+}
+
+/// 预算溢出信号：并行按面细分到收敛后的总数超过 `maxTriangles`。
+struct BudgetOverflow;
+
+fn tessellate_impl(
+    brep: &Brep,
+    options: TessellationOptions,
+    threads: usize,
+) -> Result<TessellationResult, BudgetOverflow> {
+    let threads = parallel::clamp_threads(threads);
     let started = Instant::now();
     let mut result = TessellationResult::default();
     result.stats.faces = brep.faces.len();
@@ -62,10 +100,19 @@ pub fn tessellate(brep: &Brep, options: TessellationOptions) -> TessellationResu
     };
 
     // 1) 每条拓扑边只采样一次：相邻面共用同一批 3D 边界点（水密关键）。
+    //    边采样/边面积收敛本身按 edge 独立，但总量很小（332 例合计 <2 ms），
+    //    保持串行，避免为极小的边集起线程。
     let mut edge_samples = build_edge_samples(brep, deflection);
     let mut warnings: Vec<String> = Vec::new();
     let mut face_stats: Vec<FaceStats> = Vec::with_capacity(brep.faces.len());
+    // 首遍提取保持串行：它的结果（基础三角形数）用来判断后续阶段值不值得并行，
+    // 小模型因此完全不付线程开销。
     let mut attempts = extract_all(brep, deflection, &edge_samples, scale);
+    let initial_base: usize = attempts
+        .iter()
+        .filter_map(|attempt| attempt.as_ref().ok())
+        .map(|plan| plan.triangles.len())
+        .sum();
     // 2) 边界面积收敛：边界折线的弦高会造成 O(deflection × 周长) 的面积系统
     //    偏差（#0 小面 4e-3、378 m 大面 1.5e-4）。按“曲线-弦面积亏欠”细分边界，
     //    目标是总面积的 2e-5（远小于 1e-4 判定线），再重新提取面计划。
@@ -75,7 +122,14 @@ pub fn tessellate(brep: &Brep, options: TessellationOptions) -> TessellationResu
         .map(base_area)
         .sum();
     if refine_edge_samples_for_area(brep, &mut edge_samples, area_estimate, 5e-4, 2e-5) {
-        attempts = extract_all(brep, deflection, &edge_samples, scale);
+        // 边界采样变化后必须重提取；这是面级独立工作，按 face 并行（小模型串行）。
+        let extract_threads =
+            parallel::work_stage_threads(threads, initial_base, parallel::MIN_FACE_BASE_TRIANGLES);
+        attempts = if extract_threads > 1 {
+            extract_all_parallel(brep, deflection, &edge_samples, scale, extract_threads)
+        } else {
+            extract_all(brep, deflection, &edge_samples, scale)
+        };
     }
     let mut plans: Vec<Option<ParamFace>> = Vec::with_capacity(brep.faces.len());
     for (face_index, attempt) in attempts.into_iter().enumerate() {
@@ -139,52 +193,72 @@ pub fn tessellate(brep: &Brep, options: TessellationOptions) -> TessellationResu
     result.stats.base_triangles = base_total;
 
     // 4) 逐面建立自适应细分状态。
-    let mut states: Vec<Option<FaceRefinement>> = Vec::with_capacity(plans.len());
-    for (face_index, plan) in plans.into_iter().enumerate() {
-        let Some(plan) = plan else {
-            states.push(None);
-            continue;
-        };
-        match FaceRefinement::new(plan) {
-            Ok(state) => states.push(Some(state)),
-            Err(reason) => {
-                let message = format!("face[{face_index}] 3D 求值失败：{reason}");
-                warnings.push(message.clone());
-                face_stats.push(FaceStats {
-                    face: face_index,
-                    base_triangles: 0,
-                    triangles: 0,
-                    skipped: true,
-                    reason: Some(message),
-                });
-                states.push(None);
-            }
-        }
+    //
+    // 每个顶点的 3D 位置/法向/折痕探测彼此独立，可以跨面展平成一批求值任务；
+    // 小模型（基础三角形数低于阈值）仍逐面串行。误差原因按 face/顶点下标
+    // 确定性产生，与串行路径相同。
+    let face_threads = parallel::face_stage_threads(threads, brep.faces.len(), base_total);
+    let total_vertices: usize = plans.iter().flatten().map(|plan| plan.vertices.len()).sum();
+    let state_threads =
+        parallel::work_stage_threads(threads, total_vertices, parallel::MIN_STATE_VERTICES);
+    let (mut states, state_errors) = build_states(plans, state_threads);
+    for (face_index, error) in state_errors.into_iter().enumerate() {
+        let Some(reason) = error else { continue };
+        let message = format!("face[{face_index}] 3D 求值失败：{reason}");
+        warnings.push(message.clone());
+        face_stats.push(FaceStats {
+            face: face_index,
+            base_triangles: 0,
+            triangles: 0,
+            skipped: true,
+            reason: Some(message),
+        });
     }
 
-    // 5) 全局优先队列：从误差最大的三角形开始长边二分，受 maxTriangles 约束。
+    // 5) 自适应细分：从误差最大的三角形开始长边二分，受 maxTriangles 约束。
+    //
+    // 串行路径是一个**跨面全局**优先队列；P4 在“预算不受限”时改为按面并行
+    // 各自二分到收敛（每面内部的出队顺序与全局队列在同一面上的子序列完全
+    // 相同），只有预算会被触及时才回退到下面的全局串行队列，保证逐位一致。
     let budget = options.max_triangles.max(1);
+    let mut refined_in_parallel = false;
+    if !legacy && face_threads > 1 && base_total < budget {
+        // 按面并行 refine（所有权直接移动，不复制初始状态）。若总数仍 <= 预算，
+        // 则结果与串行全局队列一致；否则返回溢出信号，由外层整条流水线改用
+        // 串行路径重跑（预算截断的精确语义）。
+        let (extra, trial_states, trial_warnings) =
+            refine_faces_in_parallel(states, face_threads, deflection, angle);
+        if base_total.saturating_add(extra) <= budget {
+            states = trial_states;
+            warnings.extend(trial_warnings);
+            refined_in_parallel = true;
+        } else {
+            return Err(BudgetOverflow);
+        }
+    }
     let mut heap: BinaryHeap<RefineEntry> = BinaryHeap::new();
-    for (face_index, state) in states.iter_mut().enumerate() {
-        let Some(state) = state else { continue };
-        for triangle_index in 0..state.triangles.len() {
-            if state.triangles[triangle_index].is_none() {
-                continue;
-            }
-            match state.triangle_score(triangle_index, deflection, angle) {
-                Ok(score) => heap.push(RefineEntry {
-                    score,
-                    face: face_index,
-                    triangle: triangle_index,
-                }),
-                Err(reason) => warnings.push(format!(
-                    "face[{face_index}] 三角形 {triangle_index} 误差估计失败：{reason}"
-                )),
+    if !legacy && !refined_in_parallel {
+        for (face_index, state) in states.iter_mut().enumerate() {
+            let Some(state) = state else { continue };
+            for triangle_index in 0..state.triangles.len() {
+                if state.triangles[triangle_index].is_none() {
+                    continue;
+                }
+                match state.triangle_score(triangle_index, deflection, angle) {
+                    Ok(score) => heap.push(RefineEntry {
+                        score,
+                        face: face_index,
+                        triangle: triangle_index,
+                    }),
+                    Err(reason) => warnings.push(format!(
+                        "face[{face_index}] 三角形 {triangle_index} 误差估计失败：{reason}"
+                    )),
+                }
             }
         }
     }
     let mut triangle_count = base_total;
-    while !legacy && triangle_count < budget {
+    while !legacy && !refined_in_parallel && triangle_count < budget {
         let Some(entry) = heap.pop() else { break };
         // 堆按误差从大到小：队首误差 <= 1 表示全部达标。
         if entry.score <= 1.0 {
@@ -230,84 +304,19 @@ pub fn tessellate(brep: &Brep, options: TessellationOptions) -> TessellationResu
     }
 
     // 6) 映射到 3D、按曲面法向定向。
-    let mut positions: Vec<Point3> = Vec::new();
-    let mut indices: Vec<[u32; 3]> = Vec::new();
-    for (face_index, state) in states.into_iter().enumerate() {
-        let Some(state) = state else { continue };
-        let base_triangles = state.base_triangles;
-        let face_surface = state.surface.clone();
-        let state_orientation = state.orientation;
-        let (face_positions, face_normals, face_uvs, face_triangles) = state.into_mesh();
-        let offset = positions.len() as u32;
-        let mut kept = 0usize;
-        for triangle in &face_triangles {
-            let a = face_positions[triangle[0]];
-            let b = face_positions[triangle[1]];
-            let c = face_positions[triangle[2]];
-            let cross = (b - a).cross(c - a);
-            // 只丢弃严格退化（面积恰为 0 / 非有限）的三角形；小面积三角形必须
-            // 保留，否则会在水密曲面上凿洞。
-            let squared = cross.length();
-            if !squared.is_finite() || squared == 0.0 {
-                continue;
-            }
-            let Some(geometric_normal) = cross.normalized() else {
-                continue;
-            };
-            // 朝向优先用三角形 UV 质心处的曲面法向：折痕处顶点法向来自相邻
-            // 面片，混用会让折痕两侧三角形被翻到不同方向（网格绕向不一致）。
-            // 质心法向始终取同一个 S_u×S_v 符号，跨折痕仍然一致。
-            let centroid = Point2::new(
-                (face_uvs[triangle[0]].x + face_uvs[triangle[1]].x + face_uvs[triangle[2]].x) / 3.0,
-                (face_uvs[triangle[0]].y + face_uvs[triangle[1]].y + face_uvs[triangle[2]].y) / 3.0,
-            );
-            let mut accumulated = Vec3::ZERO;
-            let mut has_normal = false;
-            for vertex in triangle {
-                if let Some(normal) = face_normals[*vertex] {
-                    accumulated += normal;
-                    has_normal = true;
-                }
-            }
-            // 外法向 = orientation × 曲面参数法向（S_u × S_v）。orientation 已
-            // 合并 UV 环方向与 Face.reversed；不能再单独按 face.reversed 取反。
-            let desired = surface_normal(&face_surface, centroid.x, centroid.y)
-                .ok()
-                .flatten()
-                .or_else(|| {
-                    if has_normal {
-                        accumulated.normalized()
-                    } else {
-                        None
-                    }
-                })
-                .map(|normal| normal * state_orientation);
-            let Some(desired) = desired else {
-                continue;
-            };
-            let mut index = [
-                offset + triangle[0] as u32,
-                offset + triangle[1] as u32,
-                offset + triangle[2] as u32,
-            ];
-            if geometric_normal.dot(desired) < 0.0 {
-                index.swap(1, 2);
-            }
-            indices.push(index);
-            kept += 1;
-        }
-        for point in face_positions {
-            positions.push(point);
-        }
-        face_stats.push(FaceStats {
-            face: face_index,
-            base_triangles,
-            triangles: kept,
-            skipped: false,
-            reason: None,
-        });
-        result.stats.tessellated_faces += 1;
-    }
+    //
+    // 三角形定向只依赖本面数据，可以跨面展平成一批任务并行；每个三角形的
+    // 3D 顶点偏移由面前缀和提前确定，合并顺序仍是 face → 三角形下标，因此
+    // 顶点/索引与串行逐位相同。单面大模型（如 378 m 大面）也能受益。
+    let final_triangles: usize = states
+        .iter()
+        .flatten()
+        .map(|state| state.triangles.iter().filter(|slot| slot.is_some()).count())
+        .sum();
+    let map_threads = parallel::map_stage_threads(threads, final_triangles);
+    let (positions, indices, mapped_stats) = map_faces(states, map_threads);
+    result.stats.tessellated_faces = mapped_stats.len();
+    face_stats.extend(mapped_stats);
 
     // 7) 焊接 + T 型接缝缝合 + 法向。
     let mut mesh = Mesh {
@@ -332,7 +341,7 @@ pub fn tessellate(brep: &Brep, options: TessellationOptions) -> TessellationResu
     result.face_stats.sort_by_key(|stats| stats.face);
     result.warnings.extend(warnings);
     result.mesh = mesh;
-    result
+    Ok(result)
 }
 
 /// 提取所有面的参数域三角化计划；失败面返回 `None`（原因在返回值里）。
@@ -345,6 +354,377 @@ fn extract_all(
     (0..brep.faces.len())
         .map(|face_index| extract_face(brep, face_index, deflection, edge_samples, scale))
         .collect()
+}
+
+/// 面级并行提取：结果按 face 下标排列，与 [`extract_all`] 逐位一致。
+fn extract_all_parallel(
+    brep: &Brep,
+    deflection: f64,
+    edge_samples: &[Option<crate::trim::EdgeSamples>],
+    scale: f64,
+    threads: usize,
+) -> Vec<Result<ParamFace, String>> {
+    let faces: Vec<usize> = (0..brep.faces.len()).collect();
+    parallel::parallel_map_ref(&faces, threads, |&face_index| {
+        extract_face(brep, face_index, deflection, edge_samples, scale)
+    })
+}
+
+/* ─────────────────── 面级并行：状态建立 / 自适应细分 / 3D 映射 ─────────────────── */
+
+/// 单个顶点的 3D 位置、法向与折痕标记。
+type VertexData = (Point3, Option<Vec3>, bool);
+
+/// 求一个顶点的 3D 数据。只读曲面，可安全并行。
+fn vertex_setup(
+    surface: &Surface,
+    uv: Point2,
+    u_span: f64,
+    v_span: f64,
+    boundary: Option<Point3>,
+) -> Result<VertexData, String> {
+    let point = match boundary {
+        Some(point) => point,
+        None => evaluate_surface(surface, uv.x, uv.y).map_err(|error| error.to_string())?,
+    };
+    let normal = surface_normal(surface, uv.x, uv.y).ok().flatten();
+    let crease = vertex_has_crease(surface, uv, u_span, v_span);
+    Ok((point, normal, crease))
+}
+
+/// 建立逐面自适应细分状态。
+///
+/// `threads > 1` 时把每个面的顶点求值展平成一批 (face, vertex) 任务并行；
+/// 失败原因取**最小顶点下标**（与串行“遇到第一个失败顶点即返回”一致），按
+/// face 下标写回，调用方按 face 顺序消费，保证 warning 顺序确定。
+fn build_states(
+    plans: Vec<Option<ParamFace>>,
+    threads: usize,
+) -> (Vec<Option<FaceRefinement>>, Vec<Option<String>>) {
+    let mut errors: Vec<Option<String>> = (0..plans.len()).map(|_| None).collect();
+    if threads <= 1 {
+        let mut states = Vec::with_capacity(plans.len());
+        for (face_index, plan) in plans.into_iter().enumerate() {
+            let Some(plan) = plan else {
+                states.push(None);
+                continue;
+            };
+            match FaceRefinement::new(plan) {
+                Ok(state) => states.push(Some(state)),
+                Err(reason) => {
+                    errors[face_index] = Some(reason);
+                    states.push(None);
+                }
+            }
+        }
+        return (states, errors);
+    }
+
+    let mut spans: Vec<(f64, f64)> = Vec::with_capacity(plans.len());
+    let mut jobs: Vec<(usize, usize)> = Vec::new();
+    for (face_index, plan) in plans.iter().enumerate() {
+        match plan {
+            Some(plan) => {
+                spans.push(uv_spans(&plan.vertices));
+                for vertex in 0..plan.vertices.len() {
+                    jobs.push((face_index, vertex));
+                }
+            }
+            None => spans.push((0.0, 0.0)),
+        }
+    }
+    let results: Vec<Result<VertexData, String>> =
+        parallel::parallel_map_ref(&jobs, threads, |&(face_index, vertex)| {
+            let plan = plans[face_index].as_ref().expect("顶点任务指向已跳过的面");
+            let (u_span, v_span) = spans[face_index];
+            let boundary = plan.boundary_3d.get(vertex).copied().flatten();
+            vertex_setup(
+                &plan.surface,
+                plan.vertices[vertex],
+                u_span,
+                v_span,
+                boundary,
+            )
+        });
+
+    let mut states = Vec::with_capacity(plans.len());
+    let mut cursor = 0usize;
+    for (face_index, plan) in plans.into_iter().enumerate() {
+        let Some(plan) = plan else {
+            states.push(None);
+            continue;
+        };
+        let count = plan.vertices.len();
+        let mut data: Vec<VertexData> = Vec::with_capacity(count);
+        let mut reason: Option<String> = None;
+        for offset in 0..count {
+            match &results[cursor + offset] {
+                Ok(value) => data.push(*value),
+                Err(error) => {
+                    if reason.is_none() {
+                        reason = Some(format!("顶点 {offset} 曲面求值失败：{error}"));
+                    }
+                }
+            }
+        }
+        cursor += count;
+        if let Some(reason) = reason {
+            errors[face_index] = Some(reason);
+            states.push(None);
+        } else {
+            let ParamFace {
+                surface,
+                vertices,
+                triangles,
+                boundary_3d,
+                boundary_segments,
+                boundary_locked,
+                orientation,
+                ..
+            } = plan;
+            states.push(Some(FaceRefinement::assemble(
+                surface,
+                vertices,
+                boundary_3d,
+                boundary_segments,
+                boundary_locked,
+                triangles,
+                orientation,
+                data,
+            )));
+        }
+    }
+    (states, errors)
+}
+
+/// 单面优先队列条目。与全局队列在**同一面**上的子序列一致：
+/// 分数降序，同分按三角形下标升序。
+struct FaceRefineEntry {
+    score: f64,
+    triangle: usize,
+}
+
+impl PartialEq for FaceRefineEntry {
+    fn eq(&self, other: &Self) -> bool {
+        self.score == other.score && self.triangle == other.triangle
+    }
+}
+
+impl Eq for FaceRefineEntry {}
+
+impl PartialOrd for FaceRefineEntry {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for FaceRefineEntry {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.score
+            .partial_cmp(&other.score)
+            .unwrap_or(Ordering::Equal)
+            .then_with(|| other.triangle.cmp(&self.triangle))
+    }
+}
+
+/// 按面并行地把每个面细分到收敛（所有三角形 score <= 1），返回新增三角形总数。
+///
+/// 每个面的出队顺序与串行全局队列在该面上的子序列完全相同（分数只依赖该面
+/// 自身状态，跨面互不影响），因此在**预算不截断**时逐面结果与串行一致。
+fn refine_faces_in_parallel(
+    states: Vec<Option<FaceRefinement>>,
+    threads: usize,
+    deflection: f64,
+    angle: f64,
+) -> (usize, Vec<Option<FaceRefinement>>, Vec<String>) {
+    let jobs: Vec<(usize, Option<FaceRefinement>)> = states.into_iter().enumerate().collect();
+    let results = parallel::parallel_map_owned(jobs, threads, |(face_index, state)| match state {
+        Some(mut state) => {
+            let (added, warnings) = state.refine_to_exhaustion(face_index, deflection, angle);
+            (added, Some(state), warnings)
+        }
+        None => (0, None, Vec::new()),
+    });
+    let mut added = 0usize;
+    let mut warnings: Vec<String> = Vec::new();
+    let mut states = Vec::with_capacity(results.len());
+    for (face_added, state, mut face_warnings) in results {
+        added += face_added;
+        states.push(state);
+        warnings.append(&mut face_warnings);
+    }
+    (added, states, warnings)
+}
+
+/// 3D 映射阶段的单面数据（已压实顶点表 + 面内顶点偏移）。
+struct FaceMesh {
+    face: usize,
+    surface: Surface,
+    orientation: f64,
+    base_triangles: usize,
+    positions: Vec<Point3>,
+    normals: Vec<Option<Vec3>>,
+    uvs: Vec<Point2>,
+    triangles: Vec<[usize; 3]>,
+    /// 本面第一个顶点在全局 `positions` 里的下标（= 前面各面顶点数之和）。
+    offset: u32,
+}
+
+/// 单三角形的退化剔除与定向；返回 `None` 表示该三角形被丢弃。
+///
+/// 这里是串行/并行共用的**唯一**实现，浮点表达式与 P4 之前逐位相同。
+fn orient_triangle(
+    surface: &Surface,
+    orientation: f64,
+    positions: &[Point3],
+    normals: &[Option<Vec3>],
+    uvs: &[Point2],
+    triangle: [usize; 3],
+    offset: u32,
+) -> Option<[u32; 3]> {
+    let a = positions[triangle[0]];
+    let b = positions[triangle[1]];
+    let c = positions[triangle[2]];
+    let cross = (b - a).cross(c - a);
+    // 只丢弃严格退化（面积恰为 0 / 非有限）的三角形；小面积三角形必须
+    // 保留，否则会在水密曲面上凿洞。
+    let squared = cross.length();
+    if !squared.is_finite() || squared == 0.0 {
+        return None;
+    }
+    let geometric_normal = cross.normalized()?;
+    // 朝向优先用三角形 UV 质心处的曲面法向：折痕处顶点法向来自相邻面片，
+    // 混用会让折痕两侧三角形被翻到不同方向（网格绕向不一致）。质心法向
+    // 始终取同一个 S_u×S_v 符号，跨折痕仍然一致。
+    let centroid = Point2::new(
+        (uvs[triangle[0]].x + uvs[triangle[1]].x + uvs[triangle[2]].x) / 3.0,
+        (uvs[triangle[0]].y + uvs[triangle[1]].y + uvs[triangle[2]].y) / 3.0,
+    );
+    let mut accumulated = Vec3::ZERO;
+    let mut has_normal = false;
+    for vertex in triangle {
+        if let Some(normal) = normals[vertex] {
+            accumulated += normal;
+            has_normal = true;
+        }
+    }
+    // 外法向 = orientation × 曲面参数法向（S_u × S_v）。orientation 已合并
+    // UV 环方向与 Face.reversed；不能再单独按 face.reversed 取反。
+    let desired = surface_normal(surface, centroid.x, centroid.y)
+        .ok()
+        .flatten()
+        .or_else(|| {
+            if has_normal {
+                accumulated.normalized()
+            } else {
+                None
+            }
+        })
+        .map(|normal| normal * orientation)?;
+    let mut index = [
+        offset + triangle[0] as u32,
+        offset + triangle[1] as u32,
+        offset + triangle[2] as u32,
+    ];
+    if geometric_normal.dot(desired) < 0.0 {
+        index.swap(1, 2);
+    }
+    Some(index)
+}
+
+/// 把各面细分状态映射成全局网格。
+///
+/// `threads > 1` 时把 (面, 三角形) 展平成一批定向任务并行；结果仍按
+/// “面顺序 → 三角形下标”合并，顶点偏移由面前缀和确定，因此与串行逐位相同。
+fn map_faces(
+    states: Vec<Option<FaceRefinement>>,
+    threads: usize,
+) -> (Vec<Point3>, Vec<[u32; 3]>, Vec<FaceStats>) {
+    let mut meshes: Vec<FaceMesh> = Vec::new();
+    let mut offset = 0u32;
+    for (face_index, state) in states.into_iter().enumerate() {
+        let Some(state) = state else { continue };
+        let base_triangles = state.base_triangles;
+        let surface = state.surface.clone();
+        let orientation = state.orientation;
+        let (positions, normals, uvs, triangles) = state.into_mesh();
+        let face_offset = offset;
+        offset += positions.len() as u32;
+        meshes.push(FaceMesh {
+            face: face_index,
+            surface,
+            orientation,
+            base_triangles,
+            positions,
+            normals,
+            uvs,
+            triangles,
+            offset: face_offset,
+        });
+    }
+
+    let total_triangles: usize = meshes.iter().map(|mesh| mesh.triangles.len()).sum();
+    let mut results: Vec<Option<[u32; 3]>> = Vec::with_capacity(total_triangles);
+    if threads > 1 && total_triangles > 1 {
+        let mut jobs: Vec<(usize, usize)> = Vec::with_capacity(total_triangles);
+        for (mesh_index, mesh) in meshes.iter().enumerate() {
+            for triangle_index in 0..mesh.triangles.len() {
+                jobs.push((mesh_index, triangle_index));
+            }
+        }
+        results = parallel::parallel_map_ref(&jobs, threads, |&(mesh_index, triangle_index)| {
+            let mesh = &meshes[mesh_index];
+            orient_triangle(
+                &mesh.surface,
+                mesh.orientation,
+                &mesh.positions,
+                &mesh.normals,
+                &mesh.uvs,
+                mesh.triangles[triangle_index],
+                mesh.offset,
+            )
+        });
+    } else {
+        for mesh in &meshes {
+            for triangle in &mesh.triangles {
+                results.push(orient_triangle(
+                    &mesh.surface,
+                    mesh.orientation,
+                    &mesh.positions,
+                    &mesh.normals,
+                    &mesh.uvs,
+                    *triangle,
+                    mesh.offset,
+                ));
+            }
+        }
+    }
+
+    // 合并：顶点按面顺序追加，三角形按下标顺序追加存活项。
+    let mut positions: Vec<Point3> =
+        Vec::with_capacity(meshes.iter().map(|mesh| mesh.positions.len()).sum());
+    let mut indices: Vec<[u32; 3]> = Vec::with_capacity(total_triangles);
+    let mut stats: Vec<FaceStats> = Vec::with_capacity(meshes.len());
+    let mut cursor = 0usize;
+    for mesh in meshes {
+        let mut kept = 0usize;
+        for triangle in 0..mesh.triangles.len() {
+            if let Some(index) = results[cursor + triangle] {
+                indices.push(index);
+                kept += 1;
+            }
+        }
+        cursor += mesh.triangles.len();
+        positions.extend(mesh.positions);
+        stats.push(FaceStats {
+            face: mesh.face,
+            base_triangles: mesh.base_triangles,
+            triangles: kept,
+            skipped: false,
+            reason: None,
+        });
+    }
+    (positions, indices, stats)
 }
 
 /// 基础三角化（未细分）的 3D 面积之和：用作边界面积收敛的目标尺度。
@@ -415,6 +795,7 @@ impl Ord for RefineEntry {
 }
 
 /// 一条待细分边的中点数据（uv / 3D / 弦高 / 法向 / 已生成顶点）。
+#[derive(Clone)]
 struct Midpoint {
     uv: Point2,
     point: Point3,
@@ -429,6 +810,7 @@ struct Midpoint {
 /// 顶点表只增不减；三角形用 `Option` 标记存活，二分把 1 个三角形换成 2 个。
 /// 共享边的中点顶点只生成一次（`midpoints` 缓存），两侧三角形共用同一顶点，
 /// 因此面内二分是共形的。
+#[derive(Clone)]
 pub(crate) struct FaceRefinement {
     surface: Surface,
     uv: Vec<Point2>,
@@ -454,6 +836,7 @@ pub(crate) struct FaceRefinement {
 }
 
 impl FaceRefinement {
+    /// 串行路径：逐顶点求值后装配（并行路径见 [`build_states`]）。
     pub(crate) fn new(plan: ParamFace) -> Result<Self, String> {
         let ParamFace {
             surface,
@@ -465,21 +848,45 @@ impl FaceRefinement {
             orientation,
             ..
         } = plan;
-        let mut point3 = Vec::with_capacity(vertices.len());
-        let mut normals = Vec::with_capacity(vertices.len());
-        let mut crease = Vec::with_capacity(vertices.len());
         let (u_span, v_span) = uv_spans(&vertices);
+        let mut data: Vec<VertexData> = Vec::with_capacity(vertices.len());
         for (index, uv) in vertices.iter().enumerate() {
-            if let Some(point) = boundary_3d.get(index).copied().flatten() {
-                point3.push(point);
-            } else {
-                let point = evaluate_surface(&surface, uv.x, uv.y)
-                    .map_err(|error| format!("顶点 {index} 曲面求值失败：{error}"))?;
-                point3.push(point);
-            }
-            let normal = surface_normal(&surface, uv.x, uv.y).ok().flatten();
+            let boundary = boundary_3d.get(index).copied().flatten();
+            let value = vertex_setup(&surface, *uv, u_span, v_span, boundary)
+                .map_err(|error| format!("顶点 {index} 曲面求值失败：{error}"))?;
+            data.push(value);
+        }
+        Ok(Self::assemble(
+            surface,
+            vertices,
+            boundary_3d,
+            boundary_segments,
+            boundary_locked,
+            triangles,
+            orientation,
+            data,
+        ))
+    }
+
+    /// 用已求好的逐顶点数据装配面状态（串行/并行两条路径共用）。
+    #[allow(clippy::too_many_arguments)]
+    fn assemble(
+        surface: Surface,
+        uv: Vec<Point2>,
+        boundary_3d: Vec<Option<Point3>>,
+        boundary_segments: HashSet<(usize, usize)>,
+        boundary_locked: bool,
+        triangles: Vec<[usize; 3]>,
+        orientation: f64,
+        data: Vec<VertexData>,
+    ) -> Self {
+        let mut point3 = Vec::with_capacity(uv.len());
+        let mut normals = Vec::with_capacity(uv.len());
+        let mut crease = Vec::with_capacity(uv.len());
+        for (point, normal, is_crease) in data {
+            point3.push(point);
             normals.push(normal);
-            crease.push(vertex_has_crease(&surface, *uv, u_span, v_span));
+            crease.push(is_crease);
         }
         let base_triangles = triangles.len();
         let mut edge_tris: HashMap<(usize, usize), Vec<usize>> =
@@ -489,9 +896,9 @@ impl FaceRefinement {
                 edge_tris.entry(ordered(a, b)).or_default().push(index);
             }
         }
-        Ok(Self {
+        Self {
             surface,
-            uv: vertices,
+            uv,
             point3,
             boundary_3d,
             boundary_segments,
@@ -504,7 +911,67 @@ impl FaceRefinement {
             midpoints: HashMap::new(),
             base_triangles,
             orientation,
-        })
+        }
+    }
+
+    /// 把本面细分到收敛（所有存活三角形 score <= 1）。
+    ///
+    /// 出队顺序与串行全局优先队列在本面上的子序列一致：分数降序、同分按
+    /// 三角形下标升序。预算由调用方统一判定（这里不设上限）。
+    fn refine_to_exhaustion(
+        &mut self,
+        face_index: usize,
+        deflection: f64,
+        angle: f64,
+    ) -> (usize, Vec<String>) {
+        let mut warnings: Vec<String> = Vec::new();
+        let mut heap: BinaryHeap<FaceRefineEntry> = BinaryHeap::new();
+        for triangle_index in 0..self.triangles.len() {
+            if self.triangles[triangle_index].is_none() {
+                continue;
+            }
+            match self.triangle_score(triangle_index, deflection, angle) {
+                Ok(score) => heap.push(FaceRefineEntry {
+                    score,
+                    triangle: triangle_index,
+                }),
+                Err(reason) => warnings.push(format!(
+                    "face[{face_index}] 三角形 {triangle_index} 误差估计失败：{reason}"
+                )),
+            }
+        }
+        let mut added = 0usize;
+        while let Some(entry) = heap.pop() {
+            // 堆按误差从大到小：队首误差 <= 1 表示本面全部达标。
+            if entry.score <= 1.0 {
+                break;
+            }
+            if self.triangles[entry.triangle].is_none() {
+                continue; // 已随邻接三角形一起被二分（过期条目）
+            }
+            match self.split_triangle(entry.triangle) {
+                Ok(children) if !children.is_empty() => {
+                    added += children.len();
+                    for child in children {
+                        match self.triangle_score(child, deflection, angle) {
+                            Ok(score) => heap.push(FaceRefineEntry {
+                                score,
+                                triangle: child,
+                            }),
+                            Err(reason) => warnings.push(format!(
+                                "face[{face_index}] 子三角形 {child} 误差估计失败：{reason}"
+                            )),
+                        }
+                    }
+                }
+                Ok(_) => {}
+                Err(reason) => warnings.push(format!(
+                    "face[{face_index}] 三角形 {} 细分失败：{reason}",
+                    entry.triangle
+                )),
+            }
+        }
+        (added, warnings)
     }
 
     fn edge_length(&self, a: usize, b: usize) -> f64 {
@@ -1095,3 +1562,7 @@ fn brep_scale(brep: &Brep) -> f64 {
     let size = box3.size();
     size.length().max(1e-9)
 }
+
+#[cfg(test)]
+#[path = "tessellate_parallel_tests.rs"]
+mod parallel_tests;
