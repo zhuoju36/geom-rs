@@ -187,6 +187,19 @@ pub fn shell_solid(brep: &Brep, thickness: f64, open_faces: &[usize]) -> AdvResu
             .iter()
             .map(|segment| offset_points[segment.start_vertex])
             .collect();
+        // 厚度恰好压到偏移边界退化（例如单位盒向内 0.5：所有偏移点收缩到中心）
+        // 时，偏移面已经没有面积。这属于**厚度**越界，不是平面环拓扑错误；
+        // 必须在 `PlanarFace` 的去重/面积校验之前显式报 `shell.thickness`。
+        let offset_area = planar_polygon_area(&offset_polygon, &face.plane);
+        let degenerate_area_tolerance = (tolerance * tolerance).max(1e-24);
+        if offset_area <= degenerate_area_tolerance {
+            return Err(AdvError::new(
+                "shell.thickness",
+                format!(
+                    "厚度 {thickness} 使面 {face_index} 的偏移边界退化（面积 {offset_area} ≤ {degenerate_area_tolerance}）；请减小厚度"
+                ),
+            ));
+        }
         offset_shell.push((offset_polygon.clone(), face.plane.clone()));
         faces.push(PlanarFace::new(
             PlaneSurface {
@@ -320,6 +333,26 @@ fn bounding_center(points: &[Point3]) -> Point3 {
         );
     }
     minimum + (maximum - minimum) * 0.5
+}
+
+/// 平面多边形面积（投影到 `plane` 的 `(xAxis, normal×xAxis)` 基后 shoelace）。
+///
+/// 只用于诊断偏移边界是否退化；输入点都应在 `plane` 上（偏移面与原面平行）。
+fn planar_polygon_area(points: &[Point3], plane: &PlaneSurface) -> f64 {
+    if points.len() < 3 {
+        return 0.0;
+    }
+    let x_axis = plane.x_axis;
+    let y_axis = plane.y_axis();
+    let mut area = 0.0;
+    for index in 0..points.len() {
+        let next = (index + 1) % points.len();
+        let current = points[index] - plane.origin;
+        let following = points[next] - plane.origin;
+        area += current.dot(x_axis) * following.dot(y_axis)
+            - following.dot(x_axis) * current.dot(y_axis);
+    }
+    (0.5 * area).abs()
 }
 
 /// 一组「多边形 + 外法向平面」围成的闭合壳体积（散度定理）。
@@ -458,8 +491,11 @@ mod tests {
         let volume = geom_ops::solid_volume(&result, 1e-9).expect("体积");
         assert_close(volume, 1.0 - 0.02_f64.powi(3), 1e-12, "薄壁抽壳体积");
 
-        // 0.5：偏移面退化（内腔面收缩成线），由平面环校验报错。
-        assert_eq!(error_code(shell_solid(&brep, 0.5, &[])), "planar.loop");
+        // 0.5：偏移面退化（内腔面收缩成一点/线）。这属于厚度越界，错误码
+        // 必须落在 `shell.thickness` 族，而不是平面环拓扑错误 `planar.loop`。
+        assert_eq!(error_code(shell_solid(&brep, 0.5, &[])), "shell.thickness");
+        // 开口抽壳同样在偏移面退化时优先报 `shell.thickness`。
+        assert_eq!(error_code(shell_solid(&brep, 0.5, &[0])), "shell.thickness");
         // 0.51：内腔反转，由厚度检查拒绝。
         assert_eq!(error_code(shell_solid(&brep, 0.51, &[])), "shell.thickness");
     }
