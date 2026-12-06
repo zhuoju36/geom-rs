@@ -1,0 +1,400 @@
+{
+  "schema": "geom-perf-profile/v1",
+  "generatedBy": "tests/bench/perf-cap-pipe.sh",
+  "note": "只测量；release；warm-up + 多次中位；同机有并行负载，单次波动 ±10-15%",
+  "env": {
+    "uname": "Linux 6.18.54.1-microsoft-standard-WSL2 x86_64",
+    "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+    "nproc": "16",
+    "repo": "/home/zhuoju36/software-automation/geom-rs"
+  },
+  "probe_results": {
+    "cap.construct_open_surface": {
+      "iters": 3,
+      "median_ms": 0.011,
+      "min_ms": 0.011,
+      "max_ms": 0.015,
+      "allocs": 329,
+      "alloc_bytes": 19808,
+      "reallocs": 228
+    },
+    "cap.cap_boundaries": {
+      "iters": 3,
+      "median_ms": 1153.879,
+      "min_ms": 1115.55,
+      "max_ms": 1175.51,
+      "allocs": 65208345,
+      "alloc_bytes": 2346575996,
+      "reallocs": 732
+    },
+    "cap.external_validate": {
+      "iters": 3,
+      "median_ms": 0.013,
+      "min_ms": 0.013,
+      "max_ms": 0.014
+    },
+    "cap.solid_volume_1e-9": {
+      "iters": 3,
+      "median_ms": 0.017,
+      "min_ms": 0.017,
+      "max_ms": 0.017
+    },
+    "cap.solid_area_1e-9": {
+      "iters": 3,
+      "median_ms": 0.035,
+      "min_ms": 0.021,
+      "max_ms": 0.037
+    },
+    "cap.solid_volume_1e-6": {
+      "iters": 3,
+      "median_ms": 0.017,
+      "min_ms": 0.017,
+      "max_ms": 0.018
+    },
+    "cap.solid_area_1e-6": {
+      "iters": 3,
+      "median_ms": 0.019,
+      "min_ms": 0.019,
+      "max_ms": 0.019
+    },
+    "cap.external_naked_edges": {
+      "iters": 3,
+      "median_ms": 0.0,
+      "min_ms": 0.0,
+      "max_ms": 0.0
+    },
+    "pipe.pipe_curve_stadium": {
+      "iters": 3,
+      "median_ms": 0.324,
+      "min_ms": 0.305,
+      "max_ms": 0.355,
+      "allocs": 7469,
+      "alloc_bytes": 511496,
+      "reallocs": 1776
+    },
+    "pipe.solid_volume_1e-8": {
+      "iters": 3,
+      "median_ms": 947.312,
+      "min_ms": 935.556,
+      "max_ms": 974.387
+    },
+    "pipe.solid_area_1e-8": {
+      "iters": 3,
+      "median_ms": 1007.975,
+      "min_ms": 976.895,
+      "max_ms": 1016.347
+    },
+    "pipe.external_validate": {
+      "iters": 3,
+      "median_ms": 0.168,
+      "min_ms": 0.154,
+      "max_ms": 0.191
+    },
+    "pipe.pipe_curve_straight_analytic": {
+      "iters": 3,
+      "median_ms": 0.016,
+      "min_ms": 0.015,
+      "max_ms": 0.021,
+      "allocs": 505,
+      "alloc_bytes": 52500,
+      "reallocs": 380
+    },
+    "pipe.pipe_curve_circle_analytic": {
+      "iters": 3,
+      "median_ms": 0.035,
+      "min_ms": 0.034,
+      "max_ms": 0.036,
+      "allocs": 1165,
+      "alloc_bytes": 92648,
+      "reallocs": 228
+    },
+    "pipe.pipe_curve_open_3seg": {
+      "iters": 3,
+      "median_ms": 0.516,
+      "min_ms": 0.495,
+      "max_ms": 0.517,
+      "allocs": 17757,
+      "alloc_bytes": 767920,
+      "reallocs": 1724
+    },
+    "sew.box6_sew_faces": {
+      "iters": 3,
+      "median_ms": 0.072,
+      "min_ms": 0.069,
+      "max_ms": 0.089,
+      "allocs": 2185,
+      "alloc_bytes": 219064,
+      "reallocs": 1372
+    },
+    "sew.halfbox10_sew_faces": {
+      "iters": 3,
+      "median_ms": 0.117,
+      "min_ms": 0.117,
+      "max_ms": 0.121,
+      "allocs": 3481,
+      "alloc_bytes": 411928,
+      "reallocs": 2252
+    },
+    "sew.prism12_sew_faces": {
+      "iters": 3,
+      "median_ms": 0.27,
+      "min_ms": 0.214,
+      "max_ms": 0.423,
+      "allocs": 5857,
+      "alloc_bytes": 728824,
+      "reallocs": 3704
+    },
+    "metrics.torus_volume_1e-3": {
+      "iters": 3,
+      "median_ms": 0.121,
+      "min_ms": 0.107,
+      "max_ms": 0.128
+    },
+    "metrics.torus_area_1e-3": {
+      "iters": 3,
+      "median_ms": 0.131,
+      "min_ms": 0.092,
+      "max_ms": 0.174
+    },
+    "metrics.sphere_area_1e-3": {
+      "iters": 3,
+      "median_ms": 0.088,
+      "min_ms": 0.088,
+      "max_ms": 0.089
+    },
+    "metrics.torus_volume_1e-6": {
+      "iters": 3,
+      "median_ms": 0.441,
+      "min_ms": 0.44,
+      "max_ms": 0.456
+    },
+    "metrics.torus_area_1e-6": {
+      "iters": 3,
+      "median_ms": 0.092,
+      "min_ms": 0.092,
+      "max_ms": 0.093
+    },
+    "metrics.sphere_area_1e-6": {
+      "iters": 3,
+      "median_ms": 0.088,
+      "min_ms": 0.088,
+      "max_ms": 0.091
+    },
+    "metrics.torus_volume_1e-9": {
+      "iters": 3,
+      "median_ms": 0.456,
+      "min_ms": 0.44,
+      "max_ms": 0.534
+    },
+    "metrics.torus_area_1e-9": {
+      "iters": 3,
+      "median_ms": 0.092,
+      "min_ms": 0.092,
+      "max_ms": 0.093
+    },
+    "metrics.sphere_area_1e-9": {
+      "iters": 3,
+      "median_ms": 0.088,
+      "min_ms": 0.088,
+      "max_ms": 0.151
+    }
+  },
+  "sweeps": {
+    "cap_tolerance": [
+      {
+        "tolerance": 0.001,
+        "ms": 35.027,
+        "faces": 3,
+        "volume": 62.831853071796,
+        "area": 87.964594300514
+      },
+      {
+        "tolerance": 0.0001,
+        "ms": 135.037,
+        "faces": 3,
+        "volume": 62.831853071796,
+        "area": 87.964594300514
+      },
+      {
+        "tolerance": 1e-05,
+        "ms": 360.168,
+        "faces": 3,
+        "volume": 62.831853071796,
+        "area": 87.964594300514
+      },
+      {
+        "tolerance": 1e-06,
+        "ms": 1251.775,
+        "faces": 3,
+        "volume": 62.831853071796,
+        "area": 87.964594300514
+      },
+      {
+        "tolerance": 1e-07,
+        "ms": 1217.879,
+        "faces": 3,
+        "volume": 62.831853071796,
+        "area": 87.964594300514
+      },
+      {
+        "tolerance": 1e-08,
+        "ms": 1207.562,
+        "faces": 3,
+        "volume": 62.831853071796,
+        "area": 87.964594300514
+      },
+      {
+        "tolerance": 1e-09,
+        "ms": 1390.052,
+        "faces": 3,
+        "volume": 62.831853071796,
+        "area": 87.964594300514
+      }
+    ],
+    "pipe_metric_tolerance": [
+      {
+        "tolerance": 0.0001,
+        "volume_median_ms": 1038.24,
+        "area_median_ms": 1022.058,
+        "volume": 19.505070557,
+        "area": 78.038557703
+      },
+      {
+        "tolerance": 1e-05,
+        "volume_median_ms": 982.277,
+        "area_median_ms": 991.459,
+        "volume": 19.505070557,
+        "area": 78.038557703
+      },
+      {
+        "tolerance": 1e-06,
+        "volume_median_ms": 946.306,
+        "area_median_ms": 976.978,
+        "volume": 19.505070557,
+        "area": 78.038557703
+      },
+      {
+        "tolerance": 1e-07,
+        "volume_median_ms": 984.951,
+        "area_median_ms": 1013.702,
+        "volume": 19.505070557,
+        "area": 78.038557703
+      },
+      {
+        "tolerance": 1e-08,
+        "volume_median_ms": 1018.121,
+        "area_median_ms": 992.837,
+        "volume": 19.505070557,
+        "area": 78.038557703
+      }
+    ],
+    "pipe_station_scaling": [
+      {
+        "arc_radius": 1.0,
+        "median_ms": 0.508,
+        "nurbs_grid": "99x9"
+      },
+      {
+        "arc_radius": 3.0,
+        "median_ms": 0.428,
+        "nurbs_grid": "99x9"
+      },
+      {
+        "arc_radius": 6.0,
+        "median_ms": 0.367,
+        "nurbs_grid": "99x9"
+      },
+      {
+        "arc_radius": 12.0,
+        "median_ms": 0.396,
+        "nurbs_grid": "99x9"
+      }
+    ]
+  },
+  "nurbs_micro": {
+    "small_3x2": {
+      "evaluate_us_per_call": 0.389,
+      "derivatives_us_per_call": 1.263,
+      "allocs_per_call": 23.0
+    },
+    "big_99x9": {
+      "evaluate_us_per_call": 14.874,
+      "derivatives_us_per_call": 6.027,
+      "allocs_per_call": 23.0
+    }
+  },
+  "corpus_end_to_end": {
+    "pipe.circle_torus_01": {
+      "runs_ms": [
+        48.9,
+        49.7,
+        48.1,
+        48.7,
+        55.2
+      ],
+      "median_ms": 48.9,
+      "min_ms": 48.1,
+      "max_ms": 55.2
+    },
+    "pipe.line_capped_01": {
+      "runs_ms": [
+        5.1,
+        5.1,
+        5.3,
+        4.9,
+        5.0
+      ],
+      "median_ms": 5.1,
+      "min_ms": 4.9,
+      "max_ms": 5.3
+    },
+    "pipe.stadium_rail_01": {
+      "runs_ms": [
+        1922.1,
+        1954.1,
+        1881.0,
+        1990.9,
+        1890.0
+      ],
+      "median_ms": 1922.1,
+      "min_ms": 1881.0,
+      "max_ms": 1990.9
+    },
+    "sew_cap.cap_extruded_box_01": {
+      "runs_ms": [
+        5.5,
+        5.2,
+        5.6,
+        4.8,
+        5.1
+      ],
+      "median_ms": 5.2,
+      "min_ms": 4.8,
+      "max_ms": 5.6
+    },
+    "sew_cap.cap_extruded_cylinder_01": {
+      "runs_ms": [
+        960.1,
+        1013.2,
+        955.5,
+        968.7,
+        979.8
+      ],
+      "median_ms": 968.7,
+      "min_ms": 955.5,
+      "max_ms": 1013.2
+    },
+    "sew_cap.sew_exploded_box_01": {
+      "runs_ms": [
+        4.8,
+        5.2,
+        4.7,
+        5.1,
+        4.4
+      ],
+      "median_ms": 4.8,
+      "min_ms": 4.4,
+      "max_ms": 5.2
+    }
+  }
+}
