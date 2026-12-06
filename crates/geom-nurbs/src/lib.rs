@@ -19,7 +19,13 @@
 //! - M4.0：曲线-曲面求交（自适应折线 + 曲面 u/v 网格/BVH 粗筛 + 3×3
 //!   Newton/LM 精化；相切/奇异标 `transverse=false`，重合只给 warning）。
 //! - M4.3：曲面-曲面求交（解析优先：plane-plane/cylinder/cone/sphere/torus、
-//!   sphere-sphere、cylinder-cylinder；一般曲面显式 `unsupported`，M5 再做）。
+//!   sphere-sphere、cylinder-cylinder）。
+//! - M5.0：一般曲面 S-S 求交（`ss_numeric` 数值内核）：NURBS 按结点/重数拆
+//!   Bezier patch（控制点凸包 BVH 剔除）→ patch 采样种子（距离 + 法向夹角）→
+//!   切向 `n1×n2` 的 RK2 预估-校正 marching（自适应步长）→ 两曲面 4 变量
+//!   Newton/LM 投影（3 方程 4 未知 + 最小范数步）→ 拼接/闭环/去重；支持
+//!   NURBS/NURBS、NURBS/解析、旋转/拉伸组合，残差 ≤ `tolerance`（默认 1e-8，
+//!   实测 ~1e-13），相切/重合/退化只给 warning、不伪造曲线。
 //!
 //! 限制：
 //! - 曲线-曲面求交只枚举离散横截/相切点；曲线整体落在曲面上（重合）不返回
@@ -27,6 +33,9 @@
 //! - 曲线-曲线求交只保证横截相交；相切/重合交线不保证能枚举；
 //! - 面积只对张量积参数域做积分，裁剪区域由调用方给参数矩形；
 //! - `cone` 的参数化沿用 OpenNURBS 的 `(u, v)` 约定，未在真实 3dm 上验证；
+//! - 一般曲面 S-S 数值求交只处理**未裁剪**曲面：交线在参数域/人工窗口边界
+//!   截断时 `bounded=false` 并给 `truncated`/`unbounded` warning；相切邻域
+//!   可能整段跳过（`tangent`/`tangential`），裁剪与布尔由 M5.1 负责；
 //! - R1 类型化曲线：`Ellipse` 解析求值/导数/弧长/最近点/精确 NURBS 转换；
 //!   `PolyCurve` 段映射、G0/G1 检查、逐段弧长/最近点、升次拼接单 NURBS；
 //!   `typed_from_nurbs` 只做**结构 + 容差验证**的精确类型识别，自由 NURBS
@@ -46,6 +55,8 @@ pub mod polycurve;
 pub mod reparam;
 pub mod surface;
 pub mod surface_surface;
+
+mod ss_numeric;
 pub mod typed;
 
 pub use curve::{

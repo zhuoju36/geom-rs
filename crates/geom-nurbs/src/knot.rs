@@ -38,7 +38,7 @@ pub fn insert_knot_times(curve: &NurbsCurve, u: f64, times: usize) -> NurbsResul
     let mut points = homogeneous_points(curve);
     let mut knots = curve.knots.clone();
     for _ in 0..times {
-        insert_once(&mut points, &mut knots, curve.degree, u)?;
+        insert_knot_homogeneous(&mut points, &mut knots, curve.degree, u)?;
     }
     let (control_points, weights) = from_homogeneous_points(&points, curve.rational);
     Ok(NurbsCurve {
@@ -58,7 +58,12 @@ pub fn insert_knot(curve: &NurbsCurve, u: f64) -> NurbsResult<NurbsCurve> {
     insert_knot_times(curve, u, 1)
 }
 
-fn insert_once(
+/// 在齐次控制点序列上插入一次结点（1D）。
+///
+/// M5.0 的曲面 Bezier patch 分解按同一 Boehm 公式（见
+/// `ss_numeric::insert_net_once`）在二维齐次控制网上逐行/逐列展开；这里保留
+/// 1D 原语给曲线结点插入/分裂使用。
+pub(crate) fn insert_knot_homogeneous(
     points: &mut Vec<[f64; 4]>,
     knots: &mut Vec<f64>,
     degree: usize,
@@ -130,7 +135,7 @@ pub fn split(curve: &NurbsCurve, u: f64) -> NurbsResult<(NurbsCurve, NurbsCurve)
     let mut points = homogeneous_points(curve);
     let mut knots = curve.knots.clone();
     for _ in existing..curve.degree {
-        insert_once(&mut points, &mut knots, curve.degree, u)?;
+        insert_knot_homogeneous(&mut points, &mut knots, curve.degree, u)?;
     }
 
     let n = points.len() - 1;

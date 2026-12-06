@@ -331,27 +331,27 @@ fn validate_options(options: &IntersectOptions) -> Result<(), IntersectError> {
 /* ───────────────────────────── 基础几何 ───────────────────────────── */
 
 #[derive(Clone, Copy, Debug)]
-struct Aabb {
-    min: [f64; 3],
-    max: [f64; 3],
+pub(crate) struct Aabb {
+    pub(crate) min: [f64; 3],
+    pub(crate) max: [f64; 3],
 }
 
 impl Aabb {
-    fn empty() -> Self {
+    pub(crate) fn empty() -> Self {
         Self {
             min: [f64::INFINITY; 3],
             max: [f64::NEG_INFINITY; 3],
         }
     }
 
-    fn from_point(point: Point3) -> Self {
+    pub(crate) fn from_point(point: Point3) -> Self {
         Self {
             min: point.to_array(),
             max: point.to_array(),
         }
     }
 
-    fn from_points(points: &[Point3]) -> Option<Self> {
+    pub(crate) fn from_points(points: &[Point3]) -> Option<Self> {
         let mut bounds = Self::empty();
         for point in points {
             bounds = bounds.union(Self::from_point(*point));
@@ -359,11 +359,11 @@ impl Aabb {
         bounds.is_finite().then_some(bounds)
     }
 
-    fn from_two(a: Point3, b: Point3) -> Self {
+    pub(crate) fn from_two(a: Point3, b: Point3) -> Self {
         Self::from_point(a).union(Self::from_point(b))
     }
 
-    fn union(self, other: Self) -> Self {
+    pub(crate) fn union(self, other: Self) -> Self {
         Self {
             min: [
                 self.min[0].min(other.min[0]),
@@ -378,7 +378,7 @@ impl Aabb {
         }
     }
 
-    fn expand(self, margin: f64) -> Self {
+    pub(crate) fn expand(self, margin: f64) -> Self {
         Self {
             min: [
                 self.min[0] - margin,
@@ -393,7 +393,7 @@ impl Aabb {
         }
     }
 
-    fn overlaps(self, other: Self) -> bool {
+    pub(crate) fn overlaps(self, other: Self) -> bool {
         self.min[0] <= other.max[0]
             && self.max[0] >= other.min[0]
             && self.min[1] <= other.max[1]
@@ -402,14 +402,14 @@ impl Aabb {
             && self.max[2] >= other.min[2]
     }
 
-    fn is_finite(self) -> bool {
+    pub(crate) fn is_finite(self) -> bool {
         self.min
             .iter()
             .chain(self.max.iter())
             .all(|value| value.is_finite())
     }
 
-    fn longest_axis(self) -> usize {
+    pub(crate) fn longest_axis(self) -> usize {
         let extents = [
             self.max[0] - self.min[0],
             self.max[1] - self.min[1],
@@ -424,7 +424,7 @@ impl Aabb {
         axis
     }
 
-    fn center_axis(self, axis: usize) -> f64 {
+    pub(crate) fn center_axis(self, axis: usize) -> f64 {
         0.5 * (self.min[axis] + self.max[axis])
     }
 }
@@ -455,7 +455,9 @@ impl BvhNode {
 }
 
 /// 轴对齐包围盒 BVH。只用于粗筛，不追求最优树形。
-struct Bvh {
+///
+/// M5.0 起对 `surface_surface` 的 patch 剔除复用（`pub(crate)`）。
+pub(crate) struct Bvh {
     nodes: Vec<BvhNode>,
     order: Vec<usize>,
     boxes: Vec<Aabb>,
@@ -463,7 +465,7 @@ struct Bvh {
 }
 
 impl Bvh {
-    fn build(boxes: Vec<Aabb>) -> Self {
+    pub(crate) fn build(boxes: Vec<Aabb>) -> Self {
         let count = boxes.len();
         let mut tree = Self {
             nodes: Vec::new(),
@@ -518,7 +520,7 @@ impl Bvh {
         node
     }
 
-    fn query(&self, query: Aabb, out: &mut Vec<usize>) {
+    pub(crate) fn query(&self, query: Aabb, out: &mut Vec<usize>) {
         let Some(root) = self.root else {
             return;
         };

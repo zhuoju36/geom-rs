@@ -1,9 +1,11 @@
-//! 曲面-曲面求交（M4.3，解析优先）。
+//! 曲面-曲面求交（M4.3 解析闭式 + M5.0 一般曲面数值）。
 //!
 //! # 范围
 //!
-//! 第一阶段只做**解析曲面**的两两组合，不做 NURBS/一般曲面（留给 M5，返回
-//! `supported=false` + `unsupported` warning，由上层回退 OCCT）：
+//! 解析闭式对（下表）走精确公式；其余所有组合（NURBS/NURBS、NURBS/解析、
+//! 旋转/拉伸、以及未列出的解析对如 cylinder-sphere）走
+//! 内部模块 `ss_numeric` 的 Bezier patch + BVH + 种子 +
+//! marching + Newton 投影数值内核，结果 `approximate=true`、`analytic=None`：
 //!
 //! | 组合 | 结果 | 是否闭式 |
 //! |---|---|---|
@@ -16,6 +18,7 @@
 //! | cylinder-cylinder 同轴 | 异半径无交；同半径 → 重合 warning | 闭式 |
 //! | cylinder-cylinder 平行异轴 | 0/1/2 条母线直线（相切 1 条） | 闭式 |
 //! | cylinder-cylinder 相交轴 | 二次方程闭式解 v(u) + 分支追踪，`approximate=true` | 采样 |
+//! | 其它（含 NURBS/旋转/拉伸） | patch 对 + 种子 + marching + Newton（M5.0） | 数值 |
 //!
 //! # 输出
 //!
@@ -26,25 +29,31 @@
 //! - plane：`p = origin + x_axis·u + (normal × x_axis)·v`；
 //! - cylinder/cone/torus：`x`/`y` 为轴正交化后的径向基，`v` 为轴向参数
 //!   （torus 的 `v` 为管截面参数）；
-//! - sphere：OpenNURBS 约定的世界 Z 经纬度参数化。
+//! - sphere：OpenNURBS 约定的世界 Z 经纬度参数化；
+//! - revolution/extrusion：与 [`crate::evaluate_surface`] 的域映射一致；
+//! - NURBS：de Boor 张量积参数化（u/v 直接是结点参数）。
 //!
-//! `max_distance` 是同一采样点在两张曲面上求值后的最大距离，解析/采样曲线都
-//! 应在容差内（默认 `1e-8`）。`tangent_error` 是离散切向相对两张曲面切平面的
-//! 最大偏差（`|t̂·n|`），`surface_normal_angle` 是两张曲面法向夹角的最小值——
+//! `max_distance` 是同一采样点在两张曲面上求值后的最大距离，解析/数值曲线都
+//! 必须在容差内（默认 `1e-8`）。`tangent_error` 是离散切向相对两张曲面切平面
+//! 的最大偏差（`|t̂·n|`），`surface_normal_angle` 是两张曲面法向夹角的最小值——
 //! 接近 0 表示两曲面沿交线相切，会追加 `tangential` warning，但**不伪造**曲线。
 //!
 //! # 约定与限制
 //!
-//! - 闭曲线 `closed=true`，点列**不重复首点**（长度包含闭合弦）；开链同理。
+//! - 解析闭曲线 `closed=true`，点列**不重复首点**（长度包含闭合弦）；数值
+//!   marching 得到的闭曲线保留“末点 = 首点”的重复采样，便于上层直接验证
+//!   首尾一致（长度中该段长度为 0）。
 //! - 解析直线是无界的，`bounded=false`，点列给出直线上一段代表（起点 + 单位
 //!   方向），长度字段只对有限曲线有意义。
-//! - plane-cone 的双曲线/抛物线分支无界，按 [`SsOptions::max_extent`] 截断并给
+//! - 无界分支（如 plane-cone 的双曲线/抛物线、无界拉伸与平面的交线）按
+//!   [`SsOptions::max_extent`] / 数值窗口截断，`bounded=false` 并给
 //!   `unbounded` warning；不伪造有限闭曲线。
-//! - cylinder-cylinder 相交轴用“按 u 求 v 的二次方程 + 分支追踪”；每个点精确
-//!   落在两张曲面上，但曲线拓扑是数值追踪，故 `approximate=true`。
-//! - 没有 Newton 精化：本阶段的解析公式在浮点意义上已是闭式解；采样分支只做
-//!   参数采样，不做投影迭代，以免把误差藏进 `max_distance`。
-//! - 不处理裁剪（面域）：本 API 给的是**无限曲面**的交线，裁剪由调用方做。
+//! - 数值求交的相切/重合/法向平行只给 `tangent` / `tangential` / `coincident`
+//!   warning，不生成伪点；退化步长/预算超限同样 warning + 空结果或提前终止。
+//! - 不处理裁剪（面域）：本 API 给的是**无限曲面**（或 NURBS 自然参数域）的
+//!   交线，裁剪由调用方做。
+//! - 性能：典型单对（< 16 个 Bezier patch）在 release 下单次 < 100 ms，见
+//!   `docs/m5.0-ss-nurbs.md`。
 
 use std::f64::consts::TAU;
 
@@ -53,7 +62,8 @@ use geom_core::surface::{
     ConeSurface, CylinderSurface, PlaneSurface, SphereSurface, Surface, TorusSurface,
 };
 
-use crate::surface::{evaluate_surface, surface_derivatives};
+use crate::ss_numeric::{intersect_numeric, NumericSample};
+use crate::surface::{evaluate_surface, surface_derivatives, surface_domain};
 
 /// 判定两方向平行的正弦阈值（相对量，不做尺度缩放）。
 const PARALLEL_EPS: f64 = 1e-12;
@@ -77,6 +87,14 @@ pub struct SsOptions {
     pub duplicate_tolerance: f64,
     /// 曲面沿交线相切的法向夹角阈值（弧度），低于它追加 `tangential` warning。
     pub tangent_tolerance: f64,
+    /// 数值 Newton/LM 的最大迭代次数（M5.0 一般曲面求交）。
+    pub max_iterations: usize,
+    /// 每张曲面 Bezier/参数 patch 数上限（M5.0；防止参数网格爆炸）。
+    pub max_patches: usize,
+    /// marching 的 3D 步长（模型单位）；`0` 表示按场景尺度自动取。
+    pub step_size: f64,
+    /// 数值交线拼接/去重的空间容差（M5.0）。
+    pub dedupe: f64,
 }
 
 impl Default for SsOptions {
@@ -88,6 +106,10 @@ impl Default for SsOptions {
             max_extent: 1e4,
             duplicate_tolerance: 1e-9,
             tangent_tolerance: 1e-6,
+            max_iterations: 48,
+            max_patches: 1024,
+            step_size: 0.0,
+            dedupe: 1e-7,
         }
     }
 }
@@ -213,8 +235,10 @@ impl IntersectionCurve {
 pub struct SsResult {
     /// 交线（可能为空）。
     pub curves: Vec<IntersectionCurve>,
-    /// 可读 warning（前缀稳定：`unsupported` / `coincident` / `parallel` /
-    /// `tangent` / `tangential` / `unbounded` / `approximate` / `invalid-surface`）。
+    /// 可读 warning（前缀稳定：`unsupported` / `invalid-options` /
+    /// `invalid-surface` / `coincident` / `parallel` / `tangent` / `tangential` /
+    /// `unbounded` / `truncated` / `degenerate` / `budget` / `no-intersection` /
+    /// `approximate` / `precision`）。
     pub warnings: Vec<String>,
     /// 该曲面类型组合是否属于第一阶段支持矩阵。
     pub supported: bool,
@@ -232,8 +256,16 @@ impl SsResult {
 
 /* ───────────────────────── 公开入口 ───────────────────────── */
 
-/// 该曲面组合是否属于第一阶段解析 S-S 支持矩阵（与输入几何是否合法无关）。
-pub fn supports_surface_surface(first: &Surface, second: &Surface) -> bool {
+/// 该曲面组合是否支持 S-S 求交（与输入几何是否合法无关）。
+///
+/// M5.0 起所有 [`Surface`] 变体组合都支持：解析闭式对走精确路径，其余走数值
+/// 内核；几何非法由 [`intersect_surface_surface`] 返回 `invalid-surface`。
+pub fn supports_surface_surface(_first: &Surface, _second: &Surface) -> bool {
+    true
+}
+
+/// 是否属于 M4.3 的解析闭式/闭式采样矩阵。
+fn is_analytic_pair(first: &Surface, second: &Surface) -> bool {
     use Surface::*;
     matches!(
         (first, second),
@@ -251,27 +283,79 @@ pub fn supports_surface_surface(first: &Surface, second: &Surface) -> bool {
     )
 }
 
-/// 求两张曲面的交线（解析优先）。
+/// 选项合法性校验。非法选项显式 `invalid-options`，不静默夹取。
+fn validate_options(options: &SsOptions) -> Result<(), String> {
+    if !options.tolerance.is_finite() || options.tolerance <= 0.0 {
+        return Err(format!(
+            "tolerance 必须是有限正数，实际 {}",
+            options.tolerance
+        ));
+    }
+    if options.closed_samples < 3 {
+        return Err(format!(
+            "closed_samples 必须 >= 3，实际 {}",
+            options.closed_samples
+        ));
+    }
+    if !options.branch_jump_factor.is_finite() || options.branch_jump_factor < 1.0 {
+        return Err(format!(
+            "branch_jump_factor 必须是 >= 1 的有限数，实际 {}",
+            options.branch_jump_factor
+        ));
+    }
+    if !options.max_extent.is_finite() || options.max_extent <= 0.0 {
+        return Err(format!(
+            "max_extent 必须是有限正数，实际 {}",
+            options.max_extent
+        ));
+    }
+    if !options.duplicate_tolerance.is_finite() || options.duplicate_tolerance <= 0.0 {
+        return Err(format!(
+            "duplicate_tolerance 必须是有限正数，实际 {}",
+            options.duplicate_tolerance
+        ));
+    }
+    if !options.tangent_tolerance.is_finite() || options.tangent_tolerance < 0.0 {
+        return Err(format!(
+            "tangent_tolerance 必须是有限非负数，实际 {}",
+            options.tangent_tolerance
+        ));
+    }
+    if options.max_iterations == 0 || options.max_iterations > 4096 {
+        return Err(format!(
+            "max_iterations 必须在 1..=4096 内，实际 {}",
+            options.max_iterations
+        ));
+    }
+    if options.max_patches == 0 || options.max_patches > 1_000_000 {
+        return Err(format!(
+            "max_patches 必须在 1..=1000000 内，实际 {}",
+            options.max_patches
+        ));
+    }
+    if !options.step_size.is_finite() || options.step_size < 0.0 {
+        return Err(format!(
+            "step_size 必须是有限非负数（0 = 自动），实际 {}",
+            options.step_size
+        ));
+    }
+    if !options.dedupe.is_finite() || options.dedupe <= 0.0 {
+        return Err(format!("dedupe 必须是有限正数，实际 {}", options.dedupe));
+    }
+    Ok(())
+}
+
+/// 求两张曲面的交线（解析闭式优先，其余走 M5.0 数值内核）。
 ///
-/// 不支持的组合返回 `supported=false` + `unsupported` warning，不报错、不伪造：
-/// 上层（例如 OCCT 回退）可据此决定下一步。
+/// 非法选项/几何返回 `supported=false` + `invalid-options` / `invalid-surface`
+/// warning，不报错、不伪造：上层（例如 OCCT 回退）可据此决定下一步。
 pub fn intersect_surface_surface(
     first: &Surface,
     second: &Surface,
     options: &SsOptions,
 ) -> SsResult {
-    if !options.tolerance.is_finite() || options.tolerance <= 0.0 {
-        return SsResult::unsupported(format!(
-            "invalid-options: tolerance 必须是有限正数，实际 {}",
-            options.tolerance
-        ));
-    }
-    if !supports_surface_surface(first, second) {
-        return SsResult::unsupported(format!(
-            "unsupported: {} × {} 的解析 S-S 求交未实现（M5 再支持 NURBS/一般曲面）",
-            first.kind(),
-            second.kind()
-        ));
+    if let Err(reason) = validate_options(options) {
+        return SsResult::unsupported(format!("invalid-options: {reason}"));
     }
     for surface in [first, second] {
         if let Err(reason) = check_surface(surface) {
@@ -282,27 +366,61 @@ pub fn intersect_surface_surface(
         }
     }
 
-    let mut output = SsOutput::default();
-    match (first, second) {
-        (Surface::Plane(a), Surface::Plane(b)) => plane_plane(a, b, options, &mut output),
-        (Surface::Plane(a), Surface::Cylinder(b)) => plane_cylinder(a, b, options, &mut output),
-        (Surface::Cylinder(a), Surface::Plane(b)) => plane_cylinder(b, a, options, &mut output),
-        (Surface::Plane(a), Surface::Sphere(b)) => plane_sphere(a, b, options, &mut output),
-        (Surface::Sphere(a), Surface::Plane(b)) => plane_sphere(b, a, options, &mut output),
-        (Surface::Plane(a), Surface::Cone(b)) => plane_cone(a, b, options, &mut output),
-        (Surface::Cone(a), Surface::Plane(b)) => plane_cone(b, a, options, &mut output),
-        (Surface::Plane(a), Surface::Torus(b)) => plane_torus(a, b, options, &mut output),
-        (Surface::Torus(a), Surface::Plane(b)) => plane_torus(b, a, options, &mut output),
-        (Surface::Sphere(a), Surface::Sphere(b)) => sphere_sphere(a, b, options, &mut output),
-        (Surface::Cylinder(a), Surface::Cylinder(b)) => {
-            cylinder_cylinder(a, b, options, &mut output)
+    let output = if is_analytic_pair(first, second) {
+        let mut output = SsOutput::default();
+        match (first, second) {
+            (Surface::Plane(a), Surface::Plane(b)) => plane_plane(a, b, options, &mut output),
+            (Surface::Plane(a), Surface::Cylinder(b)) => plane_cylinder(a, b, options, &mut output),
+            (Surface::Cylinder(a), Surface::Plane(b)) => plane_cylinder(b, a, options, &mut output),
+            (Surface::Plane(a), Surface::Sphere(b)) => plane_sphere(a, b, options, &mut output),
+            (Surface::Sphere(a), Surface::Plane(b)) => plane_sphere(b, a, options, &mut output),
+            (Surface::Plane(a), Surface::Cone(b)) => plane_cone(a, b, options, &mut output),
+            (Surface::Cone(a), Surface::Plane(b)) => plane_cone(b, a, options, &mut output),
+            (Surface::Plane(a), Surface::Torus(b)) => plane_torus(a, b, options, &mut output),
+            (Surface::Torus(a), Surface::Plane(b)) => plane_torus(b, a, options, &mut output),
+            (Surface::Sphere(a), Surface::Sphere(b)) => sphere_sphere(a, b, options, &mut output),
+            (Surface::Cylinder(a), Surface::Cylinder(b)) => {
+                cylinder_cylinder(a, b, options, &mut output)
+            }
+            _ => {
+                // is_analytic_pair 已覆盖全部分支。
+                return SsResult::unsupported("unsupported: 内部派发失败（不应发生）");
+            }
         }
-        _ => {
-            // supports_surface_surface 已覆盖全部分支。
-            return SsResult::unsupported("unsupported: 内部派发失败（不应发生）");
-        }
+        output
+    } else {
+        numeric_output(first, second, options)
+    };
+    // 数值内核在无法建立参数窗口/patch 分解失败时给 `unsupported:` /
+    // `invalid-surface:`；这些属于“不支持/几何非法”，保持 supported=false，
+    // 与解析路径的语义一致（上层可据此回退）。
+    if let Some(reason) = output.warnings.iter().find(|warning| {
+        warning.starts_with("unsupported") || warning.starts_with("invalid-surface")
+    }) {
+        return SsResult::unsupported(reason.clone());
     }
     finalize(first, second, options, output)
+}
+
+/// M5.0 数值内核结果 → 内部原始曲线（显式采样点，收尾阶段不再反解参数）。
+fn numeric_output(first: &Surface, second: &Surface, options: &SsOptions) -> SsOutput {
+    let result = intersect_numeric(first, second, options);
+    let mut output = SsOutput {
+        curves: Vec::new(),
+        warnings: result.warnings,
+    };
+    for curve in result.curves {
+        output.push(RawCurve {
+            kind: SsCurveKind::Sampled,
+            points: curve.samples.iter().map(|sample| sample.point).collect(),
+            closed: curve.closed,
+            bounded: curve.bounded,
+            approximate: true,
+            analytic: None,
+            explicit: Some(curve.samples),
+        });
+    }
+    output
 }
 
 /* ───────────────────────── 内部：结果累积与收尾 ───────────────────────── */
@@ -316,6 +434,11 @@ struct RawCurve {
     bounded: bool,
     approximate: bool,
     analytic: Option<SsAnalytic>,
+    /// M5.0 数值交线：已带两张曲面参数与残差的显式采样点。
+    ///
+    /// 有值时收尾阶段不再做参数反解（NURBS/旋转/拉伸没有全局闭式反解），
+    /// 只做精度复核、拼接与统计。
+    explicit: Option<Vec<NumericSample>>,
 }
 
 impl RawCurve {
@@ -328,6 +451,7 @@ impl RawCurve {
             bounded: false,
             approximate: false,
             analytic: Some(SsAnalytic::Line { origin, direction }),
+            explicit: None,
         }
     }
 
@@ -344,6 +468,7 @@ impl RawCurve {
                 normal,
                 radius,
             }),
+            explicit: None,
         }
     }
 
@@ -355,6 +480,7 @@ impl RawCurve {
             bounded: closed,
             approximate,
             analytic: None,
+            explicit: None,
         }
     }
 }
@@ -405,6 +531,19 @@ fn build_curve(
     options: &SsOptions,
     mut raw: RawCurve,
 ) -> (Option<IntersectionCurve>, Vec<String>) {
+    if let Some(explicit) = raw.explicit.take() {
+        return build_explicit_curve(first, second, options, raw, explicit);
+    }
+    build_analytic_curve(first, second, options, raw)
+}
+
+/// 解析/分支追踪曲线收尾：3D 点 → 两曲面参数（闭式反解）→ 精度复核。
+fn build_analytic_curve(
+    first: &Surface,
+    second: &Surface,
+    options: &SsOptions,
+    mut raw: RawCurve,
+) -> (Option<IntersectionCurve>, Vec<String>) {
     let mut warnings = Vec::new();
     // 1) 连续重复点去重（闭曲线首尾若重复则去掉尾点）。
     raw.points = dedupe_points(&raw.points, options.duplicate_tolerance);
@@ -421,7 +560,6 @@ fn build_curve(
 
     // 2) 求两曲面参数、求值并检查精度。
     let mut samples = Vec::with_capacity(raw.points.len());
-    let mut max_distance = 0.0_f64;
     let mut skipped = 0usize;
     for point in &raw.points {
         let Some((u1, v1)) = inverse_parameters(first, *point) else {
@@ -444,7 +582,6 @@ fn build_curve(
             skipped += 1;
             continue;
         }
-        max_distance = max_distance.max(distance);
         samples.push(SsSample {
             point: point1,
             u1,
@@ -464,10 +601,128 @@ fn build_curve(
         warnings.push("precision: 有效采样点不足 2 个，已丢弃该交线（不伪造）".to_string());
         return (None, warnings);
     }
+    let closed = raw.closed && samples.len() >= 3;
+    let (curve, curve_warnings) = finish_curve(
+        first,
+        second,
+        options,
+        raw.kind,
+        samples,
+        closed,
+        raw.bounded,
+        raw.approximate,
+        raw.analytic,
+        false,
+    );
+    warnings.extend(curve_warnings);
+    (curve, warnings)
+}
 
-    // 3) 切向误差 + 法向夹角（相切检测）。
+/// M5.0 数值曲线收尾：显式采样点已带参数与残差，只做严格复核与统计。
+fn build_explicit_curve(
+    first: &Surface,
+    second: &Surface,
+    options: &SsOptions,
+    raw: RawCurve,
+    explicit: Vec<NumericSample>,
+) -> (Option<IntersectionCurve>, Vec<String>) {
+    let mut warnings = Vec::new();
+    let dedupe = options.dedupe.max(options.duplicate_tolerance).max(1e-15);
+    let mut chosen: Vec<NumericSample> = Vec::with_capacity(explicit.len());
+    for sample in explicit {
+        if !sample.point.is_finite()
+            || !sample.u1.is_finite()
+            || !sample.v1.is_finite()
+            || !sample.u2.is_finite()
+            || !sample.v2.is_finite()
+        {
+            continue;
+        }
+        if chosen
+            .last()
+            .map_or(true, |last| last.point.distance_to(sample.point) > dedupe)
+        {
+            chosen.push(sample);
+        }
+    }
+    let mut samples: Vec<SsSample> = Vec::with_capacity(chosen.len());
+    let mut skipped = 0usize;
+    for sample in chosen {
+        let (Ok(point1), Ok(point2)) = (
+            evaluate_surface(first, sample.u1, sample.v1),
+            evaluate_surface(second, sample.u2, sample.v2),
+        ) else {
+            skipped += 1;
+            continue;
+        };
+        let distance = point1.distance_to(point2);
+        if !distance.is_finite() || distance > options.tolerance {
+            skipped += 1;
+            continue;
+        }
+        samples.push(SsSample {
+            point: point1,
+            u1: sample.u1,
+            v1: sample.v1,
+            u2: sample.u2,
+            v2: sample.v2,
+            distance,
+        });
+    }
+    if skipped > 0 {
+        warnings.push(format!(
+            "precision: {skipped} 个数值采样点的 |S1-S2| 超过容差 {}，已忽略",
+            options.tolerance
+        ));
+    }
+    // 闭环：末端精确吸附到首点（数值闭环保留重复首点，首尾一致）。
+    let closed = raw.closed && samples.len() >= 3;
+    if closed {
+        let snapped = samples[0];
+        let last_index = samples.len() - 1;
+        samples[last_index] = snapped;
+    }
+    if samples.len() < 2 || (closed && samples.len() < 3) {
+        warnings.push("precision: 有效采样点不足 2 个，已丢弃该交线（不伪造）".to_string());
+        return (None, warnings);
+    }
+    let (curve, curve_warnings) = finish_curve(
+        first,
+        second,
+        options,
+        raw.kind,
+        samples,
+        closed,
+        raw.bounded,
+        true,
+        None,
+        true,
+    );
+    warnings.extend(curve_warnings);
+    (curve, warnings)
+}
+
+/// 统一统计：切向误差/法向夹角/长度/相切 warning/近似 warning。
+#[allow(clippy::too_many_arguments)]
+fn finish_curve(
+    first: &Surface,
+    second: &Surface,
+    options: &SsOptions,
+    kind: SsCurveKind,
+    samples: Vec<SsSample>,
+    closed: bool,
+    bounded: bool,
+    approximate: bool,
+    analytic: Option<SsAnalytic>,
+    numeric: bool,
+) -> (Option<IntersectionCurve>, Vec<String>) {
+    let mut warnings = Vec::new();
     let count = samples.len();
-    let closed = raw.closed && count >= 3;
+    let mut max_distance = 0.0_f64;
+    for sample in &samples {
+        max_distance = max_distance.max(sample.distance);
+    }
+    // 1) 切向误差 + 法向夹角（相切检测）。
     let mut tangent_error = 0.0_f64;
     let mut min_normal_angle = std::f64::consts::FRAC_PI_2;
     for index in 0..count {
@@ -515,7 +770,7 @@ fn build_curve(
         let angle = normal1.dot(normal2).clamp(-1.0, 1.0).acos();
         min_normal_angle = min_normal_angle.min(angle);
     }
-    // 4) 长度（闭曲线含闭合弦）。
+    // 2) 长度（闭曲线含闭合弦）。
     let mut length = 0.0_f64;
     for window in samples.windows(2) {
         length += window[0].point.distance_to(window[1].point);
@@ -531,7 +786,7 @@ fn build_curve(
             "tangential: 两张曲面沿交线相切（最小法向夹角 {min_normal_angle:.3e} rad），交线退化，请勿据此做布尔"
         ));
     }
-    if raw.approximate {
+    if approximate && !numeric {
         warnings.push(
             "approximate: 交线拓扑由参数采样/分支追踪得到（采样点仍满足精度容差）".to_string(),
         );
@@ -539,12 +794,12 @@ fn build_curve(
 
     (
         Some(IntersectionCurve {
-            kind: raw.kind,
+            kind,
             points: samples,
             closed,
-            bounded: raw.bounded,
-            approximate: raw.approximate,
-            analytic: raw.analytic,
+            bounded,
+            approximate,
+            analytic,
             length,
             max_distance,
             tangent_error,
@@ -666,8 +921,59 @@ fn check_surface(surface: &Surface) -> Result<(), String> {
             check_axis_basis(torus.axis, torus.x_axis)
         }
         Surface::Nurbs(_) | Surface::Revolution(_) | Surface::Extrusion(_) => {
-            Err("第一阶段不支持该曲面类型（M5）".to_string())
+            check_general_surface(surface)
         }
+    }
+}
+
+/// M5.0 一般曲面（NURBS/旋转/拉伸）的结构与可求值性校验。
+///
+/// 只拒绝“根本无法求值”的几何（缺域、权重非法、轴/方向为零等）；零法向的
+/// 退化 patch 留给数值内核给 `degenerate` warning，不在这里报 invalid-surface。
+fn check_general_surface(surface: &Surface) -> Result<(), String> {
+    let (u, v) =
+        surface_domain(surface).ok_or_else(|| "缺少自然参数域（结点/轮廓域不足）".to_string())?;
+    let probe = |range: [f64; 2]| -> f64 {
+        if range[0].is_finite() && range[1].is_finite() && range[1] > range[0] {
+            0.5 * (range[0] + range[1])
+        } else {
+            0.0
+        }
+    };
+    let (u, v) = (probe(u), probe(v));
+    evaluate_surface(surface, u, v).map_err(|error| format!("曲面求值失败：{error}"))?;
+    surface_derivatives(surface, u, v).map_err(|error| format!("曲面偏导求值失败：{error}"))?;
+    match surface {
+        Surface::Nurbs(nurbs) => {
+            for (name, knots) in [("u", &nurbs.knots_u), ("v", &nurbs.knots_v)] {
+                if knots.len() < 2 || knots.iter().any(|value| !value.is_finite()) {
+                    return Err(format!("NURBS 结点向量 {name} 含非有限值"));
+                }
+                if knots.windows(2).any(|window| window[1] < window[0]) {
+                    return Err(format!("NURBS 结点向量 {name} 不是非降序"));
+                }
+            }
+            Ok(())
+        }
+        Surface::Revolution(revolution) => {
+            if !revolution.axis_origin.is_finite() {
+                return Err("旋转轴 origin 不是有限点".to_string());
+            }
+            if !revolution.axis_direction.is_finite()
+                || revolution.axis_direction.length() <= DEGENERATE_EPS
+            {
+                return Err("旋转轴方向是零向量或非有限值".to_string());
+            }
+            Ok(())
+        }
+        Surface::Extrusion(extrusion) => {
+            if !extrusion.vector.is_finite() || extrusion.vector.length() <= DEGENERATE_EPS {
+                return Err("拉伸方向是零向量或非有限值".to_string());
+            }
+            Ok(())
+        }
+        // NURBS 的结构/权重校验由 evaluate_surface / surface_derivatives 完成。
+        _ => Ok(()),
     }
 }
 
@@ -946,6 +1252,7 @@ fn plane_cylinder(
                 normal,
                 radius: major_radius,
             }),
+            explicit: None,
         };
         output.push(curve);
     } else {
@@ -962,6 +1269,7 @@ fn plane_cylinder(
                 major_radius,
                 minor_radius,
             }),
+            explicit: None,
         });
     }
 }
@@ -1581,7 +1889,7 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_pair_flags_and_warning() {
+    fn nurbs_pair_is_supported_by_m5_numeric_kernel() {
         let nurbs = Surface::Nurbs(geom_core::surface::NurbsSurface {
             degree_u: 1,
             degree_v: 1,
@@ -1596,9 +1904,15 @@ mod tests {
             periodic_u: false,
             periodic_v: false,
         });
-        let result = intersect_surface_surface(&z_plane(0.0), &nurbs, &SsOptions::default());
-        assert!(!result.supported);
+        // z = 0.5 的平面与 z = 0 的双线性 patch 无交；M5.0 起该组合由数值内核
+        // 处理（supported=true），只给 no-intersection 而不是 unsupported。
+        let result = intersect_surface_surface(&z_plane(0.5), &nurbs, &SsOptions::default());
+        assert!(result.supported);
         assert!(result.curves.is_empty());
-        assert!(result.warnings.iter().any(|w| w.starts_with("unsupported")));
+        assert!(!result.warnings.iter().any(|w| w.starts_with("unsupported")));
+        assert!(result
+            .warnings
+            .iter()
+            .any(|w| w.starts_with("no-intersection")));
     }
 }

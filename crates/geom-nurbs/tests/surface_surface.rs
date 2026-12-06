@@ -647,37 +647,62 @@ fn swapping_surface_order_keeps_geometry_and_parameters_consistent() {
 /* ───────────────────────── 支持矩阵与回退 ───────────────────────── */
 
 #[test]
-fn support_matrix_matches_first_stage() {
+fn support_matrix_all_surface_pairs_are_supported() {
+    // M5.0 起解析闭式对 + 一般曲面数值组合全部进入支持矩阵。
     let surfaces = [
         plane(Point3::ORIGIN, Vec3::Z, Vec3::X),
         z_cylinder(1.0),
         sphere(Point3::ORIGIN, 1.0),
         cone(Point3::ORIGIN, Vec3::Z, Vec3::X, FRAC_PI_4),
         torus(Point3::ORIGIN, Vec3::Z, Vec3::X, 2.0, 0.5),
-    ];
-    let names = ["plane", "cylinder", "sphere", "cone", "torus"];
-    let supported = [
-        [true, true, true, true, true],
-        [true, true, false, false, false],
-        [true, false, true, false, false],
-        [true, false, false, false, false],
-        [true, false, false, false, false],
+        Surface::Revolution(geom_core::surface::RevolutionSurface {
+            curve: geom_core::Curve::Line(geom_core::curve::LineCurve {
+                reversed: false,
+                start: Point3::new(1.0, 0.0, 0.0),
+                end: Point3::new(1.0, 0.0, 1.0),
+            }),
+            axis_origin: Point3::ORIGIN,
+            axis_direction: Vec3::Z,
+            u_domain: None,
+            v_domain: None,
+        }),
+        Surface::Extrusion(geom_core::surface::ExtrusionSurface {
+            profile: geom_core::Curve::Line(geom_core::curve::LineCurve {
+                reversed: false,
+                start: Point3::new(-1.0, 0.0, 0.0),
+                end: Point3::new(1.0, 0.0, 0.0),
+            }),
+            vector: Vec3::Z,
+            u_domain: Some([0.0, 1.0]),
+            v_domain: None,
+        }),
+        Surface::Nurbs(NurbsSurface {
+            degree_u: 1,
+            degree_v: 1,
+            knots_u: vec![0.0, 0.0, 1.0, 1.0],
+            knots_v: vec![0.0, 0.0, 1.0, 1.0],
+            control_points: vec![
+                vec![Point3::ORIGIN, Point3::new(0.0, 1.0, 0.0)],
+                vec![Point3::new(1.0, 0.0, 0.0), Point3::new(1.0, 1.0, 0.0)],
+            ],
+            weights: Vec::new(),
+            rational: false,
+            periodic_u: false,
+            periodic_v: false,
+        }),
     ];
     for (index, first) in surfaces.iter().enumerate() {
         for (other, second) in surfaces.iter().enumerate() {
-            assert_eq!(
+            assert!(
                 supports_surface_surface(first, second),
-                supported[index][other],
-                "{}×{} 支持矩阵不符",
-                names[index],
-                names[other]
+                "第 {index}×{other} 组合应被 M5.0 支持"
             );
         }
     }
 }
 
 #[test]
-fn nurbs_pairs_are_explicitly_unsupported() {
+fn nurbs_pairs_use_numeric_kernel_and_are_supported() {
     let nurbs = Surface::Nurbs(NurbsSurface {
         degree_u: 1,
         degree_v: 1,
@@ -692,14 +717,18 @@ fn nurbs_pairs_are_explicitly_unsupported() {
         periodic_u: false,
         periodic_v: false,
     });
-    let plane_side = intersect_surface_surface(&xy_plane(0.0), &nurbs, &options());
-    assert!(!plane_side.supported);
+    // z = 0.5 平面与 z = 0 patch 无交，但组合必须被支持（不再 unsupported）。
+    let plane_side = intersect_surface_surface(&xy_plane(0.5), &nurbs, &options());
+    assert!(plane_side.supported);
     assert!(plane_side.curves.is_empty());
-    assert!(warning_prefix(&plane_side, "unsupported"));
+    assert!(warning_prefix(&plane_side, "no-intersection"));
+    assert!(!warning_prefix(&plane_side, "unsupported"));
 
     let nurbs_pair = intersect_surface_surface(&nurbs, &nurbs, &options());
-    assert!(!nurbs_pair.supported);
-    assert!(warning_prefix(&nurbs_pair, "unsupported"));
+    assert!(nurbs_pair.supported);
+    assert!(nurbs_pair.curves.is_empty());
+    // 同一张 patch 与自身重合 → coincident，不伪造曲线。
+    assert!(warning_prefix(&nurbs_pair, "coincident"));
 }
 
 #[test]
