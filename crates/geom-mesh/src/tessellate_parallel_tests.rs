@@ -250,3 +250,36 @@ fn repeated_parallel_runs_are_bitwise_identical() {
         );
     }
 }
+
+#[test]
+fn weld_and_stitch_are_thread_count_invariant() {
+    // M6.2：焊接改为“并行收集候选 + 顺序贪心决策”，T 接缝改为内联边表并
+    // 对单面网格走空操作快路径。这里显式核对 1 线程与 8 线程的焊接/缝合
+    // 统计与网格逐位相同（单面 #3 与多面 #8/#13/#14 都覆盖）。
+    for index in [3usize, 8, 13, 14] {
+        let brep = corpus_brep(index);
+        let serial_result = tessellate_with_threads(&brep, options(BUDGET), 1);
+        let parallel_result = tessellate_with_threads(&brep, options(BUDGET), THREADS);
+        assert_same_geometry(&format!("#{index}"), &serial_result, &parallel_result);
+        assert_eq!(
+            serial_result.stats.welded_vertices, parallel_result.stats.welded_vertices,
+            "#{index}：焊接顶点数随线程数变化"
+        );
+        assert_eq!(
+            serial_result.stats.stitched_vertices, parallel_result.stats.stitched_vertices,
+            "#{index}：T 接缝顶点数随线程数变化"
+        );
+    }
+}
+
+#[test]
+fn single_face_tessellation_skips_stitch_without_changing_output() {
+    // 单面网格面内二分是共形的、且没有跨面接缝：缝合为空操作（`stitched == 0`）。
+    // 该快路径不允许改变网格/统计（与串行参考逐位对比）。
+    let brep = corpus_brep(3);
+    let result = tessellate_with_threads(&brep, options(BUDGET), THREADS);
+    assert_eq!(result.stats.tessellated_faces, 1, "#3 应是单面模型");
+    assert_eq!(result.stats.stitched_vertices, 0, "单面网格不应插入 T 顶点");
+    let serial_result = tessellate_with_threads(&brep, options(BUDGET), 1);
+    assert_same_geometry("#3 single-face", &serial_result, &result);
+}

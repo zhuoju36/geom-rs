@@ -1,9 +1,12 @@
 //! 网格数据结构、面积/包围盒、顶点焊接与法向。
 
-use std::collections::HashMap;
 use std::time::Duration;
 
 use geom_core::math::{Box3, Point3, Vec3};
+
+use crate::edgetris::{insert_edge_triangle, EdgeTris};
+use crate::fasthash::{edge_key32, fx_map_with_capacity, FxHashMap};
+use crate::parallel;
 
 /// 三角网格：`indices` 三个一组，逆时针（右手）为正面。
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -83,50 +86,135 @@ impl Mesh {
     ///
     /// 焊接后删除含重复下标的三角形，并重算法向。
     pub fn weld(&mut self, tolerance: f64) -> usize {
+        self.weld_with_threads(tolerance, parallel::available_threads())
+            .merged
+    }
+
+    /// 焊接的可并行实现，返回（合并掉的顶点数、因重复下标删除的三角形数）。
+    ///
+    /// **语义与顺序贪心逐位一致**：先用全部顶点建空间网格，并行地为每个顶点
+    /// 收集“更早且距离 ≤ tolerance”的候选顶点（按原扫描顺序：27 邻格 → 格内
+    /// 下标升序），再按顶点顺序做贪心决策（候选里第一个仍是“代表”的顶点
+    /// 吸收当前点）。代表只可能是更早的顶点，因此候选集与顺序执行时桶里的
+    /// 内容等价，输出与线程数无关。
+    ///
+    /// 退化输入（候选对爆炸/顶点很少）自动回退到顺序路径。
+    pub(crate) fn weld_with_threads(&mut self, tolerance: f64, threads: usize) -> WeldOutcome {
         if tolerance <= 0.0 || self.positions.is_empty() {
-            return 0;
+            return WeldOutcome::default();
+        }
+        let count = self.positions.len();
+        let threads = parallel::clamp_threads(threads).min((count / WELD_POINTS_PER_THREAD).max(1));
+        if threads <= 1 || count < MIN_PARALLEL_WELD_VERTICES {
+            return self.weld_serial(tolerance);
         }
         let cell = tolerance.max(1e-12);
-        let mut buckets: HashMap<(i64, i64, i64), Vec<u32>> = HashMap::new();
-        let mut remap: Vec<u32> = Vec::with_capacity(self.positions.len());
-        let mut merged_positions: Vec<Point3> = Vec::new();
-        let mut merged_count = 0usize;
-        for point in &self.positions {
-            let key = (
-                (point.x / cell).floor() as i64,
-                (point.y / cell).floor() as i64,
-                (point.z / cell).floor() as i64,
-            );
-            let mut found = None;
-            for dx in -1..=1 {
-                for dy in -1..=1 {
-                    for dz in -1..=1 {
-                        if let Some(candidates) = buckets.get(&(key.0 + dx, key.1 + dy, key.2 + dz))
-                        {
-                            for candidate in candidates {
-                                let other = merged_positions[*candidate as usize];
-                                if other.distance_to(*point) <= tolerance {
-                                    found = Some(*candidate);
-                                    break;
-                                }
-                            }
-                        }
-                        if found.is_some() {
-                            break;
-                        }
-                    }
-                    if found.is_some() {
+        let grid = VertexGrid::new(&self.positions, cell);
+        // 一次并行扫描：每段按顶点顺序收集 (顶点, 候选) 对；段内顶点升序、
+        // 段间按顶点区间排列，因此拼接后天然按顶点分组（不需要先统计再填充，
+        // 少一整轮 27 邻格探测与一次线程创建）。
+        let per_segment_cap = MAX_WELD_PAIRS / threads.max(1) + 1;
+        let segments: Vec<CandidateSegment> =
+            parallel::parallel_ranges(count, threads, |start, end| {
+                let mut segment: Vec<u32> = Vec::new();
+                let mut counts: Vec<u32> = vec![0; end - start];
+                let mut overflow = false;
+                for point in start..end {
+                    let before = segment.len();
+                    grid.for_each_candidate(&self.positions, point, tolerance, |candidate| {
+                        segment.push(candidate)
+                    });
+                    counts[point - start] = (segment.len() - before) as u32;
+                    if segment.len() > per_segment_cap {
+                        overflow = true;
                         break;
                     }
                 }
-                if found.is_some() {
+                CandidateSegment {
+                    counts,
+                    candidates: segment,
+                    overflow,
+                }
+            });
+        let mut pairs: Vec<u32> = Vec::new();
+        let mut offsets: Vec<usize> = Vec::with_capacity(count + 1);
+        offsets.push(0);
+        for segment in &segments {
+            if segment.overflow {
+                // 退化输入（大量重合点）：并行候选表过大，回退顺序路径。
+                return self.weld_serial(tolerance);
+            }
+            for count in &segment.counts {
+                offsets.push(offsets[offsets.len() - 1] + *count as usize);
+            }
+        }
+        let total = *offsets.last().expect("offsets 非空");
+        if total > MAX_WELD_PAIRS {
+            return self.weld_serial(tolerance);
+        }
+        pairs.reserve(total);
+        for segment in segments {
+            pairs.extend_from_slice(&segment.candidates);
+        }
+        // 顺序决策：完全复刻“按顶点顺序贪心、取扫描顺序里第一个代表”的语义。
+        let mut representative: Vec<u32> = (0..count as u32).collect();
+        let mut remap: Vec<u32> = vec![0; count];
+        let mut merged_positions: Vec<Point3> = Vec::with_capacity(count);
+        let mut merged = 0usize;
+        for point in 0..count {
+            let mut chosen: Option<u32> = None;
+            for &candidate in &pairs[offsets[point]..offsets[point + 1]] {
+                if representative[candidate as usize] == candidate {
+                    chosen = Some(candidate);
                     break;
+                }
+            }
+            match chosen {
+                Some(candidate) => {
+                    remap[point] = remap[candidate as usize];
+                    representative[point] = candidate;
+                    merged += 1;
+                }
+                None => {
+                    remap[point] = merged_positions.len() as u32;
+                    merged_positions.push(self.positions[point]);
+                }
+            }
+        }
+        self.apply_weld(&merged_positions, &remap, merged)
+    }
+
+    /// 顺序贪心焊接（参考实现，也是小模型/退化输入的路径）。
+    fn weld_serial(&mut self, tolerance: f64) -> WeldOutcome {
+        let cell = tolerance.max(1e-12);
+        let mut buckets: FxHashMap<(i64, i64, i64), Vec<u32>> = FxHashMap::default();
+        let mut remap: Vec<u32> = Vec::with_capacity(self.positions.len());
+        let mut merged_positions: Vec<Point3> = Vec::new();
+        let mut merged = 0usize;
+        for point in &self.positions {
+            let key = cell_of(*point, cell);
+            let mut found = None;
+            'search: for dx in -1..=1 {
+                for dy in -1..=1 {
+                    for dz in -1..=1 {
+                        let Some(candidates) = buckets.get(&(key.0 + dx, key.1 + dy, key.2 + dz))
+                        else {
+                            continue;
+                        };
+                        for candidate in candidates {
+                            let other = merged_positions[*candidate as usize];
+                            if other.distance_to(*point) <= tolerance {
+                                found = Some(*candidate);
+                                break 'search;
+                            }
+                        }
+                    }
                 }
             }
             match found {
                 Some(candidate) => {
                     remap.push(candidate);
-                    merged_count += 1;
+                    merged += 1;
                 }
                 None => {
                     let candidate = merged_positions.len() as u32;
@@ -136,22 +224,126 @@ impl Mesh {
                 }
             }
         }
-        if merged_count == 0 {
-            return 0;
+        self.apply_weld(&merged_positions, &remap, merged)
+    }
+
+    /// 用映射表重写顶点/三角形并重算法向；`merged == 0` 时保持网格原样。
+    fn apply_weld(
+        &mut self,
+        merged_positions: &[Point3],
+        remap: &[u32],
+        merged: usize,
+    ) -> WeldOutcome {
+        if merged == 0 {
+            return WeldOutcome::default();
         }
-        self.positions = merged_positions;
+        self.positions = merged_positions.to_vec();
         let mut indices = Vec::with_capacity(self.indices.len());
+        let mut dropped = 0usize;
         for triangle in &self.indices {
             let a = remap[triangle[0] as usize];
             let b = remap[triangle[1] as usize];
             let c = remap[triangle[2] as usize];
             if a != b && b != c && a != c {
                 indices.push([a, b, c]);
+            } else {
+                dropped += 1;
             }
         }
         self.indices = indices;
         self.recompute_normals();
-        merged_count
+        WeldOutcome { merged, dropped }
+    }
+}
+
+/// 焊接结果：合并掉的顶点数、因重复下标（a==b 等）删除的三角形数。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct WeldOutcome {
+    pub(crate) merged: usize,
+    pub(crate) dropped: usize,
+}
+
+/// 并行焊接的最小顶点数（低于此值线程开销大于收益）。
+pub(crate) const MIN_PARALLEL_WELD_VERTICES: usize = 2048;
+
+/// 并行焊接每线程的目标顶点数（线数量 / 该值 = 线程数上限）。
+const WELD_POINTS_PER_THREAD: usize = 2048;
+
+/// 一段顶点区间的候选收集结果（并行焊接的一次扫描）。
+struct CandidateSegment {
+    /// 该段内每个顶点收集到的候选数（与顶点一一对应）。
+    counts: Vec<u32>,
+    /// 按顶点顺序拼接的候选顶点下标。
+    candidates: Vec<u32>,
+    /// 候选数超过上限（退化输入），需要回退顺序路径。
+    overflow: bool,
+}
+
+/// 并行焊接的候选对上限（防御退化输入导致的内存爆炸）。
+const MAX_WELD_PAIRS: usize = 16_000_000;
+
+/// 顶点空间网格：格子 → 顶点下标的单链表（插入顺序 = 顶点下标顺序）。
+///
+/// 用“头/尾 + next 数组”而不是 `HashMap<cell, Vec<u32>>`：避免每个占用格子
+/// 一次 Vec 分配，并且能同时 O(1) 追加与按插入顺序遍历。
+struct VertexGrid {
+    cell: f64,
+    heads: FxHashMap<(i64, i64, i64), (u32, u32)>,
+    next: Vec<u32>,
+}
+
+impl VertexGrid {
+    fn new(positions: &[Point3], cell: f64) -> Self {
+        let mut heads: FxHashMap<(i64, i64, i64), (u32, u32)> =
+            fx_map_with_capacity(positions.len());
+        let mut next: Vec<u32> = vec![u32::MAX; positions.len()];
+        for (index, point) in positions.iter().enumerate() {
+            let key = cell_of(*point, cell);
+            let index = index as u32;
+            match heads.get_mut(&key) {
+                Some((_, tail)) => {
+                    next[*tail as usize] = index;
+                    *tail = index;
+                }
+                None => {
+                    heads.insert(key, (index, index));
+                }
+            }
+        }
+        Self { cell, heads, next }
+    }
+
+    /// 按顺序贪心的扫描顺序（27 邻格、格内下标升序）访问候选。
+    #[inline]
+    fn for_each_candidate<F: FnMut(u32)>(
+        &self,
+        positions: &[Point3],
+        point: usize,
+        tolerance: f64,
+        mut visit: F,
+    ) {
+        let key = cell_of(positions[point], self.cell);
+        let point_position = positions[point];
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    let Some((head, _)) = self.heads.get(&(key.0 + dx, key.1 + dy, key.2 + dz))
+                    else {
+                        continue;
+                    };
+                    let mut cursor = *head;
+                    while cursor != u32::MAX {
+                        // 只考虑更早的顶点（贪心焊接的顺序性）。
+                        if (cursor as usize) < point
+                            && positions[cursor as usize].distance_to(point_position) <= tolerance
+                        {
+                            visit(cursor);
+                        }
+                        cursor = self.next[cursor as usize];
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -184,20 +376,23 @@ impl Mesh {
         let mut inserted = 0usize;
         // 每轮每个三角形最多插入一个 T 顶点；嵌套深度有限，轮数有上限。
         for _round in 0..64 {
-            let mut edge_tris: HashMap<(u32, u32), Vec<usize>> =
-                HashMap::with_capacity(self.indices.len() * 2);
+            // 边表用“内联 2 槽 + 溢出 Vec”的快速表：百万级三角形时省掉每个
+            // 边一次 Vec 分配，哈希也从 SipHash 换成内部 FxHash（只影响桶位置，
+            // 查找语义不变）。
+            let mut edge_tris: FxHashMap<u64, EdgeTris> =
+                fx_map_with_capacity(self.indices.len() * 2);
             for (index, triangle) in self.indices.iter().enumerate() {
                 for (a, b) in edge_pairs(*triangle) {
-                    edge_tris.entry(ordered(a, b)).or_default().push(index);
+                    insert_edge_triangle(&mut edge_tris, edge_key32(a, b), index);
                 }
             }
             // 边界顶点空间网格：候选 T 顶点必然是某条边界边的端点。
-            let mut grid: HashMap<(i64, i64, i64), Vec<u32>> = HashMap::new();
+            let mut grid: FxHashMap<(i64, i64, i64), Vec<u32>> = FxHashMap::default();
             for (edge, tris) in &edge_tris {
                 if tris.len() != 1 {
                     continue;
                 }
-                for vertex in [edge.0, edge.1] {
+                for vertex in [(*edge >> 32) as u32, (*edge & 0xffff_ffff) as u32] {
                     let point = self.positions[vertex as usize];
                     let bucket = grid.entry(cell_of(point, cell)).or_default();
                     if !bucket.contains(&vertex) {
@@ -205,17 +400,20 @@ impl Mesh {
                     }
                 }
             }
-            let mut insertions: HashMap<usize, (u32, u32, u32)> = HashMap::new();
+            let mut insertions: FxHashMap<u32, (u32, u32, u32)> = FxHashMap::default();
             for (edge, tris) in &edge_tris {
                 if tris.len() != 1 {
                     continue;
                 }
-                let triangle_index = tris[0];
+                let triangle_index = tris.first();
                 if insertions.contains_key(&triangle_index) {
                     continue;
                 }
-                let a = self.positions[edge.0 as usize];
-                let b = self.positions[edge.1 as usize];
+                // 键是无向顶点对（高 32 位是小者），还原成有向边两端。
+                let first = (edge >> 32) as u32;
+                let second = (*edge & 0xffff_ffff) as u32;
+                let a = self.positions[first as usize];
+                let b = self.positions[second as usize];
                 let length = a.distance_to(b);
                 if length <= 2.0 * tolerance {
                     continue;
@@ -233,7 +431,7 @@ impl Mesh {
                                     continue;
                                 };
                                 for candidate in candidates {
-                                    if *candidate == edge.0 || *candidate == edge.1 {
+                                    if *candidate == first || *candidate == second {
                                         continue;
                                     }
                                     let point = self.positions[*candidate as usize];
@@ -244,7 +442,7 @@ impl Mesh {
                                     }
                                     if point_segment_distance(point, a, b) <= tolerance {
                                         insertions
-                                            .insert(triangle_index, (edge.0, edge.1, *candidate));
+                                            .insert(triangle_index, (first, second, *candidate));
                                         break 'candidate;
                                     }
                                 }
@@ -258,7 +456,7 @@ impl Mesh {
             }
             let mut indices = Vec::with_capacity(self.indices.len() + insertions.len());
             for (index, triangle) in self.indices.iter().enumerate() {
-                let Some((a, b, w)) = insertions.get(&index) else {
+                let Some((a, b, w)) = insertions.get(&(index as u32)) else {
                     indices.push(*triangle);
                     continue;
                 };
@@ -285,14 +483,6 @@ impl Mesh {
             self.indices = indices;
         }
         inserted
-    }
-}
-
-fn ordered(a: u32, b: u32) -> (u32, u32) {
-    if a < b {
-        (a, b)
-    } else {
-        (b, a)
     }
 }
 
@@ -412,6 +602,46 @@ mod tests {
         };
         assert_eq!(single.stitch_t_junctions(1e-6), 0);
         assert_eq!(single.stitch_t_junctions(0.0), 0);
+    }
+
+    /// 并行焊接（候选并行 + 顺序贪心决策）必须与顺序参考逐位一致。
+    ///
+    /// 点集刻意超过并行阈值（2048）：成簇重复点检验“先出现者为代表”，
+    /// 稀疏点检验 27 邻格查找不会跨簇误合并。
+    #[test]
+    fn parallel_weld_matches_serial_bitwise() {
+        let mut positions = Vec::new();
+        // 70×70 网格，间距 3e-5（远大于容差 1e-6，不应合并）。
+        for i in 0..70usize {
+            for j in 0..70usize {
+                positions.push(Point3::new(i as f64 * 3e-5, j as f64 * 3e-5, 0.0));
+            }
+        }
+        // 再追加 200 个“间距半个容差”的重复点，必须焊到先出现的点上。
+        for index in 0..200usize {
+            let origin = positions[index];
+            positions.push(Point3::new(origin.x + 5e-7, origin.y, origin.z));
+        }
+        assert!(positions.len() >= MIN_PARALLEL_WELD_VERTICES);
+        let indices: Vec<[u32; 3]> = (0..positions.len() as u32 - 2)
+            .map(|index| [index, index + 1, index + 2])
+            .collect();
+        let mut serial = Mesh {
+            positions: positions.clone(),
+            normals: Vec::new(),
+            indices: indices.clone(),
+        };
+        let mut parallel = Mesh {
+            positions,
+            normals: Vec::new(),
+            indices,
+        };
+        let serial_outcome = serial.weld_with_threads(1e-6, 1);
+        let parallel_outcome = parallel.weld_with_threads(1e-6, 8);
+        assert_eq!(serial_outcome, parallel_outcome, "焊接统计不一致");
+        assert!(serial_outcome.merged >= 200, "重复点应被焊接");
+        assert_eq!(serial.positions, parallel.positions, "焊接顶点不一致");
+        assert_eq!(serial.indices, parallel.indices, "焊接索引不一致");
     }
 
     #[test]

@@ -406,6 +406,11 @@ where
     let mut stats = Stats::default();
     let mut line = String::new();
     let mut line_number: u64 = 0;
+    // 复用的序列化缓冲：网格行可达数百 MB，`serde_json::to_string` 每次都会
+    // 新建一个等长 String（再整块拷贝给 writer）。这里直接流式写进复用缓冲，
+    // 输出字节与 `to_string` **完全一致**（同一个 Serializer，只是目的地不同），
+    // 但省掉每次分配 + 一次全量拷贝。
+    let mut serialize_buffer: Vec<u8> = Vec::new();
 
     loop {
         line.clear();
@@ -503,27 +508,25 @@ where
                     elapsed_ms,
                 },
             };
-            let text = match serde_json::to_string(&mesh_line) {
-                Ok(text) => text,
-                Err(error) => {
-                    writeln!(
-                        err,
-                        "[geom-sidecar] 第 {line_number} 行: 网格序列化失败：{error}"
-                    )?;
-                    stats.failed_lines += 1;
-                    if options.fail_fast {
-                        break;
-                    }
-                    continue;
+            serialize_buffer.clear();
+            if let Err(error) = serde_json::to_writer(&mut serialize_buffer, &mesh_line) {
+                writeln!(
+                    err,
+                    "[geom-sidecar] 第 {line_number} 行: 网格序列化失败：{error}"
+                )?;
+                stats.failed_lines += 1;
+                if options.fail_fast {
+                    break;
                 }
-            };
+                continue;
+            }
             let writer: &mut dyn Write = match mesh_out {
                 Some(writer) => writer,
                 None => out,
             };
-            writer.write_all(text.as_bytes())?;
+            writer.write_all(&serialize_buffer)?;
             writer.write_all(b"\n")?;
-            stats.output_bytes += text.len() as u64 + 1;
+            stats.output_bytes += serialize_buffer.len() as u64 + 1;
             stats.breps += 1;
             stats.tessellated_breps += 1;
             stats.skipped_faces += tessellation.stats.skipped_faces as u64;

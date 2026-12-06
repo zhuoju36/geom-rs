@@ -20,9 +20,20 @@
 //! 细分），并把顶点求值/3D 映射展平后按顶点/三角形并行；结果按下标/face 顺序
 //! 合并，与串行路径逐位一致。小模型（基础三角形 < 512 等）自动保持串行；
 //! 并行执行器见私有模块 `parallel`（只用 `std::thread::scope`，不新增依赖）。
+//!
+//! M6.2（规模与性能）：在不改算法语义的前提下压常数——
+//! - 细分/缝合的边索引表换成内部 `FxHash` + 内联 2 槽（`edgetris`）+
+//!   中点 arena（`fasthash`），消除百万级小 `Vec` 分配与 SipHash；
+//! - 焊接改为“并行收集候选 + 顺序贪心决策”，与顺序实现逐位一致；
+//! - 单面网格跳过 T 接缝空操作；面积估计按面并行、顶点 3D 只求一次；
+//! - 线程数按工作量缩放（每线程最少工作量），小 brep 不付线程创建开销。
+//!
+//! 输出与串行参考逐位一致（见 `tessellate_parallel_tests`）。
 
 #![forbid(unsafe_code)]
 
+mod edgetris;
+mod fasthash;
 pub mod mesh;
 mod parallel;
 pub mod quality;

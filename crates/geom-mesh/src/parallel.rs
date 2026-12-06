@@ -30,8 +30,8 @@ pub(crate) const MIN_FACE_BASE_TRIANGLES: usize = 512;
 /// 面内状态建立阶段（逐顶点 3D 位置/法向/折痕求值）并行的最小顶点数。
 ///
 /// 该阶段可以跨面展平，单面模型也能受益；阈值按总顶点数而不是面数判断，
-/// 小模型仍然保持串行。
-pub(crate) const MIN_STATE_VERTICES: usize = 512;
+/// 小模型仍然保持串行（每个线程约 512 个顶点时并行才划算）。
+pub(crate) const MIN_STATE_VERTICES: usize = 1024;
 
 /// 3D 映射阶段（逐三角形法向求值/定向）并行的最小最终三角形数。
 ///
@@ -142,6 +142,48 @@ where
         .unwrap_or_else(|poison| poison.into_inner())
         .into_iter()
         .map(|slot| slot.expect("并行结果缺失"))
+        .collect()
+}
+
+/// 按下标区间并行映射：`f(start, end)` 处理 `[start, end)`，结果按区间顺序排列。
+///
+/// M6.2 新增：焊接的候选收集需要“每段写自己的连续输出”，用区间任务比
+/// 逐元素任务少一整轮锁与任务对象；区间数不超过线程数，锁开销可忽略。
+///
+/// 用于“每个线程需要写一段连续输出”的场景（焊接候选表的按段填充），
+/// 避免为每个元素建任务/加锁。区间个数不超过线程数，因此锁开销可忽略。
+pub(crate) fn parallel_ranges<R, F>(count: usize, threads: usize, f: F) -> Vec<R>
+where
+    R: Send,
+    F: Fn(usize, usize) -> R + Sync,
+{
+    let threads = clamp_threads(threads).min(count.max(1));
+    if threads <= 1 || count <= 1 {
+        return vec![f(0, count)];
+    }
+    let chunk = count.div_ceil(threads);
+    let slots: Mutex<Vec<Option<R>>> = Mutex::new((0..threads).map(|_| None).collect());
+    std::thread::scope(|scope| {
+        let mut start = 0usize;
+        let mut chunk_index = 0usize;
+        while start < count {
+            let end = (start + chunk).min(count);
+            let slots = &slots;
+            let f = &f;
+            scope.spawn(move || {
+                let value = f(start, end);
+                slots.lock().unwrap_or_else(|poison| poison.into_inner())[chunk_index] =
+                    Some(value);
+            });
+            start = end;
+            chunk_index += 1;
+        }
+    });
+    slots
+        .into_inner()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .into_iter()
+        .map(|slot| slot.expect("并行区间结果缺失"))
         .collect()
 }
 

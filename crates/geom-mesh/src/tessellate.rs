@@ -13,6 +13,14 @@
 //!
 //! 边界面积：`refine_edge_samples_for_area` 先按“曲线-弦面积亏欠”细分边界，
 //! 避免 378 m 大面因边界弦高产生 1e-4 量级的面积系统偏差。
+//!
+//! M6.2 性能要点（语义/输出不变，全部有逐位回归）：
+//! - 面内细分状态用 `FxHashMap<edge_key, u32>` + 中点 arena + 内联边表，
+//!   把“每次查表搬 80+ B 值 / 每条边一次 Vec 分配”换成小表探测；
+//! - 只把 `score > 1` 的三角形入堆（队首 <= 1 立即 break，等价）；
+//! - 边表只追加不删除，读取端按“三角形是否存活”过滤（省每次二分 3 次删表）；
+//! - 焊接/T 接缝/面积/线程数缩放见 [`crate::mesh`] 与 [`crate::parallel`]：
+//!   单面网格跳过 T 接缝（面内共形、无跨面接缝），面积按面并行、顶点只求一次。
 
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap, HashSet};
@@ -22,6 +30,8 @@ use geom_core::math::{Box3, Point2, Point3, Vec3};
 use geom_core::{Brep, Surface};
 use geom_nurbs::{evaluate_surface, surface_normal};
 
+use crate::edgetris::{insert_edge_triangle, EdgeTris};
+use crate::fasthash::{edge_key, fx_map_with_capacity, FxHashMap};
 use crate::mesh::{FaceStats, Mesh, TessellationOptions, TessellationResult};
 use crate::parallel;
 use crate::trim::{build_edge_samples, extract_face, refine_edge_samples_for_area, ParamFace};
@@ -116,11 +126,10 @@ fn tessellate_impl(
     // 2) 边界面积收敛：边界折线的弦高会造成 O(deflection × 周长) 的面积系统
     //    偏差（#0 小面 4e-3、378 m 大面 1.5e-4）。按“曲线-弦面积亏欠”细分边界，
     //    目标是总面积的 2e-5（远小于 1e-4 判定线），再重新提取面计划。
-    let area_estimate: f64 = attempts
-        .iter()
-        .filter_map(|attempt| attempt.as_ref().ok())
-        .map(base_area)
-        .sum();
+    // 面积估计：顶点 3D 位置展平后并行求值，再按 face → 三角形顺序累加。
+    // 每个三角形内部的浮点运算与累加顺序都不变，因此与串行逐位相同。
+    let face_areas = base_areas(&attempts, threads);
+    let area_estimate: f64 = face_areas.into_iter().sum();
     if refine_edge_samples_for_area(brep, &mut edge_samples, area_estimate, 5e-4, 2e-5) {
         // 边界采样变化后必须重提取；这是面级独立工作，按 face 并行（小模型串行）。
         let extract_threads =
@@ -199,8 +208,13 @@ fn tessellate_impl(
     // 确定性产生，与串行路径相同。
     let face_threads = parallel::face_stage_threads(threads, brep.faces.len(), base_total);
     let total_vertices: usize = plans.iter().flatten().map(|plan| plan.vertices.len()).sum();
+    // 线程数按工作量缩放：一个顶点约 7 次曲面求值，线程创建/唤醒约几十微秒；
+    // 每线程至少 ~4096 个顶点才划算（小 brep 少起线程，大 brep 仍用满）。
+    // 线程数按工作量缩放：每线程至少 ~512 个顶点（约 1 ms 求值），
+    // 避免为中小面起满线程、把创建/唤醒开销摊到总时间上。
     let state_threads =
-        parallel::work_stage_threads(threads, total_vertices, parallel::MIN_STATE_VERTICES);
+        parallel::work_stage_threads(threads, total_vertices, parallel::MIN_STATE_VERTICES)
+            .min((total_vertices / 512).max(1));
     let (mut states, state_errors) = build_states(plans, state_threads);
     for (face_index, error) in state_errors.into_iter().enumerate() {
         let Some(reason) = error else { continue };
@@ -245,11 +259,13 @@ fn tessellate_impl(
                     continue;
                 }
                 match state.triangle_score(triangle_index, deflection, angle) {
-                    Ok(score) => heap.push(RefineEntry {
+                    // 同上：队首 <= 1 立即 break，低于阈值的条目不会被消费。
+                    Ok(score) if score > 1.0 => heap.push(RefineEntry {
                         score,
                         face: face_index,
                         triangle: triangle_index,
                     }),
+                    Ok(_) => {}
                     Err(reason) => warnings.push(format!(
                         "face[{face_index}] 三角形 {triangle_index} 误差估计失败：{reason}"
                     )),
@@ -275,11 +291,12 @@ fn tessellate_impl(
                 triangle_count += children.len();
                 for child in children {
                     match state.triangle_score(child, deflection, angle) {
-                        Ok(score) => heap.push(RefineEntry {
+                        Ok(score) if score > 1.0 => heap.push(RefineEntry {
                             score,
                             face: entry.face,
                             triangle: child,
                         }),
+                        Ok(_) => {}
                         Err(reason) => warnings.push(format!(
                             "face[{}] 子三角形 {child} 误差估计失败：{reason}",
                             entry.face
@@ -313,9 +330,12 @@ fn tessellate_impl(
         .flatten()
         .map(|state| state.triangles.iter().filter(|slot| slot.is_some()).count())
         .sum();
-    let map_threads = parallel::map_stage_threads(threads, final_triangles);
+    // 3D 映射同理：每线程至少 ~4096 个三角形（含一次曲面法向求值）。
+    let map_threads =
+        parallel::map_stage_threads(threads, final_triangles).min((final_triangles / 4096).max(1));
     let (positions, indices, mapped_stats) = map_faces(states, map_threads);
-    result.stats.tessellated_faces = mapped_stats.len();
+    let tessellated_faces = mapped_stats.len();
+    result.stats.tessellated_faces = tessellated_faces;
     face_stats.extend(mapped_stats);
 
     // 7) 焊接 + T 型接缝缝合 + 法向。
@@ -327,8 +347,18 @@ fn tessellate_impl(
     let weld_tolerance = options
         .weld_tolerance
         .unwrap_or_else(|| (brep.tolerance * 10.0).max(1e-9 * scale));
-    let welded = mesh.weld(weld_tolerance);
-    let stitched = mesh.stitch_t_junctions(weld_tolerance);
+    // 焊接：并行候选收集 + 顺序贪心决策（与顺序实现逐位一致，见 `Mesh::weld`）。
+    let weld_outcome = mesh.weld_with_threads(weld_tolerance, threads);
+    let welded = weld_outcome.merged;
+    // T 接缝只修“相邻面在共享边上的细分级别不一致”。只有一张面参与三角化时
+    // 面内二分是共形的，且没有跨面接缝；只要焊接没有删掉退化三角形（删了才会
+    // 出现新的单侧边），缝合必然是空操作——直接跳过整轮边表构建。
+    // 多面网格或焊接有删除时仍走完整缝合（语义不变）。
+    let stitched = if tessellated_faces > 1 || weld_outcome.dropped > 0 {
+        mesh.stitch_t_junctions(weld_tolerance)
+    } else {
+        0
+    };
     mesh.recompute_normals();
 
     result.stats.skipped_faces = face_stats.iter().filter(|stats| stats.skipped).count();
@@ -388,7 +418,8 @@ fn vertex_setup(
         None => evaluate_surface(surface, uv.x, uv.y).map_err(|error| error.to_string())?,
     };
     let normal = surface_normal(surface, uv.x, uv.y).ok().flatten();
-    let crease = vertex_has_crease(surface, uv, u_span, v_span);
+    // 折痕探测复用同一个中心法向（原来会把 (u,v) 点再求一次，纯重复工作）。
+    let crease = vertex_has_crease(surface, uv, u_span, v_span, normal);
     Ok((point, normal, crease))
 }
 
@@ -592,7 +623,9 @@ fn orient_triangle(
     if !squared.is_finite() || squared == 0.0 {
         return None;
     }
-    let geometric_normal = cross.normalized()?;
+    // 定向只需要「叉积与期望法向是否同向」；上面已保证 `cross` 非零有限，
+    // 单位化是正数缩放、不改变点积符号，因此跳过 `normalized()`（每三角形
+    // 省一次 sqrt + 3 次除法），结果逐位一致。
     // 朝向优先用三角形 UV 质心处的曲面法向：折痕处顶点法向来自相邻面片，
     // 混用会让折痕两侧三角形被翻到不同方向（网格绕向不一致）。质心法向
     // 始终取同一个 S_u×S_v 符号，跨折痕仍然一致。
@@ -626,7 +659,7 @@ fn orient_triangle(
         offset + triangle[1] as u32,
         offset + triangle[2] as u32,
     ];
-    if geometric_normal.dot(desired) < 0.0 {
+    if cross.dot(desired) < 0.0 {
         index.swap(1, 2);
     }
     Some(index)
@@ -728,23 +761,85 @@ fn map_faces(
 }
 
 /// 基础三角化（未细分）的 3D 面积之和：用作边界面积收敛的目标尺度。
+/// 所有面的基础 3D 面积（按 face 下标排列）。
+///
+/// 顶点 3D 位置跨面展平后并行求值（边界采样点直接复用，不再求曲面）；
+/// 每张面的三角形面积仍按 face → 三角形下标顺序累加，因此与串行
+/// `attempts.map(base_area).sum()` 逐位相同。
+fn base_areas(attempts: &[Result<ParamFace, String>], threads: usize) -> Vec<f64> {
+    let plans: Vec<Option<&ParamFace>> = attempts
+        .iter()
+        .map(|attempt| attempt.as_ref().ok())
+        .collect();
+    let total_vertices: usize = plans.iter().flatten().map(|plan| plan.vertices.len()).sum();
+    let area_threads =
+        parallel::work_stage_threads(threads, total_vertices, parallel::MIN_STATE_VERTICES)
+            .min((total_vertices / 512).max(1));
+    if area_threads <= 1 {
+        return plans
+            .iter()
+            .map(|plan| plan.map_or(0.0, base_area))
+            .collect();
+    }
+    let mut jobs: Vec<(usize, usize)> = Vec::with_capacity(total_vertices);
+    for (face, plan) in plans.iter().enumerate() {
+        if let Some(plan) = plan {
+            for vertex in 0..plan.vertices.len() {
+                jobs.push((face, vertex));
+            }
+        }
+    }
+    let values: Vec<Option<Point3>> =
+        parallel::parallel_map_ref(&jobs, area_threads, |&(face, vertex)| {
+            let plan = plans[face].expect("顶点任务指向已跳过的面");
+            vertex_position(plan, vertex)
+        });
+    let mut areas = Vec::with_capacity(plans.len());
+    let mut cursor = 0usize;
+    for plan in &plans {
+        let Some(plan) = plan else {
+            areas.push(0.0);
+            continue;
+        };
+        let count = plan.vertices.len();
+        areas.push(base_area_from_positions(
+            plan,
+            &values[cursor..cursor + count],
+        ));
+        cursor += count;
+    }
+    areas
+}
+
+/// 一个顶点的 3D 位置：边界采样点优先，否则按曲面求值（失败返回 `None`）。
+fn vertex_position(plan: &ParamFace, vertex: usize) -> Option<Point3> {
+    if let Some(point) = plan.boundary_3d.get(vertex).copied().flatten() {
+        return Some(point);
+    }
+    let uv = plan.vertices[vertex];
+    evaluate_surface(&plan.surface, uv.x, uv.y).ok()
+}
+
+/// 单面基础面积（串行参考实现）。
 fn base_area(plan: &ParamFace) -> f64 {
+    // 顶点 3D 位置只求值一次：原实现对每个三角形逐顶点求值，内部顶点被重复
+    // 求值最多 3 次。求值结果与三角形面积累加顺序都不变，因此逐位相同。
+    let vertices: Vec<Option<Point3>> = (0..plan.vertices.len())
+        .map(|vertex| vertex_position(plan, vertex))
+        .collect();
+    base_area_from_positions(plan, &vertices)
+}
+
+/// 用已求好的顶点位置按 face → 三角形顺序累加面积。
+fn base_area_from_positions(plan: &ParamFace, vertices: &[Option<Point3>]) -> f64 {
     let mut area = 0.0;
     for triangle in &plan.triangles {
         let mut points = [Point3::ORIGIN; 3];
         let mut valid = true;
         for (slot, vertex) in triangle.iter().enumerate() {
-            if let Some(point) = plan.boundary_3d.get(*vertex).copied().flatten() {
-                points[slot] = point;
-                continue;
-            }
-            match evaluate_surface(
-                &plan.surface,
-                plan.vertices[*vertex].x,
-                plan.vertices[*vertex].y,
-            ) {
-                Ok(point) => points[slot] = point,
-                Err(_) => {
+            match vertices[*vertex] {
+                Some(point) => points[slot] = point,
+                None => {
                     valid = false;
                     break;
                 }
@@ -827,8 +922,15 @@ pub(crate) struct FaceRefinement {
     crease: Vec<bool>,
     triangles: Vec<Option<[usize; 3]>>,
     levels: Vec<u8>,
-    edge_tris: HashMap<(usize, usize), Vec<usize>>,
-    midpoints: HashMap<(usize, usize), Midpoint>,
+    /// 边 → 相邻三角形表（键是无向顶点对压成的 `u64`）。
+    edge_tris: FxHashMap<u64, EdgeTris>,
+    /// 边 → 中点数据在 `midpoint_data` 里的下标。
+    ///
+    /// 表里只放 4 B 下标（而不是内联 80+ B 的 [`Midpoint`]）：细分热点是百万级
+    /// 查表，槽位越小缓存命中越好，扩容/rehash 也只搬下标。
+    midpoints: FxHashMap<u64, u32>,
+    /// 中点数据 arena（只追加，下标即 `midpoints` 的值）。
+    midpoint_data: Vec<Midpoint>,
     /// 基础（未细分）三角形数，用于统计。
     base_triangles: usize,
     /// 面外法向相对 `S_u × S_v` 的符号（见 `ParamFace::orientation`）。
@@ -889,11 +991,10 @@ impl FaceRefinement {
             crease.push(is_crease);
         }
         let base_triangles = triangles.len();
-        let mut edge_tris: HashMap<(usize, usize), Vec<usize>> =
-            HashMap::with_capacity(triangles.len() * 2);
+        let mut edge_tris: FxHashMap<u64, EdgeTris> = fx_map_with_capacity(triangles.len() * 2);
         for (index, triangle) in triangles.iter().enumerate() {
             for (a, b) in edge_pairs(*triangle) {
-                edge_tris.entry(ordered(a, b)).or_default().push(index);
+                insert_edge_triangle(&mut edge_tris, edge_key(a, b), index);
             }
         }
         Self {
@@ -908,7 +1009,8 @@ impl FaceRefinement {
             triangles: triangles.into_iter().map(Some).collect(),
             levels: vec![0; base_triangles],
             edge_tris,
-            midpoints: HashMap::new(),
+            midpoints: FxHashMap::default(),
+            midpoint_data: Vec::new(),
             base_triangles,
             orientation,
         }
@@ -931,10 +1033,14 @@ impl FaceRefinement {
                 continue;
             }
             match self.triangle_score(triangle_index, deflection, angle) {
-                Ok(score) => heap.push(FaceRefineEntry {
+                // 只把需要细分的三角形入堆：队首 score <= 1 会立刻 break，
+                // 这些条目永远不会被消费；不入堆不影响任何结果，却省掉堆的
+                // 上浮/下沉与内存（大面细分时是百万级的条目）。
+                Ok(score) if score > 1.0 => heap.push(FaceRefineEntry {
                     score,
                     triangle: triangle_index,
                 }),
+                Ok(_) => {}
                 Err(reason) => warnings.push(format!(
                     "face[{face_index}] 三角形 {triangle_index} 误差估计失败：{reason}"
                 )),
@@ -954,10 +1060,11 @@ impl FaceRefinement {
                     added += children.len();
                     for child in children {
                         match self.triangle_score(child, deflection, angle) {
-                            Ok(score) => heap.push(FaceRefineEntry {
+                            Ok(score) if score > 1.0 => heap.push(FaceRefineEntry {
                                 score,
                                 triangle: child,
                             }),
+                            Ok(_) => {}
                             Err(reason) => warnings.push(format!(
                                 "face[{face_index}] 子三角形 {child} 误差估计失败：{reason}"
                             )),
@@ -1004,63 +1111,70 @@ impl FaceRefinement {
         }
     }
 
-    /// 取/算一条边的中点数据（不落顶点表，可安全用于误差估计）。
-    fn edge_info(&mut self, a: usize, b: usize) -> Result<&Midpoint, String> {
-        let key = ordered(a, b);
-        if !self.midpoints.contains_key(&key) {
-            let uv = Point2::new(
-                0.5 * (self.uv[a].x + self.uv[b].x),
-                0.5 * (self.uv[a].y + self.uv[b].y),
-            );
-            // 只有两端都有规范 3D 的裁剪边界段才用弦中点；旧 faces-only 行
-            // （无拓扑、boundary_3d 全空）必须按曲面求值，否则大面片的弦中点
-            // 会离开曲面（周期面尤其明显）。
-            let is_boundary = self.boundary_segments.contains(&key)
-                && self.boundary_3d[a].is_some()
-                && self.boundary_3d[b].is_some();
-            let (point, boundary, chord_error) = if is_boundary {
-                // 裁剪边界中点取规范弦中点：相邻面共享同一条拓扑边，两侧算出
-                // 的 3D 点完全一致；边界精度已由面积收敛单独保证。
-                let point = self.point3[a].lerp(self.point3[b], 0.5);
-                (point, true, 0.0)
-            } else {
-                let point = evaluate_surface(&self.surface, uv.x, uv.y)
-                    .map_err(|error| format!("细分中点曲面求值失败：{error}"))?;
-                let chord_middle = self.point3[a].lerp(self.point3[b], 0.5);
-                (point, false, point.distance_to(chord_middle))
-            };
-            // 中点法向用两端插值：只用于误差指标，值不需要精确到曲面法向，
-            // 这样每次细分少一次 NURBS 法向求值（大面细分的主要开销）。
-            let normal = match (self.normals[a], self.normals[b]) {
-                (Some(na), Some(nb)) => (na + nb).normalized(),
-                _ => None,
-            };
-            self.midpoints.insert(
-                key,
-                Midpoint {
-                    uv,
-                    point,
-                    boundary,
-                    chord_error,
-                    normal,
-                    vertex: None,
-                },
-            );
+    /// 取/算一条边的中点数据下标（不落顶点表，可安全用于误差估计）。
+    ///
+    /// 命中时只做一次哈希探测 + arena 读取；未命中才做曲面求值并追加。
+    /// 中点数据是两端顶点的**纯函数**，谁先算、算几次都不影响值（细分顺序
+    /// 只由堆决定），因此这里不做跨线程共享。
+    fn midpoint_index(&mut self, a: usize, b: usize) -> Result<u32, String> {
+        let key = edge_key(a, b);
+        if let Some(&index) = self.midpoints.get(&key) {
+            return Ok(index);
         }
-        Ok(self.midpoints.get(&key).expect("刚插入的中点"))
+        let uv = Point2::new(
+            0.5 * (self.uv[a].x + self.uv[b].x),
+            0.5 * (self.uv[a].y + self.uv[b].y),
+        );
+        // 只有两端都有规范 3D 的裁剪边界段才用弦中点；旧 faces-only 行
+        // （无拓扑、boundary_3d 全空）必须按曲面求值，否则大面片的弦中点
+        // 会离开曲面（周期面尤其明显）。
+        let is_boundary = self.boundary_segments.contains(&ordered(a, b))
+            && self.boundary_3d[a].is_some()
+            && self.boundary_3d[b].is_some();
+        let (point, boundary, chord_error) = if is_boundary {
+            // 裁剪边界中点取规范弦中点：相邻面共享同一条拓扑边，两侧算出
+            // 的 3D 点完全一致；边界精度已由面积收敛单独保证。
+            let point = self.point3[a].lerp(self.point3[b], 0.5);
+            (point, true, 0.0)
+        } else {
+            let point = evaluate_surface(&self.surface, uv.x, uv.y)
+                .map_err(|error| format!("细分中点曲面求值失败：{error}"))?;
+            let chord_middle = self.point3[a].lerp(self.point3[b], 0.5);
+            (point, false, point.distance_to(chord_middle))
+        };
+        // 中点法向用两端插值：只用于误差指标，值不需要精确到曲面法向，
+        // 这样每次细分少一次 NURBS 法向求值（大面细分的主要开销）。
+        let normal = match (self.normals[a], self.normals[b]) {
+            (Some(na), Some(nb)) => (na + nb).normalized(),
+            _ => None,
+        };
+        let index = self.midpoint_data.len() as u32;
+        self.midpoint_data.push(Midpoint {
+            uv,
+            point,
+            boundary,
+            chord_error,
+            normal,
+            vertex: None,
+        });
+        self.midpoints.insert(key, index);
+        Ok(index)
+    }
+
+    /// 取/算一条边的中点数据。
+    fn edge_info(&mut self, a: usize, b: usize) -> Result<&Midpoint, String> {
+        let index = self.midpoint_index(a, b)?;
+        Ok(&self.midpoint_data[index as usize])
     }
 
     /// 把中点数据落成顶点（共享边只落一次）。
     fn materialize(&mut self, a: usize, b: usize) -> Result<usize, String> {
-        let key = ordered(a, b);
-        let info = self.edge_info(a, b)?;
+        let index = self.midpoint_index(a, b)?;
+        let info = &self.midpoint_data[index as usize];
         if let Some(vertex) = info.vertex {
             return Ok(vertex);
         }
-        let uv = info.uv;
-        let point = info.point;
-        let boundary = info.boundary;
-        let normal = info.normal;
+        let (uv, point, boundary, normal) = (info.uv, info.point, info.boundary, info.normal);
         let vertex = self.uv.len();
         self.uv.push(uv);
         self.point3.push(point);
@@ -1070,10 +1184,9 @@ impl FaceRefinement {
         // 细分中点不在基础折痕上时按光滑顶点处理；落在折痕上的中点所在三角形
         // 至少还有一个折痕端点，角度准则仍会被跳过。
         self.crease.push(false);
-        if let Some(info) = self.midpoints.get_mut(&key) {
-            info.vertex = Some(vertex);
-        }
+        self.midpoint_data[index as usize].vertex = Some(vertex);
         if boundary {
+            let key = ordered(a, b);
             self.boundary_segments.remove(&key);
             self.boundary_segments.insert(ordered(a, vertex));
             self.boundary_segments.insert(ordered(vertex, b));
@@ -1142,18 +1255,19 @@ impl FaceRefinement {
         };
 
         let midpoint = self.materialize(u, v)?;
-        let adjacent = self
-            .edge_tris
-            .get(&ordered(u, v))
-            .cloned()
-            .unwrap_or_default();
+        // 邻接表按值取快照：One/Two 内联不分配（流形网格的常见情况），
+        // 只有非流形边（3 个以上三角形）才落到 Vec。
+        let adjacent = self.edge_tris.get(&edge_key(u, v)).cloned();
         let mut children = Vec::new();
-        for neighbor in adjacent {
-            if self.triangles[neighbor].is_none() {
-                continue;
-            }
-            if let Some(ids) = self.split_at_edge(neighbor, u, v, midpoint) {
-                children.extend(ids);
+        if let Some(adjacent) = adjacent {
+            for neighbor in adjacent.iter() {
+                let neighbor = neighbor as usize;
+                if self.triangles[neighbor].is_none() {
+                    continue;
+                }
+                if let Some(ids) = self.split_at_edge(neighbor, u, v, midpoint) {
+                    children.extend(ids);
+                }
             }
         }
         Ok(children)
@@ -1176,17 +1290,10 @@ impl FaceRefinement {
             }
             let other = triangle[(position + 2) % 3];
             let level = self.levels[triangle_index].saturating_add(1).min(MAX_LEVEL);
-            // 删除旧三角形及其边记录。
+            // 旧三角形标记为死亡即可：边表**只追加不删除**，读取方
+            // （`split_triangle` 的邻接遍历）本来就跳过 `is_none()` 的三角形。
+            // 这样每次二分省掉 3 次哈希删除 + 枚举改写，且邻接顺序不变。
             self.triangles[triangle_index] = None;
-            for (a, b) in edge_pairs(triangle) {
-                let key = ordered(a, b);
-                if let Some(list) = self.edge_tris.get_mut(&key) {
-                    list.retain(|index| *index != triangle_index);
-                    if list.is_empty() {
-                        self.edge_tris.remove(&key);
-                    }
-                }
-            }
             let left = self.push_triangle([first, midpoint, other], level);
             let right = self.push_triangle([midpoint, second, other], level);
             return Some([left, right]);
@@ -1199,7 +1306,7 @@ impl FaceRefinement {
         self.triangles.push(Some(triangle));
         self.levels.push(level);
         for (a, b) in edge_pairs(triangle) {
-            self.edge_tris.entry(ordered(a, b)).or_default().push(index);
+            insert_edge_triangle(&mut self.edge_tris, edge_key(a, b), index);
         }
         index
     }
@@ -1259,27 +1366,41 @@ fn uv_spans(vertices: &[Point2]) -> (f64, f64) {
 /// 光滑曲面偏移后的法向只变一个小角度；折线轮廓拐角 / C0 折痕在任意小偏移
 /// 下都会跳到相邻面法向（典型 90°）。阈值 0.05 rad（光滑曲面 1e-6 偏移的
 /// 法向变化远小于此）。
-fn vertex_has_crease(surface: &Surface, uv: Point2, u_span: f64, v_span: f64) -> bool {
+fn vertex_has_crease(
+    surface: &Surface,
+    uv: Point2,
+    u_span: f64,
+    v_span: f64,
+    center_normal: Option<Vec3>,
+) -> bool {
     let delta_u = (1e-6 * u_span).max(1e-9);
     let delta_v = (1e-6 * v_span).max(1e-9);
-    let mut normals: Vec<Vec3> = Vec::with_capacity(5);
+    // 固定 5 槽数组：状态建立是逐顶点热点，每次分配 Vec 会让并行扩展性
+    // 明显变差（分配器争用），这里不分配。
+    let mut normals = [Vec3::ZERO; 5];
+    let mut count = 0usize;
+    // 中心采样直接复用已被调用方求过的法向（与重新求值逐位相同）。
+    if let Some(normal) = center_normal {
+        normals[count] = normal;
+        count += 1;
+    }
     for (du, dv) in [
-        (0.0, 0.0),
         (-delta_u, 0.0),
         (delta_u, 0.0),
         (0.0, -delta_v),
         (0.0, delta_v),
     ] {
         if let Ok(Some(normal)) = surface_normal(surface, uv.x + du, uv.y + dv) {
-            normals.push(normal);
+            normals[count] = normal;
+            count += 1;
         }
     }
-    if normals.len() < 2 {
+    if count < 2 {
         return false;
     }
     let mut worst = 0.0_f64;
-    for i in 0..normals.len() {
-        for j in (i + 1)..normals.len() {
+    for i in 0..count {
+        for j in (i + 1)..count {
             worst = worst.max(normals[i].dot(normals[j]).clamp(-1.0, 1.0).acos());
         }
     }
