@@ -150,15 +150,15 @@ fn buckets_json(buckets: &[(&str, Bucket)]) -> String {
 
 /* ───────────────────────── 1. 曲面布尔压力 ───────────────────────── */
 
-struct BoolCase {
-    category: &'static str,
-    label: String,
-    first: Brep,
-    second: Brep,
-    op: BooleanOp,
+pub(crate) struct BoolCase {
+    pub(crate) category: &'static str,
+    pub(crate) label: String,
+    pub(crate) first: Brep,
+    pub(crate) second: Brep,
+    pub(crate) op: BooleanOp,
 }
 
-fn curved_boolean_cases() -> Vec<BoolCase> {
+pub(crate) fn curved_boolean_cases() -> Vec<BoolCase> {
     let mut cases = Vec::new();
     let box_a = box_brep(p(-1.0, -1.0, -1.0), p(1.0, 1.0, 2.0));
 

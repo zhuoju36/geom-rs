@@ -79,7 +79,7 @@ use geom_nurbs::{
     evaluate_surface, intersect_curve_surface, intersect_surface_surface, surface_derivatives,
     SsAnalytic, SsOptions,
 };
-use geom_ops::uv::{distance_point_segment, point_in_polygon, signed_area, triangulate, Uv};
+use geom_ops::uv::{signed_area, triangulate, Uv};
 
 use crate::boolean::BooleanOp;
 use crate::error::{AdvError, AdvResult};
@@ -300,6 +300,9 @@ struct Source {
     /// 事件（含 0/1），按参数升序去重；`point` 是该事件的**规范 3D 点**，
     /// 两侧片段都用它，保证装配时顶点完全一致（不依赖折线插值）。
     events: Vec<Event>,
+    /// 折线包围盒：事件求交前先做 bbox 剪枝，避免对必然无交的两条源做
+    /// O(n_a·n_b) 的段-段求交（也避免为它们建分箱索引）。
+    bbox: Box3,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -329,10 +332,11 @@ impl Source {
 
     /// 参数 `t` 处的规范事件点（无事件时 `None`）。
     fn event_at(&self, t: f64) -> Option<Event> {
-        self.events
-            .iter()
-            .find(|event| (event.t - t).abs() <= 1e-9)
-            .copied()
+        // events 按 t 升序：二分到「第一个 t_event >= t - 1e-9」，窗口内若有
+        // 事件，它必然就是这个（首个 >= 下界且 <= 上界）。与旧线性扫描等价。
+        let position = self.events.partition_point(|event| event.t < t - 1e-9);
+        let event = self.events.get(position)?;
+        ((event.t - t).abs() <= 1e-9).then_some(*event)
     }
 
     fn range_params(&self, t0: f64, t1: f64) -> Vec<f64> {
@@ -397,6 +401,9 @@ struct AnalysisFace {
     period_u: Option<f64>,
     /// 输入外环的 UV 多边形（闭合，不重复首点）。
     loop_uv: Vec<Uv>,
+    /// `loop_uv` 的复用查询索引（包围盒 + 边表 + v 分箱），建一次供
+    /// 包围盒采样网格 / 片段分类 / 区域过滤反复使用。
+    loop_index: PolygonIndex,
     bbox: Box3,
     /// 面域 `u` 区间。
     u_range: [f64; 2],
@@ -570,6 +577,7 @@ impl Analysis {
                 &mut projector,
                 u_hint,
             )?;
+            let face_loop_index = PolygonIndex::new(&loop_uv, self.options.uv_tolerance * 10.0);
             let area = signed_area(&loop_uv);
             if area.abs() <= (self.options.uv_tolerance * 1e-4).max(1e-14) {
                 return Err(AdvError::new(
@@ -615,11 +623,11 @@ impl Analysis {
                             let mut shifted = uv;
                             let center = 0.5 * (u_range[0] + u_range[1]);
                             shifted[0] = unwrap_near(shifted[0], center, period);
-                            polygon_contains(&loop_uv, shifted, self.options.uv_tolerance * 10.0)
+                            face_loop_index.contains(shifted, self.options.uv_tolerance * 10.0)
                                 != Some(false)
                         }
                         None => {
-                            polygon_contains(&loop_uv, uv, self.options.uv_tolerance * 10.0)
+                            face_loop_index.contains(uv, self.options.uv_tolerance * 10.0)
                                 != Some(false)
                         }
                     };
@@ -647,6 +655,7 @@ impl Analysis {
                 orientation,
                 period_u,
                 loop_uv,
+                loop_index: face_loop_index,
                 bbox,
                 u_range,
                 v_range,
@@ -717,6 +726,7 @@ impl Analysis {
         let closed = points[0].approx_eq(*points.last().unwrap(), self.options.tolerance * 10.0);
         let first_point = points[0];
         let last_point = *points.last().unwrap();
+        let bbox = Box3::from_points(&points).unwrap_or(Box3::new(first_point, first_point));
         let index = self.sources.len();
         self.sources.push(Source {
             points,
@@ -732,6 +742,7 @@ impl Analysis {
                     point: last_point,
                 },
             ],
+            bbox,
         });
         self.source_index.insert(key, index);
         Ok(index)
@@ -1155,6 +1166,7 @@ impl Analysis {
         }
         let first_point = points[0];
         let last_point = *points.last().unwrap();
+        let bbox = Box3::from_points(&points).unwrap_or(Box3::new(first_point, first_point));
         let index = self.sources.len();
         self.sources.push(Source {
             points,
@@ -1170,6 +1182,7 @@ impl Analysis {
                     point: last_point,
                 },
             ],
+            bbox,
         });
         self.source_index.insert(key, index);
         for t_event in seam_events {
@@ -1223,6 +1236,15 @@ impl Analysis {
             }
             for face_index in &face_list {
                 for edge_source in self.face_edge_sources(*face_index) {
+                    // 交线与面边界源相距超过容差时不可能有交点：先做 O(1) 的
+                    // 包围盒剪枝，跳过大部分「交线只穿过 1~2 条边」的源对。
+                    if !boxes_overlap(
+                        self.sources[source].bbox,
+                        self.sources[edge_source].bbox,
+                        tolerance,
+                    ) {
+                        continue;
+                    }
                     let hits = polyline_intersections(
                         &self.sources[source].points,
                         &self.sources[source].params,
@@ -1250,6 +1272,9 @@ impl Analysis {
                 let point = self.sources[source].point_at(t_cut);
                 for face_index in &face_list {
                     for edge_source in self.face_edge_sources(*face_index) {
+                        if !point_near_box(point, self.sources[edge_source].bbox, tolerance) {
+                            continue;
+                        }
                         let (t_edge, distance) =
                             nearest_on_source(&self.sources[edge_source], point);
                         if distance <= tolerance {
@@ -1286,8 +1311,8 @@ impl Analysis {
                 }
                 let (left_source, right_source) = (self.cuts[left].source, self.cuts[right].source);
                 if !boxes_overlap(
-                    source_bbox(&self.sources[left_source]),
-                    source_bbox(&self.sources[right_source]),
+                    self.sources[left_source].bbox,
+                    self.sources[right_source].bbox,
                     tolerance,
                 ) {
                     continue;
@@ -1493,7 +1518,7 @@ impl Analysis {
                 1
             };
             let other_side = 1 - side;
-            let other_facets = cut.facets[other_side].clone();
+            let other_facets = &cut.facets[other_side];
             let source = &self.sources[cut.source];
             for pair in source.events.windows(2) {
                 let (t0, t1) = (pair[0].t, pair[1].t);
@@ -1519,7 +1544,7 @@ impl Analysis {
                 // 同一曲面上可能有多张面（球切片），任一张包含即可。
                 let raw_other = collect_uv(&cut.uv[other_side], &source.params, t0, t1);
                 let mut other_ok = false;
-                for other_face in &other_facets {
+                for other_face in other_facets {
                     let other_face_ref = &self.faces[*other_face];
                     if let Some(uv_other) =
                         align_piece_uv(raw_other.clone(), other_face_ref, options)?
@@ -1545,13 +1570,21 @@ impl Analysis {
         }
 
         let mut nodes: Vec<Node> = Vec::new();
+        let mut node_index = NodeIndex::new(options.tolerance * 10.0);
         for piece in pieces.iter_mut() {
             let start = *piece.uv.first().unwrap();
             let end = *piece.uv.last().unwrap();
             let start_point = self.sources[piece.source].point_at(piece.t0);
             let end_point = self.sources[piece.source].point_at(piece.t1);
-            piece.node_a = push_node(&mut nodes, start, start_point, face, options);
-            piece.node_b = push_node(&mut nodes, end, end_point, face, options);
+            piece.node_a = push_node(
+                &mut nodes,
+                &mut node_index,
+                start,
+                start_point,
+                face,
+                options,
+            );
+            piece.node_b = push_node(&mut nodes, &mut node_index, end, end_point, face, options);
         }
 
         let regions = trace_regions(&nodes, &pieces, face, options)?;
@@ -1644,26 +1677,106 @@ fn placement_of(uv: Uv, face: &AnalysisFace, options: &CurvedBooleanOptions) -> 
     }
 }
 
+/// 节点焊接的空间哈希：旧实现每次插入都线性扫全部节点（O(n²) 次 3D 距离），
+/// 节点多时（上百）会拖住切分。这里按 `weld` 尺寸把节点分格，只检查相邻
+/// 27 格；代价 O(1) 且合并语义不变（同一 `placement` 且 3D 距离 <= weld，
+/// 命中多个时仍返回下标最小的那个）。
+struct NodeIndex {
+    weld: f64,
+    buckets: HashMap<(i64, i64, i64, i64), Vec<usize>>,
+}
+
+impl NodeIndex {
+    fn new(weld: f64) -> Self {
+        Self {
+            weld: weld.max(0.0),
+            buckets: HashMap::new(),
+        }
+    }
+
+    fn cell(&self, point: Point3) -> (i64, i64, i64) {
+        let weld = self.weld;
+        (
+            (point.x / weld).floor() as i64,
+            (point.y / weld).floor() as i64,
+            (point.z / weld).floor() as i64,
+        )
+    }
+
+    fn push(
+        &mut self,
+        nodes: &mut Vec<Node>,
+        uv: Uv,
+        point: Point3,
+        face: &AnalysisFace,
+        options: &CurvedBooleanOptions,
+    ) -> usize {
+        let placement = placement_of(uv, face, options);
+        let weld = options.tolerance * 10.0;
+        if !weld.is_finite() || weld <= 0.0 {
+            // 容差退化时回退到旧的线性扫描（正常配置不会走到）。
+            for (index, existing) in nodes.iter().enumerate() {
+                if existing.placement == placement && existing.point.distance_to(point) <= weld {
+                    return index;
+                }
+            }
+            nodes.push(Node {
+                uv,
+                point,
+                placement,
+            });
+            return nodes.len() - 1;
+        }
+        if (self.weld - weld).abs() > 0.0 {
+            self.weld = weld;
+            self.buckets.clear();
+        }
+        let (cx, cy, cz) = self.cell(point);
+        let mut found: Option<usize> = None;
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    if let Some(indices) = self.buckets.get(&(placement, cx + dx, cy + dy, cz + dz))
+                    {
+                        for &index in indices {
+                            let existing = &nodes[index];
+                            if existing.placement == placement
+                                && existing.point.distance_to(point) <= weld
+                                && found.map(|best: usize| index < best).unwrap_or(true)
+                            {
+                                found = Some(index);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(index) = found {
+            return index;
+        }
+        let index = nodes.len();
+        nodes.push(Node {
+            uv,
+            point,
+            placement,
+        });
+        self.buckets
+            .entry((placement, cx, cy, cz))
+            .or_default()
+            .push(index);
+        index
+    }
+}
+
 fn push_node(
     nodes: &mut Vec<Node>,
+    index: &mut NodeIndex,
     uv: Uv,
     point: Point3,
     face: &AnalysisFace,
     options: &CurvedBooleanOptions,
 ) -> usize {
-    let placement = placement_of(uv, face, options);
-    let weld = options.tolerance * 10.0;
-    for (index, existing) in nodes.iter().enumerate() {
-        if existing.placement == placement && existing.point.distance_to(point) <= weld {
-            return index;
-        }
-    }
-    nodes.push(Node {
-        uv,
-        point,
-        placement,
-    });
-    nodes.len() - 1
+    index.push(nodes, uv, point, face, options)
 }
 
 fn trace_regions(
@@ -1796,7 +1909,8 @@ fn trace_regions(
             if traced[outer].area <= hole_area * (1.0 + 1e-9) {
                 continue;
             }
-            if point_in_polygon(sample, &traced[outer].polygon)
+            // 洞/外环数量都很小（个位数），逐对做单遍判定比给所有正环建索引便宜。
+            if point_in_polygon_fast(sample, &traced[outer].polygon)
                 && best
                     .map(|(_, best_area)| traced[outer].area < best_area)
                     .unwrap_or(true)
@@ -1846,7 +1960,10 @@ fn trace_regions(
             let center = 0.5 * (face.u_range[0] + face.u_range[1]);
             sample[0] = unwrap_near(sample[0], center, period);
         }
-        match polygon_contains(&face.loop_uv, sample, options.uv_tolerance * 10.0) {
+        match face
+            .loop_index
+            .contains(sample, options.uv_tolerance * 10.0)
+        {
             Some(false) => {}
             _ => filtered.push(region),
         }
@@ -1881,13 +1998,9 @@ fn side_sample(
     for &half in cycle {
         let (piece_index, forward) = half_edges[half];
         let piece = &pieces[piece_index];
-        let points: Vec<Uv> = if forward {
-            piece.uv.clone()
-        } else {
-            piece.uv.iter().rev().copied().collect()
-        };
         for fraction in [0.5_f64, 0.25, 0.75, 0.1, 0.9] {
-            let Some((middle, tangent)) = polyline_query(&points, fraction) else {
+            let Some((middle, tangent)) = polyline_query_directed(&piece.uv, forward, fraction)
+            else {
                 continue;
             };
             let length = (tangent[0] * tangent[0] + tangent[1] * tangent[1]).sqrt();
@@ -1901,51 +2014,60 @@ fn side_sample(
             ];
             // 正环：左法向在环内；负环（洞/外环反向）左法向在环外。按期望
             // 语义接受，避免在第一个片段就失败后把整个大环扫一遍。
-            if point_in_polygon(candidate, polygon) == want_inside {
+            // 这里通常只查 1~2 个候选就返回，建索引不划算，用单遍融合判定。
+            if point_in_polygon_fast(candidate, polygon) == want_inside {
                 return Some(candidate);
             }
         }
     }
     let center = centroid(polygon);
-    point_in_polygon(center, polygon).then_some(center)
+    point_in_polygon_fast(center, polygon).then_some(center)
 }
 
-/// 折线上按弧长比例取点与切向。
-fn polyline_query(points: &[Uv], fraction: f64) -> Option<(Uv, Uv)> {
+/// 折线上按弧长比例取点与切向（`forward = false` 时按反向遍历）。
+///
+/// 不再为反向片段 clone 一份点列：`forward` 决定窗口的取向与顺序，运算与
+/// 「先反转点列再调用旧实现」逐位一致（每段长度对称，累加/取点顺序不变）。
+fn polyline_query_directed(points: &[Uv], forward: bool, fraction: f64) -> Option<(Uv, Uv)> {
     if points.len() < 2 {
         return None;
     }
-    let mut lengths: Vec<f64> = Vec::with_capacity(points.len() - 1);
+    let count = points.len();
+    let segment = |index: usize| -> (Uv, Uv) {
+        if forward {
+            (points[index], points[index + 1])
+        } else {
+            (points[count - 1 - index], points[count - 2 - index])
+        }
+    };
     let mut total = 0.0;
-    for pair in points.windows(2) {
-        let length = uv_distance(pair[0], pair[1]);
-        lengths.push(length);
-        total += length;
+    for index in 0..count - 1 {
+        let (start, end) = segment(index);
+        total += uv_distance(start, end);
     }
     if total <= 0.0 {
         return None;
     }
     let mut remaining = total * fraction.clamp(0.0, 1.0);
-    for (index, length) in lengths.iter().enumerate() {
-        if remaining <= *length {
-            let ratio = if *length > 0.0 {
+    for index in 0..count - 1 {
+        let (start, end) = segment(index);
+        let length = uv_distance(start, end);
+        if remaining <= length {
+            let ratio = if length > 0.0 {
                 remaining / length
             } else {
                 0.0
             };
-            let start = points[index];
-            let end = points[index + 1];
             let point = [
                 start[0] + (end[0] - start[0]) * ratio,
                 start[1] + (end[1] - start[1]) * ratio,
             ];
             return Some((point, [end[0] - start[0], end[1] - start[1]]));
         }
-        remaining -= *length;
+        remaining -= length;
     }
-    let last = *points.last().unwrap();
-    let before = points[points.len() - 2];
-    Some((last, [last[0] - before[0], last[1] - before[1]]))
+    let (start, end) = segment(count - 2);
+    Some((end, [end[0] - start[0], end[1] - start[1]]))
 }
 
 /// 多边形内部离边界最远点的近似（网格采样）：用于区域分类的稳定内点。
@@ -1970,24 +2092,33 @@ fn pole_of_inaccessibility(polygon: &[Uv], holes: &[Vec<Uv>]) -> Option<Uv> {
         return None;
     }
     const GRID: usize = 16;
+    // 同一 coarse 多边形在 256 个网格点上反复判定：建一次边表/分箱索引。
+    let coarse_index = PolygonIndex::new(&coarse, 1e-12);
+    let hole_index: Vec<PolygonIndex> = holes
+        .iter()
+        .filter(|hole| hole.len() >= 3)
+        .map(|hole| PolygonIndex::new(hole, 1e-12))
+        .collect();
     let mut best: Option<(f64, Uv)> = None;
     for i in 0..GRID {
         for j in 0..GRID {
             let u = u_min + du * (i as f64 + 0.5) / GRID as f64;
             let v = v_min + dv * (j as f64 + 0.5) / GRID as f64;
             let candidate = [u, v];
-            if !point_in_polygon(candidate, &coarse) {
+            if !coarse_index.inside_or_boundary(candidate) {
                 continue;
             }
             // 带孔区域（例如盒面上的球形洞）的内点必须落在所有洞之外，
             // 否则分类会把「洞内」当成区域内部。
-            if holes
+            if hole_index
                 .iter()
-                .any(|hole| hole.len() >= 3 && point_in_polygon(candidate, hole))
+                .any(|hole| hole.inside_or_boundary(candidate))
             {
                 continue;
             }
-            let clearance = distance_to_polygon_boundary(candidate, &coarse);
+            // 内点必然不在边界上：一次全边表遍历同时得到 clearance
+            // （旧实现是「点内判定」+「边界距离」两次 O(n) 遍历）。
+            let clearance = coarse_index.min_distance_sq_all(candidate).sqrt();
             if best
                 .map(|(best_clearance, _)| clearance > best_clearance)
                 .unwrap_or(true)
@@ -1999,45 +2130,14 @@ fn pole_of_inaccessibility(polygon: &[Uv], holes: &[Vec<Uv>]) -> Option<Uv> {
     // 网格可能落在很窄的区域外（或抽稀后形状失真）；用完整多边形复核，
     // 退化时交由调用方回退到片段偏移点。
     let best = best.map(|(_, point)| point)?;
-    if !point_in_polygon(best, polygon)
+    if !point_in_polygon_fast(best, polygon)
         || holes
             .iter()
-            .any(|hole| hole.len() >= 3 && point_in_polygon(best, hole))
+            .any(|hole| hole.len() >= 3 && point_in_polygon_fast(best, hole))
     {
         return None;
     }
     Some(best)
-}
-
-/// 点到一个多边形边界（闭合折线）的最小距离。
-fn distance_to_polygon_boundary(point: Uv, polygon: &[Uv]) -> f64 {
-    let count = polygon.len();
-    if count < 2 {
-        return f64::INFINITY;
-    }
-    let mut best = f64::INFINITY;
-    for index in 0..count {
-        let start = polygon[index];
-        let end = polygon[(index + 1) % count];
-        let distance = distance_point_segment_uv(point, start, end);
-        if distance < best {
-            best = distance;
-        }
-    }
-    best
-}
-
-fn distance_point_segment_uv(point: Uv, start: Uv, end: Uv) -> f64 {
-    let du = end[0] - start[0];
-    let dv = end[1] - start[1];
-    let length_squared = du * du + dv * dv;
-    if length_squared <= 0.0 {
-        return uv_distance(point, start);
-    }
-    let t = (((point[0] - start[0]) * du + (point[1] - start[1]) * dv) / length_squared)
-        .clamp(0.0, 1.0);
-    let closest = [start[0] + du * t, start[1] + dv * t];
-    uv_distance(point, closest)
 }
 
 fn cycle_to_pieces(half_edges: &[(usize, bool)], cycle: &[usize]) -> Vec<(usize, bool)> {
@@ -2048,38 +2148,65 @@ fn cycle_polygon(half_edges: &[(usize, bool)], pieces: &[Piece], cycle: &[usize]
     let mut polygon: Vec<Uv> = Vec::new();
     for &half in cycle {
         let (piece_index, forward) = half_edges[half];
-        let piece = &pieces[piece_index];
-        let mut chain: Vec<Uv> = if forward {
-            piece.uv.clone()
+        let uv = &pieces[piece_index].uv;
+        // 直接按方向写出（不再为每个片段 clone 一份点列）；只对每个片段的
+        // 首点做与旧实现相同的「与上一段末点重合则跳过」判定。
+        if forward {
+            for (index, &point) in uv.iter().enumerate() {
+                if index == 0 {
+                    if let Some(last) = polygon.last().copied() {
+                        if uv_distance(last, point) <= 1e-12 {
+                            continue;
+                        }
+                    }
+                }
+                polygon.push(point);
+            }
         } else {
-            piece.uv.iter().rev().copied().collect()
-        };
-        if let (Some(last), Some(first)) = (polygon.last().copied(), chain.first().copied()) {
-            if uv_distance(last, first) <= 1e-12 {
-                chain.remove(0);
+            for (index, &point) in uv.iter().rev().enumerate() {
+                if index == 0 {
+                    if let Some(last) = polygon.last().copied() {
+                        if uv_distance(last, point) <= 1e-12 {
+                            continue;
+                        }
+                    }
+                }
+                polygon.push(point);
             }
         }
-        polygon.extend(chain);
     }
     polygon
 }
 
 fn piece_outgoing_angle(piece: &Piece, forward: bool) -> f64 {
-    let points: Vec<Uv> = if forward {
-        piece.uv.clone()
+    // 不再 clone 整条片段：正/反向各按窗口顺序取「第一个长度 > 1e-12 的方向」。
+    let uv = &piece.uv;
+    let start = if forward { uv[0] } else { uv[uv.len() - 1] };
+    let mut found = None;
+    if forward {
+        for point in uv.iter().skip(1) {
+            let du = point[0] - start[0];
+            let dv = point[1] - start[1];
+            if du * du + dv * dv > 1e-24 {
+                found = Some(dv.atan2(du));
+                break;
+            }
+        }
     } else {
-        piece.uv.iter().rev().copied().collect()
-    };
-    let start = points[0];
-    for point in points.iter().skip(1) {
-        let du = point[0] - start[0];
-        let dv = point[1] - start[1];
-        if du * du + dv * dv > 1e-24 {
-            return dv.atan2(du);
+        for point in uv.iter().rev().skip(1) {
+            let du = point[0] - start[0];
+            let dv = point[1] - start[1];
+            if du * du + dv * dv > 1e-24 {
+                found = Some(dv.atan2(du));
+                break;
+            }
         }
     }
-    let first = *piece.uv.first().unwrap();
-    let last = *piece.uv.last().unwrap();
+    if let Some(angle) = found {
+        return angle;
+    }
+    let first = uv[0];
+    let last = uv[uv.len() - 1];
     let angle = (last[1] - first[1]).atan2(last[0] - first[0]);
     if forward {
         angle
@@ -2375,7 +2502,8 @@ struct SolidClassifier {
 #[derive(Clone)]
 struct ClassifierFace {
     surface: Surface,
-    region: Vec<Uv>,
+    /// 面域 UV 多边形的复用查询索引。
+    region: PolygonIndex,
     period_u: Option<f64>,
     u_range: [f64; 2],
     v_range: [f64; 2],
@@ -2400,9 +2528,18 @@ impl SolidClassifier {
             for uv in &face.loop_uv {
                 uv_scale = uv_scale.max(uv[0].abs()).max(uv[1].abs());
             }
+            // 分类容差是 `uv_scale * 1e-9`。分析阶段的 loop_index 用
+            // `uv_tolerance * 10` 建桶；只要它不小于分类容差，就能直接复用
+            // （桶放大只会多查候选，不改变判定）。极端尺度下退回自建。
+            let classifier_band = uv_scale * 1e-9;
+            let region = if classifier_band <= face.loop_index.band() {
+                face.loop_index.clone()
+            } else {
+                PolygonIndex::new(&face.loop_uv, classifier_band)
+            };
             classifier_faces.push(ClassifierFace {
                 surface: face.surface.clone(),
-                region: face.loop_uv.clone(),
+                region,
                 period_u: face.period_u,
                 u_range: face.u_range,
                 v_range: face.v_range,
@@ -2561,21 +2698,320 @@ impl ClassifierFace {
         {
             return Some(false);
         }
-        polygon_contains(&self.region, uv, tolerance)
+        self.region.contains(uv, tolerance)
     }
 }
 
-fn polygon_contains(polygon: &[Uv], point: Uv, tolerance: f64) -> Option<bool> {
-    if polygon.len() < 3 {
-        return Some(false);
+/* ───────── 点在多边形内：单遍融合 + 可复用的边表索引 ───────── */
+
+/// 多边形查询索引的最小边数：更小的多边形用单遍直接判定，省掉建表开销。
+const POLYGON_INDEX_MIN_EDGES: usize = 16;
+
+/// 点到线段的平方距离。运算顺序与 `geom_ops::uv::distance_point_segment` 的
+/// 内部一致（只把最后的 `sqrt` 推迟到比较处），因此 `sqrt(结果)` 与旧距离
+/// 逐位相同。
+#[inline]
+fn point_segment_distance_sq(point: Uv, start: Uv, end: Uv) -> f64 {
+    let delta = [end[0] - start[0], end[1] - start[1]];
+    let len_sq = delta[0] * delta[0] + delta[1] * delta[1];
+    let (du, dv) = (point[0] - start[0], point[1] - start[1]);
+    if len_sq <= 0.0 {
+        return du * du + dv * dv;
     }
-    for index in 0..polygon.len() {
-        let next = (index + 1) % polygon.len();
-        if distance_point_segment(point, polygon[index], polygon[next]) <= tolerance {
-            return None;
+    let t = ((du * delta[0] + dv * delta[1]) / len_sq).clamp(0.0, 1.0);
+    let closest = [start[0] + delta[0] * t, start[1] + delta[1] * t];
+    let ex = point[0] - closest[0];
+    let ey = point[1] - closest[1];
+    ex * ex + ey * ey
+}
+
+/// 射线法单边判定：`start = polygon[i]`、`end = polygon[i + 1]`，但按旧
+/// `point_in_polygon` 的 `(current = i + 1, previous = i)` 取向计算交点横坐标，
+/// 保证浮点比较逐位一致。
+#[inline]
+fn edge_crosses(start: Uv, end: Uv, point: Uv, inside: &mut bool) {
+    if (end[1] > point[1]) != (start[1] > point[1]) {
+        let x = (start[0] - end[0]) * (point[1] - end[1]) / (start[1] - end[1]) + end[0];
+        if point[0] < x {
+            *inside = !*inside;
         }
     }
-    Some(point_in_polygon(point, polygon))
+}
+
+/// 点在多边形内（含边界 1e-12）：一次遍历同时做射线奇偶与最近边距离，
+/// 取代旧实现「先一遍边界距离（每边 sqrt）、再一遍射线法」。
+fn point_in_polygon_fast(point: Uv, polygon: &[Uv]) -> bool {
+    let count = polygon.len();
+    if count < 3 {
+        return false;
+    }
+    let mut inside = false;
+    let mut min_distance_sq = f64::INFINITY;
+    for index in 0..count {
+        let start = polygon[index];
+        let end = polygon[(index + 1) % count];
+        edge_crosses(start, end, point, &mut inside);
+        let distance_sq = point_segment_distance_sq(point, start, end);
+        if distance_sq < min_distance_sq {
+            min_distance_sq = distance_sq;
+        }
+    }
+    inside || min_distance_sq.sqrt() <= 1e-12
+}
+
+/// 多边形的一条边（自然取向 `polygon[i] → polygon[i + 1]`）。
+#[derive(Clone, Debug)]
+struct QueryEdge {
+    start: Uv,
+    end: Uv,
+}
+
+impl QueryEdge {
+    fn new(start: Uv, end: Uv) -> Self {
+        Self { start, end }
+    }
+
+    #[inline]
+    fn distance_sq(&self, point: Uv) -> f64 {
+        point_segment_distance_sq(point, self.start, self.end)
+    }
+}
+
+/// 多边形查询索引：包围盒 + 边表 + 按 v 的均匀分箱。
+///
+/// 同一多边形会被反复查询（分类网格 49 点/面、区域分类、洞归属、极点搜索
+/// 256 网格点），旧实现每次都要 O(n) 甚至 2n（边界距离 + 射线）扫全部边。
+/// 这里把边表与「按 v 分箱」建一次：
+/// - 射线奇偶只扫 `v` 所在桶（跨过该 v 的边必定在该桶）；
+/// - 边界距离只扫 `|dv| <= tolerance` 的桶（距离 <= tolerance 的边必在其中），
+/// - 极点搜索的 clearance 用全边表一次遍历（本来就要精确最小距离）。
+///
+/// 所有判定与原实现逐位一致（射线交点用原取向公式、距离用原运算顺序），
+/// 只是少扫边。
+#[derive(Clone, Debug)]
+struct PolygonIndex {
+    min: Uv,
+    max: Uv,
+    band: f64,
+    edges: Vec<QueryEdge>,
+    bin_min: f64,
+    bin_inv: f64,
+    bin_count: usize,
+    starts: Vec<u32>,
+    entries: Vec<u32>,
+}
+
+impl PolygonIndex {
+    fn new(polygon: &[Uv], band: f64) -> Self {
+        let band = band.max(1e-12);
+        let count = polygon.len();
+        let mut min = [f64::INFINITY; 2];
+        let mut max = [f64::NEG_INFINITY; 2];
+        for point in polygon {
+            min[0] = min[0].min(point[0]);
+            min[1] = min[1].min(point[1]);
+            max[0] = max[0].max(point[0]);
+            max[1] = max[1].max(point[1]);
+        }
+        let mut edges = Vec::with_capacity(count);
+        for index in 0..count {
+            let start = polygon[index];
+            let end = polygon[(index + 1) % count];
+            edges.push(QueryEdge::new(start, end));
+        }
+        let mut index = Self {
+            min,
+            max,
+            band,
+            edges,
+            bin_min: 0.0,
+            bin_inv: 0.0,
+            bin_count: 0,
+            starts: Vec::new(),
+            entries: Vec::new(),
+        };
+        if count >= POLYGON_INDEX_MIN_EDGES {
+            index.build_bins();
+        }
+        index
+    }
+
+    fn build_bins(&mut self) {
+        let count = self.edges.len();
+        let bin_count = count.clamp(POLYGON_INDEX_MIN_EDGES, 512);
+        let bin_min = self.min[1] - self.band;
+        let span = (self.max[1] + self.band) - bin_min;
+        if span <= 0.0 {
+            return;
+        }
+        let bin_inv = bin_count as f64 / span;
+        let range = |edge: &QueryEdge| -> (usize, usize) {
+            let low = edge.start[1].min(edge.end[1]) - self.band;
+            let high = edge.start[1].max(edge.end[1]) + self.band;
+            let first = (((low - bin_min) * bin_inv).floor() as i64).clamp(0, bin_count as i64 - 1)
+                as usize;
+            let last = (((high - bin_min) * bin_inv).floor() as i64).clamp(0, bin_count as i64 - 1)
+                as usize;
+            (first.min(last), first.max(last))
+        };
+        let mut starts = vec![0u32; bin_count + 1];
+        for edge in &self.edges {
+            let (first, last) = range(edge);
+            for bin in first..=last {
+                starts[bin + 1] += 1;
+            }
+        }
+        for bin in 0..bin_count {
+            starts[bin + 1] += starts[bin];
+        }
+        let mut cursor = starts.clone();
+        let mut entries = vec![0u32; starts[bin_count] as usize];
+        for (edge_index, edge) in self.edges.iter().enumerate() {
+            let (first, last) = range(edge);
+            for bin in first..=last {
+                entries[cursor[bin] as usize] = edge_index as u32;
+                cursor[bin] += 1;
+            }
+        }
+        self.bin_min = bin_min;
+        self.bin_inv = bin_inv;
+        self.bin_count = bin_count;
+        self.starts = starts;
+        self.entries = entries;
+    }
+
+    /// 建桶时的边界容差（调用方据此判断能否复用）。
+    fn band(&self) -> f64 {
+        self.band
+    }
+
+    #[inline]
+    fn bin_of(&self, v: f64) -> usize {
+        (((v - self.bin_min) * self.bin_inv).floor() as i64).clamp(0, self.bin_count as i64 - 1)
+            as usize
+    }
+
+    /// 小多边形（未建桶）的一次遍历：同时求射线奇偶与最小平方距离。
+    fn parity_and_min_distance_sq(&self, point: Uv) -> (bool, f64) {
+        let mut inside = false;
+        let mut best = f64::INFINITY;
+        for edge in &self.edges {
+            edge_crosses(edge.start, edge.end, point, &mut inside);
+            let distance_sq = edge.distance_sq(point);
+            if distance_sq < best {
+                best = distance_sq;
+            }
+        }
+        (inside, best)
+    }
+
+    fn parity(&self, point: Uv) -> bool {
+        let mut inside = false;
+        if self.bin_count == 0 {
+            for edge in &self.edges {
+                edge_crosses(edge.start, edge.end, point, &mut inside);
+            }
+        } else {
+            let bin = self.bin_of(point[1]);
+            let start = self.starts[bin] as usize;
+            let end = self.starts[bin + 1] as usize;
+            for &edge_index in &self.entries[start..end] {
+                let edge = &self.edges[edge_index as usize];
+                edge_crosses(edge.start, edge.end, point, &mut inside);
+            }
+        }
+        inside
+    }
+
+    /// 到任意边的最小平方距离（用于极点搜索的 clearance）。
+    fn min_distance_sq_all(&self, point: Uv) -> f64 {
+        let mut best = f64::INFINITY;
+        for edge in &self.edges {
+            let distance_sq = edge.distance_sq(point);
+            if distance_sq < best {
+                best = distance_sq;
+            }
+        }
+        best
+    }
+
+    /// `|dv| <= reach` 的桶内边的最小平方距离（`reach <= band`）。
+    fn min_distance_sq_near(&self, point: Uv, reach: f64) -> f64 {
+        let mut best = f64::INFINITY;
+        if self.bin_count == 0 {
+            for edge in &self.edges {
+                let distance_sq = edge.distance_sq(point);
+                if distance_sq < best {
+                    best = distance_sq;
+                }
+            }
+            return best;
+        }
+        let first = self.bin_of(point[1] - reach);
+        let last = self.bin_of(point[1] + reach);
+        for bin in first.min(last)..=first.max(last) {
+            let start = self.starts[bin] as usize;
+            let end = self.starts[bin + 1] as usize;
+            for &edge_index in &self.entries[start..end] {
+                let edge = &self.edges[edge_index as usize];
+                let distance_sq = edge.distance_sq(point);
+                if distance_sq < best {
+                    best = distance_sq;
+                }
+            }
+        }
+        best
+    }
+
+    /// `polygon_contains` 等价：边界 `tolerance` 内返回 `None`，否则 `Some(内)`。
+    fn contains(&self, point: Uv, tolerance: f64) -> Option<bool> {
+        if self.edges.len() < 3 {
+            return Some(false);
+        }
+        // `band` 是建表时的边界容差；调用方传入的 tolerance 不得超过它
+        // （AnalysisFace 的索引与所有 `polygon_contains` 调用点用同一容差）。
+        let reach = self.band.max(tolerance).max(1e-12);
+        if point[0] < self.min[0] - reach
+            || point[0] > self.max[0] + reach
+            || point[1] < self.min[1] - reach
+            || point[1] > self.max[1] + reach
+        {
+            return Some(false);
+        }
+        // tolerance 超过建桶容差时（正常调用点不会发生，防御性兜底）退回
+        // 全边表单遍，保证桶不会漏掉本应在容差内的边。
+        let (inside, min_distance_sq) = if self.bin_count == 0 || tolerance > self.band {
+            self.parity_and_min_distance_sq(point)
+        } else {
+            (self.parity(point), self.min_distance_sq_near(point, reach))
+        };
+        let distance = min_distance_sq.sqrt();
+        if distance <= tolerance {
+            return None;
+        }
+        Some(inside || distance <= 1e-12)
+    }
+
+    /// `point_in_polygon` 等价：边界 1e-12 内也算在内部。
+    fn inside_or_boundary(&self, point: Uv) -> bool {
+        if self.edges.len() < 3 {
+            return false;
+        }
+        let reach = self.band.max(1e-12);
+        if point[0] < self.min[0] - reach
+            || point[0] > self.max[0] + reach
+            || point[1] < self.min[1] - reach
+            || point[1] > self.max[1] + reach
+        {
+            return false;
+        }
+        let (inside, min_distance_sq) = if self.bin_count == 0 {
+            self.parity_and_min_distance_sq(point)
+        } else {
+            (self.parity(point), self.min_distance_sq_near(point, reach))
+        };
+        inside || min_distance_sq.sqrt() <= 1e-12
+    }
 }
 
 const RAY_DIRECTIONS: [[f64; 3]; 3] = [
@@ -2975,8 +3411,15 @@ fn boxes_overlap(a: Box3, b: Box3, margin: f64) -> bool {
         && b.min.z <= a.max.z + margin
 }
 
-fn source_bbox(source: &Source) -> Box3 {
-    Box3::from_points(&source.points).unwrap_or(Box3::new(Point3::ORIGIN, Point3::ORIGIN))
+/// 点是否落在包围盒（按 `margin` 扩张）内。
+#[inline]
+fn point_near_box(point: Point3, bbox: Box3, margin: f64) -> bool {
+    point.x >= bbox.min.x - margin
+        && point.x <= bbox.max.x + margin
+        && point.y >= bbox.min.y - margin
+        && point.y <= bbox.max.y + margin
+        && point.z >= bbox.min.z - margin
+        && point.z <= bbox.max.z + margin
 }
 
 fn uv_distance(a: Uv, b: Uv) -> f64 {
@@ -3096,7 +3539,202 @@ fn subdivide_curve(
     )
 }
 
+/* ───────── 折线求交：包围盒分箱候选 + 量化参数去重 ───────── */
+
+/// 折线求交的结构性统计（性能回归用；正常路径上编译器会把纯写入丢弃）。
+#[derive(Debug, Default, Clone, Copy)]
+#[allow(dead_code)]
+pub(crate) struct PolylineIntersectionStats {
+    pub(crate) segments_a: usize,
+    pub(crate) segments_b: usize,
+    pub(crate) brute_force: bool,
+    /// 经过包围盒分箱索引筛出、并去掉跨桶重复后的候选段对数。
+    pub(crate) candidate_pairs: usize,
+    /// 通过精确 3D 包围盒判定的段对数（真正进入 `segment_closest` 的数量）。
+    pub(crate) aabb_passed: usize,
+    pub(crate) hits: usize,
+    /// 去重哈希表实际占用的桶数。
+    pub(crate) dedup_buckets: usize,
+}
+
+/// 参数 `1e-9` 去重窗口（与旧实现的 `(existing_a - ta).abs() <= 1e-9` 一致）。
+const DEDUP_PARAMETER_SCALE: f64 = 1e9;
+
+/// 按参数 `1e-9` 量化后的去重表。
+///
+/// 语义与旧的线性扫描完全一致：任一新交点若与**已接受**交点的 A 参数相差
+/// `<= 1e-9` 就丢弃（保留先出现的那个，输出顺序不变）。差别只在查询：
+/// 两个相差不超过一个量化单位的参数必然落在量化键 `k-1..=k+1` 内，因此
+/// 只查相邻 3 个桶即可，避免交点很多时的 O(k²)。
+struct ParameterDedup {
+    buckets: HashMap<i64, Vec<u32>>,
+}
+
+impl ParameterDedup {
+    fn new() -> Self {
+        Self {
+            buckets: HashMap::new(),
+        }
+    }
+
+    #[inline]
+    fn key(param: f64) -> i64 {
+        (param * DEDUP_PARAMETER_SCALE).floor() as i64
+    }
+
+    fn duplicate(&self, param: f64, output: &[(f64, f64, Point3)]) -> bool {
+        let key = Self::key(param);
+        for offset in -1..=1 {
+            if let Some(indices) = self.buckets.get(&(key + offset)) {
+                for &index in indices {
+                    if (output[index as usize].0 - param).abs() <= 1e-9 {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    fn record(&mut self, param: f64, index: u32) {
+        self.buckets
+            .entry(Self::key(param))
+            .or_default()
+            .push(index);
+    }
+
+    fn bucket_count(&self) -> usize {
+        self.buckets.len()
+    }
+}
+
+/// 第 `index` 段的轴对齐包围盒（`[min; 3]`、`[max; 3]`）。
+#[inline]
+fn segment_box(points: &[Point3], index: usize) -> ([f64; 3], [f64; 3]) {
+    let a = points[index];
+    let b = points[index + 1];
+    (
+        [a.x.min(b.x), a.y.min(b.y), a.z.min(b.z)],
+        [a.x.max(b.x), a.y.max(b.y), a.z.max(b.z)],
+    )
+}
+
+/// 折线段包围盒的轴向均匀分箱索引。
+///
+/// 只用于把「可能相交」的段对筛出来：桶按 `tolerance` 扩张，查询时取 A 段
+/// 覆盖的桶；桶内段再走原样的精确 3D 包围盒判定。因此候选集是原 O(n·m)
+/// 段对集合的**超集**，交点、参数与顺序都不受影响。分箱轴取 B 包围盒跨度
+/// 最大的轴，折线沿该轴天然局部化；桶数约为 `4·√n`（上限 512）。
+struct SegmentBins {
+    axis: usize,
+    origin: f64,
+    inv_cell: f64,
+    bin_count: usize,
+    starts: Vec<u32>,
+    entries: Vec<u32>,
+    boxes: Vec<([f64; 3], [f64; 3])>,
+}
+
+impl SegmentBins {
+    fn build(points_b: &[Point3], tolerance: f64) -> Self {
+        let count = points_b.len().saturating_sub(1);
+        let boxes: Vec<([f64; 3], [f64; 3])> = (0..count)
+            .map(|index| segment_box(points_b, index))
+            .collect();
+        let mut low = [f64::INFINITY; 3];
+        let mut high = [f64::NEG_INFINITY; 3];
+        for (box_min, box_max) in &boxes {
+            for axis in 0..3 {
+                low[axis] = low[axis].min(box_min[axis]);
+                high[axis] = high[axis].max(box_max[axis]);
+            }
+        }
+        let mut axis = 0usize;
+        let mut largest = high[0] - low[0];
+        for candidate in 1..3 {
+            let extent = high[candidate] - low[candidate];
+            if extent > largest {
+                largest = extent;
+                axis = candidate;
+            }
+        }
+        // 桶数：每桶约 1/4·√n 段；至少 1，至多 512（避免小输入的桶初始化开销）。
+        let bin_count = (((count as f64).sqrt() * 4.0).ceil() as usize)
+            .clamp(1, 512)
+            .min(count.max(1));
+        let origin = low[axis] - tolerance;
+        let span = (high[axis] + tolerance - origin).max(0.0);
+        let inv_cell = if bin_count > 1 && span > 0.0 {
+            bin_count as f64 / span
+        } else {
+            0.0
+        };
+        let bin_range = |box_min: &[f64; 3], box_max: &[f64; 3]| -> (usize, usize) {
+            if inv_cell <= 0.0 {
+                return (0, bin_count - 1);
+            }
+            let first = (((box_min[axis] - tolerance - origin) * inv_cell).floor() as i64)
+                .clamp(0, bin_count as i64 - 1) as usize;
+            let last = (((box_max[axis] + tolerance - origin) * inv_cell).floor() as i64)
+                .clamp(0, bin_count as i64 - 1) as usize;
+            (first.min(last), first.max(last))
+        };
+        let mut starts = vec![0u32; bin_count + 1];
+        for (box_min, box_max) in &boxes {
+            let (first, last) = bin_range(box_min, box_max);
+            for bin in first..=last {
+                starts[bin + 1] += 1;
+            }
+        }
+        for bin in 0..bin_count {
+            starts[bin + 1] += starts[bin];
+        }
+        let total = starts[bin_count] as usize;
+        let mut cursor = starts.clone();
+        let mut entries = vec![0u32; total];
+        for (index, (box_min, box_max)) in boxes.iter().enumerate() {
+            let (first, last) = bin_range(box_min, box_max);
+            for bin in first..=last {
+                entries[cursor[bin] as usize] = index as u32;
+                cursor[bin] += 1;
+            }
+        }
+        Self {
+            axis,
+            origin,
+            inv_cell,
+            bin_count,
+            starts,
+            entries,
+            boxes,
+        }
+    }
+
+    /// 把 A 段包围盒（按 `tolerance` 扩张）覆盖的桶内段索引追加到 `out`。
+    fn candidates(&self, a_min: &[f64; 3], a_max: &[f64; 3], tolerance: f64, out: &mut Vec<u32>) {
+        out.clear();
+        if self.inv_cell <= 0.0 {
+            out.extend(0..self.boxes.len() as u32);
+            return;
+        }
+        let first = (((a_min[self.axis] - tolerance - self.origin) * self.inv_cell).floor() as i64)
+            .clamp(0, self.bin_count as i64 - 1) as usize;
+        let last = (((a_max[self.axis] + tolerance - self.origin) * self.inv_cell).floor() as i64)
+            .clamp(0, self.bin_count as i64 - 1) as usize;
+        for bin in first.min(last)..=first.max(last) {
+            let start = self.starts[bin] as usize;
+            let end = self.starts[bin + 1] as usize;
+            out.extend_from_slice(&self.entries[start..end]);
+        }
+    }
+}
+
 /// 两条 3D 折线的交点：返回 `(参数A, 参数B, 交点)`。
+///
+/// 旧实现是 O(n_a·n_b) 双重循环（每对都重算 B 段包围盒）+ O(k²) 线性去重。
+/// 现在：B 段包围盒只算一次，按跨度最大轴分箱，A 段只查覆盖到的桶；段对仍按
+/// `i`、`j` 升序处理，交点/参数计算与旧实现逐位相同；去重改用 `1e-9` 量化
+/// 参数哈希（相邻 3 桶精确比较），语义不变。
 fn polyline_intersections(
     points_a: &[Point3],
     params_a: &[f64],
@@ -3104,44 +3742,87 @@ fn polyline_intersections(
     params_b: &[f64],
     tolerance: f64,
 ) -> Vec<(f64, f64, Point3)> {
+    let mut stats = PolylineIntersectionStats::default();
+    polyline_intersections_with_stats(
+        points_a, params_a, points_b, params_b, tolerance, &mut stats,
+    )
+}
+
+/// `polyline_intersections` 的带统计版本（回归测试用，正常路径丢弃 `stats`）。
+pub(crate) fn polyline_intersections_with_stats(
+    points_a: &[Point3],
+    params_a: &[f64],
+    points_b: &[Point3],
+    params_b: &[f64],
+    tolerance: f64,
+    stats: &mut PolylineIntersectionStats,
+) -> Vec<(f64, f64, Point3)> {
     let mut output: Vec<(f64, f64, Point3)> = Vec::new();
-    if points_a.len() < 2 || points_b.len() < 2 {
+    let segments_a = points_a.len().saturating_sub(1);
+    let segments_b = points_b.len().saturating_sub(1);
+    stats.segments_a = segments_a;
+    stats.segments_b = segments_b;
+    if segments_a == 0 || segments_b == 0 {
         return output;
     }
-    for i in 0..points_a.len() - 1 {
+    // 小规模直接双层循环：省掉索引构建/排序，和旧实现同一路径。
+    let brute_force = segments_a.min(segments_b) <= 2 || segments_a * segments_b <= 1024;
+    stats.brute_force = brute_force;
+    let index = if brute_force {
+        None
+    } else {
+        Some(SegmentBins::build(points_b, tolerance))
+    };
+    let mut candidates: Vec<u32> = Vec::new();
+    let mut dedup = ParameterDedup::new();
+    for i in 0..segments_a {
         let a0 = points_a[i];
         let a1 = points_a[i + 1];
-        let a_min = Point3::new(a0.x.min(a1.x), a0.y.min(a1.y), a0.z.min(a1.z));
-        let a_max = Point3::new(a0.x.max(a1.x), a0.y.max(a1.y), a0.z.max(a1.z));
-        for j in 0..points_b.len() - 1 {
+        let a_min = [a0.x.min(a1.x), a0.y.min(a1.y), a0.z.min(a1.z)];
+        let a_max = [a0.x.max(a1.x), a0.y.max(a1.y), a0.z.max(a1.z)];
+        if let Some(index) = &index {
+            index.candidates(&a_min, &a_max, tolerance, &mut candidates);
+            candidates.sort_unstable();
+            candidates.dedup();
+        } else {
+            candidates.clear();
+            candidates.extend(0..segments_b as u32);
+        }
+        stats.candidate_pairs += candidates.len();
+        for &j in &candidates {
+            let j = j as usize;
             let b0 = points_b[j];
             let b1 = points_b[j + 1];
-            let b_min = Point3::new(b0.x.min(b1.x), b0.y.min(b1.y), b0.z.min(b1.z));
-            let b_max = Point3::new(b0.x.max(b1.x), b0.y.max(b1.y), b0.z.max(b1.z));
-            if a_max.x + tolerance < b_min.x
-                || a_min.x - tolerance > b_max.x
-                || a_max.y + tolerance < b_min.y
-                || a_min.y - tolerance > b_max.y
-                || a_max.z + tolerance < b_min.z
-                || a_min.z - tolerance > b_max.z
+            let (b_min, b_max) = match &index {
+                Some(index) => index.boxes[j],
+                None => segment_box(points_b, j),
+            };
+            if a_max[0] + tolerance < b_min[0]
+                || a_min[0] - tolerance > b_max[0]
+                || a_max[1] + tolerance < b_min[1]
+                || a_min[1] - tolerance > b_max[1]
+                || a_max[2] + tolerance < b_min[2]
+                || a_min[2] - tolerance > b_max[2]
             {
                 continue;
             }
+            stats.aabb_passed += 1;
             let (s, t, point, distance) = segment_closest(a0, a1, b0, b1);
             if distance > tolerance {
                 continue;
             }
             let ta = params_a[i] + (params_a[i + 1] - params_a[i]) * s;
-            let tb = params_b[j] + (params_b[j + 1] - params_b[j]) * t;
-            if output
-                .iter()
-                .any(|(existing_a, _, _)| (existing_a - ta).abs() <= 1e-9)
-            {
+            if dedup.duplicate(ta, &output) {
                 continue;
             }
+            let tb = params_b[j] + (params_b[j + 1] - params_b[j]) * t;
+            let index = output.len() as u32;
             output.push((ta, tb, point));
+            dedup.record(ta, index);
+            stats.hits += 1;
         }
     }
+    stats.dedup_buckets = dedup.bucket_count();
     output
 }
 
@@ -3240,20 +3921,19 @@ fn polyline_midpoint(points: &[Uv]) -> Uv {
     if points.len() < 2 {
         return points.first().copied().unwrap_or([0.0, 0.0]);
     }
-    let mut lengths: Vec<f64> = Vec::with_capacity(points.len() - 1);
+    // 两遍遍历、不分配：先求总弧长（累加顺序与旧实现相同），再定位中点。
     let mut total = 0.0;
     for pair in points.windows(2) {
-        let length = uv_distance(pair[0], pair[1]);
-        lengths.push(length);
-        total += length;
+        total += uv_distance(pair[0], pair[1]);
     }
     if total <= 0.0 {
         return points[0];
     }
     let mut remaining = total * 0.5;
-    for (index, length) in lengths.iter().enumerate() {
-        if remaining <= *length {
-            let ratio = if *length > 0.0 {
+    for index in 0..points.len() - 1 {
+        let length = uv_distance(points[index], points[index + 1]);
+        if remaining <= length {
+            let ratio = if length > 0.0 {
                 remaining / length
             } else {
                 0.0
@@ -3391,11 +4071,15 @@ fn piece_inside_face(uv: &[Uv], face: &AnalysisFace, uv_tolerance: f64) -> bool 
             let center = 0.5 * (face.u_range[0] + face.u_range[1]);
             uv[0] = unwrap_near(uv[0], center, period);
         }
-        if polygon_contains(&face.loop_uv, uv, uv_tolerance * 10.0) == Some(false) {
+        if face.loop_index.contains(uv, uv_tolerance * 10.0) == Some(false) {
             endpoints_ok = false;
         }
     }
-    endpoints_ok && polygon_contains(&face.loop_uv, middle, uv_tolerance * 10.0).unwrap_or(false)
+    endpoints_ok
+        && face
+            .loop_index
+            .contains(middle, uv_tolerance * 10.0)
+            .unwrap_or(false)
 }
 
 /// 把一段片段 UV 平移到面的参数区间：返回 `None` 表示该片段属于同曲面的
@@ -3644,7 +4328,7 @@ fn triangulate_region(polygon: &[Uv]) -> Vec<[Uv; 3]> {
     let signed = signed_area(polygon);
     if signed.abs() > 1e-16 {
         if let Some(center) = polygon_area_centroid(polygon) {
-            if point_in_polygon(center, polygon) {
+            if point_in_polygon_fast(center, polygon) {
                 let mut triangles: Vec<[Uv; 3]> = Vec::with_capacity(polygon.len());
                 let mut sum = 0.0;
                 let mut valid = true;
@@ -4109,4 +4793,33 @@ fn union_find(parent: &mut [usize], first: usize, second: usize) {
     if root_first != root_second {
         parent[root_second] = root_first;
     }
+}
+
+/* ───────────── 测试入口（结构回归用；不进入公共 API） ───────────── */
+
+/// `PolygonIndex::contains` 的测试入口（按 `tolerance` 建桶）。
+#[cfg(test)]
+pub(crate) fn polygon_index_contains_for_test(
+    polygon: &[Uv],
+    point: Uv,
+    tolerance: f64,
+) -> Option<bool> {
+    PolygonIndex::new(polygon, tolerance.max(1e-12)).contains(point, tolerance)
+}
+
+/// `PolygonIndex::inside_or_boundary` 的测试入口。
+#[cfg(test)]
+pub(crate) fn polygon_index_inside_for_test(polygon: &[Uv], point: Uv) -> bool {
+    PolygonIndex::new(polygon, 1e-12).inside_or_boundary(point)
+}
+
+/// `segment_closest` 的测试入口（对拍旧折线求交实现用）。
+#[cfg(test)]
+pub(crate) fn segment_closest_for_test(
+    a0: Point3,
+    a1: Point3,
+    b0: Point3,
+    b1: Point3,
+) -> (f64, f64, Point3, f64) {
+    segment_closest(a0, a1, b0, b1)
 }

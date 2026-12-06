@@ -469,3 +469,28 @@ Gauss 求值计数器（`CAPPHASE/CAPLOOP/CAPFACE/PIPEPHASE/METRIC` 输出），
 - `/tmp/geom-rs-perf/`：插桩副本（可删）
 - `tests/bench/perf-cap-pipe.sh` + `tests/bench/perf-cap-pipe.json`：可复现入口与汇总
 - `tests/bench/perf-symbolize.py`：perf.data IP → 符号（perf 无 libelf 时用）
+
+---
+
+## 10. P3 后续（已实施）：曲面布尔热点优化
+
+P0 的“推测”项（§1.1 表 #3、§4.3）已有后续实现与同机实测，详见
+[`docs/p3-boolean-perf.md`](p3-boolean-perf.md)。要点：
+
+- 只改 `crates/geom-adv` 的 `boolean_curved` 内部实现；
+  `geom-nurbs` / `geom-ops` / `geom-mesh` 算法未动，51 组压力与 OCCT 27 例
+  的体积/面积/拓扑逐位不变。
+- 51 组压力中位（release，同机，前后各 3 次取中位）：box-cylinder
+  **21.14 → 5.52 ms**、cylinder-cylinder **47.94 → 10.11 ms**、sphere-box
+  **60.16 → 21.63 ms**（3.83× / 4.74× / 2.78×），优于 P0 §1.1 的 1.4–2×
+  估算；目标 ≤12 / ≤30 / ≤35 ms 全部达成。
+- 主要手段：`polyline_intersections` 改“B 段 bbox 分箱 + 候选段 + 1e-9 量化
+  参数哈希去重”（P0 记录的 34% self 降到 ~2.7%）；点在多边形内改“奇偶 + 最近
+  距离单遍融合 + 每面一次 `PolygonIndex`（bbox/边表/v 分箱）”；极点搜索去掉
+  第二遍 O(n) 距离；`split_face` 去掉节点焊接 O(n²)、片段 clone 与长度 Vec
+  分配。
+- NURBS 圆柱 × box（P0 同口径）0.83–0.92 s → HEAD(P2) 0.292 s → P3 0.297 s：
+  收益来自 P2，P3 持平不拖慢。
+- 复现入口：`crates/geom-adv/src/p3_boolean_perf_tests.rs` 的
+  `p3_boolean_snapshot`（`#[ignore]`，支持 `P3_FILTER` 按类别过滤）与 3 个
+  结构性 perf 回归测试；命令见 P3 报告 §7。

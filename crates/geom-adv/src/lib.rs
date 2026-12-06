@@ -38,6 +38,8 @@ pub mod fillet_variable;
 mod m5_occt_compare_tests;
 #[cfg(test)]
 mod m5_stress_tests;
+#[cfg(test)]
+mod p3_boolean_perf_tests;
 pub mod planar;
 pub mod shell;
 mod shell_general;
