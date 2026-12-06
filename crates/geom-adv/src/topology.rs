@@ -421,16 +421,43 @@ pub(crate) fn plane_uv(plane: &PlaneSurface, point: Point3) -> [f64; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{
+        assert_close, error_code, l_prism_brep, point, reverse_face_loop, unit_box_brep,
+    };
+    use geom_core::brep::{Edge, Face};
+    use geom_core::curve::{ArcCurve, LineCurve, PolylineCurve};
+    use geom_core::surface::CylinderSurface;
+
+    fn face_loop(brep: &Brep, face: usize) -> usize {
+        brep.faces[face].loops[0]
+    }
+
+    fn face_trim(brep: &Brep, face: usize, slot: usize) -> usize {
+        brep.loops[face_loop(brep, face)].trims[slot]
+    }
+
+    fn face_plane(brep: &Brep, face: usize) -> PlaneSurface {
+        let surface = brep.faces[face].surface;
+        match &brep.surfaces[surface] {
+            Surface::Plane(plane) => plane.clone(),
+            other => panic!("测试输入面应为平面，实际 {}", other.kind()),
+        }
+    }
+
+    fn set_surface_plane(brep: &mut Brep, face: usize, plane: PlaneSurface) {
+        let surface = brep.faces[face].surface;
+        brep.surfaces[surface] = Surface::Plane(plane);
+    }
 
     #[test]
     fn straightness_check() {
-        let line = Curve::Line(geom_core::LineCurve {
+        let line = Curve::Line(LineCurve {
             reversed: false,
             start: Point3::ORIGIN,
-            end: Point3::new(1.0, 0.0, 0.0),
+            end: point(1.0, 0.0, 0.0),
         });
         assert!(is_straight(&line));
-        let arc = Curve::Arc(geom_core::ArcCurve {
+        let arc = Curve::Arc(ArcCurve {
             reversed: false,
             center: Point3::ORIGIN,
             radius: 1.0,
@@ -440,5 +467,351 @@ mod tests {
             end_angle: 1.0,
         });
         assert!(!is_straight(&arc));
+        // 两点折线等价于直线段；三点折线不是「直线边」。
+        let two = Curve::Polyline(PolylineCurve {
+            reversed: false,
+            points: vec![Point3::ORIGIN, point(1.0, 0.0, 0.0)],
+            closed: false,
+        });
+        assert!(is_straight(&two));
+        let three = Curve::Polyline(PolylineCurve {
+            reversed: false,
+            points: vec![Point3::ORIGIN, point(1.0, 0.0, 0.0), point(1.0, 1.0, 0.0)],
+            closed: false,
+        });
+        assert!(!is_straight(&three));
+    }
+
+    #[test]
+    fn extract_unit_box_yields_stable_topology() {
+        let brep = unit_box_brep();
+        let input = PlanarInput::extract(&brep).expect("单位盒子拓扑应可提取");
+        assert_eq!(input.faces.len(), 6);
+        assert_eq!(input.edges.len(), 12);
+        assert_eq!(input.vertices.len(), 8);
+        assert_close(input.tolerance, brep.tolerance, 0.0, "提取容差");
+        assert_close(input.scale, 3.0_f64.sqrt(), 1e-12, "包围盒对角线尺度");
+
+        for (face_index, face) in input.faces.iter().enumerate() {
+            assert_eq!(face.segments.len(), 4, "盒子每面子环应有 4 段");
+            for segment in &face.segments {
+                assert!(segment.direction().is_some(), "直边方向不应退化");
+                let slot = input
+                    .segment_index(face_index, segment.edge)
+                    .expect("面里应能找到该边");
+                assert_eq!(input.faces[face_index].segments[slot].edge, segment.edge);
+            }
+        }
+        for (edge_index, edge) in input.edges.iter().enumerate() {
+            assert!(edge.length() > 0.0);
+            assert_eq!(edge.faces.len(), 2, "水密实体每条边恰好两个面");
+            assert!(input.segment_index(edge.faces[0], edge_index).is_some());
+            assert!(input.segment_index(edge.faces[1], edge_index).is_some());
+        }
+        // 每个盒子顶点关联 3 个面；越界顶点返回空集。
+        assert_eq!(input.vertex_faces(0).len(), 3);
+        assert!(input.vertex_faces(input.vertices.len()).is_empty());
+
+        let plane = input.faces[0].plane.clone();
+        let origin_uv = plane_uv(&plane, plane.origin);
+        assert_close(origin_uv[0], 0.0, 1e-12, "平面原点 u");
+        assert_close(origin_uv[1], 0.0, 1e-12, "平面原点 v");
+        let x_uv = plane_uv(&plane, plane.origin + plane.x_axis);
+        assert_close(x_uv[0], 1.0, 1e-12, "x 轴方向 u");
+        assert_close(x_uv[1], 0.0, 1e-12, "x 轴方向 v");
+        input.require_convex().expect("单位盒子是凸多面体");
+    }
+
+    #[test]
+    fn empty_brep_is_rejected() {
+        let brep = Brep::new(1e-7);
+        assert_eq!(error_code(PlanarInput::extract(&brep)), "blend.empty-input");
+    }
+
+    #[test]
+    fn non_finite_endpoint_is_rejected() {
+        let mut brep = unit_box_brep();
+        let trim = face_trim(&brep, 0, 0);
+        brep.trims[trim].start = Some(Point3::new(f64::NAN, 0.0, 0.0));
+        assert_eq!(error_code(PlanarInput::extract(&brep)), "blend.non-finite");
+    }
+
+    #[test]
+    fn bad_surface_index_is_rejected() {
+        let mut brep = unit_box_brep();
+        brep.faces[0].surface = brep.surfaces.len();
+        assert_eq!(
+            error_code(PlanarInput::extract(&brep)),
+            "blend.surface-index"
+        );
+    }
+
+    #[test]
+    fn curved_holey_and_inner_loop_faces_are_rejected() {
+        let mut brep = unit_box_brep();
+        let surface = brep.faces[0].surface;
+        brep.surfaces[surface] = Surface::Cylinder(CylinderSurface {
+            origin: Point3::ORIGIN,
+            axis: Vec3::Z,
+            x_axis: Vec3::X,
+            radius: 1.0,
+        });
+        assert_eq!(error_code(PlanarInput::extract(&brep)), "blend.unsupported");
+
+        let mut brep = unit_box_brep();
+        let loop_index = brep.faces[0].loops[0];
+        brep.faces[0].loops.push(loop_index);
+        assert_eq!(error_code(PlanarInput::extract(&brep)), "blend.unsupported");
+
+        let mut brep = unit_box_brep();
+        let loop_index = face_loop(&brep, 0);
+        brep.loops[loop_index].kind = LoopKind::Inner;
+        assert_eq!(error_code(PlanarInput::extract(&brep)), "blend.unsupported");
+    }
+
+    #[test]
+    fn bad_loop_and_trim_indices_are_rejected() {
+        let mut brep = unit_box_brep();
+        brep.faces[0].loops[0] = brep.loops.len();
+        assert_eq!(error_code(PlanarInput::extract(&brep)), "blend.loop-index");
+
+        let mut brep = unit_box_brep();
+        let loop_index = face_loop(&brep, 0);
+        brep.loops[loop_index].trims[0] = brep.trims.len();
+        assert_eq!(error_code(PlanarInput::extract(&brep)), "blend.trim-index");
+    }
+
+    #[test]
+    fn degenerate_plane_bases_are_rejected() {
+        let mut brep = unit_box_brep();
+        let plane = face_plane(&brep, 0);
+        set_surface_plane(
+            &mut brep,
+            0,
+            PlaneSurface {
+                origin: plane.origin,
+                normal: Vec3::ZERO,
+                x_axis: plane.x_axis,
+            },
+        );
+        assert_eq!(error_code(PlanarInput::extract(&brep)), "blend.plane-basis");
+
+        let mut brep = unit_box_brep();
+        let plane = face_plane(&brep, 0);
+        set_surface_plane(
+            &mut brep,
+            0,
+            PlaneSurface {
+                origin: plane.origin,
+                normal: plane.normal,
+                x_axis: Vec3::ZERO,
+            },
+        );
+        assert_eq!(error_code(PlanarInput::extract(&brep)), "blend.plane-basis");
+
+        let mut brep = unit_box_brep();
+        let plane = face_plane(&brep, 0);
+        set_surface_plane(
+            &mut brep,
+            0,
+            PlaneSurface {
+                origin: plane.origin,
+                normal: plane.normal,
+                // 与法向不垂直：单位化后点积仍非零。
+                x_axis: Vec3::new(1.0, 1.0, 0.2).normalized().expect("非零"),
+            },
+        );
+        assert_eq!(error_code(PlanarInput::extract(&brep)), "blend.plane-basis");
+    }
+
+    #[test]
+    fn missing_or_dangling_references_are_rejected() {
+        let mut brep = unit_box_brep();
+        let trim = face_trim(&brep, 0, 0);
+        brep.trims[trim].edge = None;
+        assert_eq!(error_code(PlanarInput::extract(&brep)), "blend.unsupported");
+
+        let mut brep = unit_box_brep();
+        let trim = face_trim(&brep, 0, 0);
+        brep.trims[trim].edge = Some(brep.edges.len());
+        assert_eq!(error_code(PlanarInput::extract(&brep)), "blend.edge-index");
+
+        let mut brep = unit_box_brep();
+        brep.edges[0].curve = brep.curves.len();
+        assert_eq!(error_code(PlanarInput::extract(&brep)), "blend.curve-index");
+    }
+
+    #[test]
+    fn non_straight_edges_are_rejected() {
+        let mut brep = unit_box_brep();
+        let arc_index = brep.curves.len();
+        brep.curves.push(Curve::Arc(ArcCurve {
+            reversed: false,
+            center: Point3::ORIGIN,
+            radius: 1.0,
+            normal: Vec3::Z,
+            x_axis: Vec3::X,
+            start_angle: 0.0,
+            end_angle: std::f64::consts::FRAC_PI_2,
+        }));
+        brep.edges[0].curve = arc_index;
+        assert_eq!(error_code(PlanarInput::extract(&brep)), "blend.unsupported");
+    }
+
+    #[test]
+    fn missing_trim_endpoints_are_rejected() {
+        let mut brep = unit_box_brep();
+        let trim = face_trim(&brep, 0, 0);
+        let edge = brep.trims[trim].edge.expect("盒子 trim 有 edge");
+        brep.edges[edge].vertex_start = None;
+        brep.edges[edge].vertex_end = None;
+        brep.trims[trim].curve_3d = None;
+        brep.trims[trim].start = None;
+        brep.trims[trim].end = None;
+        assert_eq!(
+            error_code(PlanarInput::extract(&brep)),
+            "blend.trim-endpoint"
+        );
+    }
+
+    #[test]
+    fn missing_trim_end_endpoint_is_rejected() {
+        let mut brep = unit_box_brep();
+        let trim = face_trim(&brep, 0, 0);
+        let edge = brep.trims[trim].edge.expect("盒子 trim 有 edge");
+        // 起点仍可从 edge 起点顶点推导，终点既无顶点也无 3D 曲线。
+        brep.edges[edge].vertex_end = None;
+        brep.trims[trim].curve_3d = None;
+        brep.trims[trim].start = None;
+        brep.trims[trim].end = None;
+        assert_eq!(
+            error_code(PlanarInput::extract(&brep)),
+            "blend.trim-endpoint"
+        );
+    }
+
+    #[test]
+    fn zero_length_edge_is_rejected() {
+        let mut brep = unit_box_brep();
+        let trim = face_trim(&brep, 0, 0);
+        let endpoint = brep.trim_start_point(trim).expect("trim 有起点");
+        brep.trims[trim].start = Some(endpoint);
+        brep.trims[trim].end = Some(endpoint);
+        assert_eq!(
+            error_code(PlanarInput::extract(&brep)),
+            "blend.degenerate-edge"
+        );
+    }
+
+    #[test]
+    fn too_few_segments_and_open_loops_are_rejected() {
+        let mut brep = unit_box_brep();
+        let loop_index = face_loop(&brep, 0);
+        brep.loops[loop_index].trims.truncate(2);
+        assert_eq!(error_code(PlanarInput::extract(&brep)), "blend.loop");
+
+        let mut brep = unit_box_brep();
+        let trim = face_trim(&brep, 0, 1);
+        brep.trims[trim].start = Some(point(9.0, 9.0, 9.0));
+        assert_eq!(
+            error_code(PlanarInput::extract(&brep)),
+            "blend.loop-not-closed"
+        );
+    }
+
+    #[test]
+    fn off_plane_boundary_is_rejected() {
+        let mut brep = unit_box_brep();
+        let plane = face_plane(&brep, 0);
+        let normal = Vec3::new(0.0, 0.1, 1.0).normalized().expect("非零");
+        let x_axis = (Vec3::X - normal * normal.dot(Vec3::X))
+            .normalized()
+            .expect("与非零法向正交的非零切向");
+        set_surface_plane(
+            &mut brep,
+            0,
+            PlaneSurface {
+                origin: plane.origin,
+                normal,
+                x_axis,
+            },
+        );
+        assert_eq!(error_code(PlanarInput::extract(&brep)), "blend.off-plane");
+    }
+
+    #[test]
+    fn duplicate_face_is_non_manifold() {
+        let mut brep = unit_box_brep();
+        let duplicate = Face {
+            surface: brep.faces[0].surface,
+            loops: brep.faces[0].loops.clone(),
+            reversed: false,
+        };
+        brep.faces.push(duplicate);
+        assert_eq!(
+            error_code(PlanarInput::extract(&brep)),
+            "blend.non-manifold"
+        );
+    }
+
+    #[test]
+    fn same_direction_edge_use_is_orientation_conflict() {
+        let mut brep = unit_box_brep();
+        reverse_face_loop(&mut brep, 0);
+        assert_eq!(error_code(PlanarInput::extract(&brep)), "blend.orientation");
+    }
+
+    #[test]
+    fn mismatched_shared_endpoints_are_orientation_conflict() {
+        let mut brep = unit_box_brep();
+        let loop_index = face_loop(&brep, 0);
+        let first = brep.loops[loop_index].trims[0];
+        let second = brep.loops[loop_index].trims[1];
+        let corner = brep.trim_end_point(first).expect("trim 有终点");
+        let plane = face_plane(&brep, 0);
+        // 沿面内切向移动共享角点：环仍闭合，但与邻面的共享边端点不再一致。
+        let shifted = corner + plane.x_axis * 0.1;
+        brep.trims[first].end = Some(shifted);
+        brep.trims[second].start = Some(shifted);
+        assert_eq!(error_code(PlanarInput::extract(&brep)), "blend.orientation");
+    }
+
+    #[test]
+    fn unused_edge_is_rejected() {
+        let mut brep = unit_box_brep();
+        brep.edges.push(Edge {
+            curve: 0,
+            vertex_start: Some(0),
+            vertex_end: Some(1),
+            tolerance: brep.tolerance,
+            domain: None,
+        });
+        assert_eq!(error_code(PlanarInput::extract(&brep)), "blend.unused-edge");
+    }
+
+    #[test]
+    fn reversed_face_flag_flips_extracted_normal() {
+        let mut brep = unit_box_brep();
+        let original = face_plane(&brep, 0)
+            .normal
+            .normalized()
+            .expect("原法向非零");
+        brep.faces[0].reversed = true;
+        let input = PlanarInput::extract(&brep).expect("翻面后拓扑仍可提取");
+        let normal = input.faces[0].plane.normal;
+        assert!(
+            (normal + original).length() < 1e-12,
+            "face.reversed 应把外法向取反：{normal} vs {original}"
+        );
+    }
+
+    #[test]
+    fn convexity_check_rejects_concave_prism() {
+        let input = PlanarInput::extract(&l_prism_brep()).expect("L 形棱柱拓扑可提取");
+        let error = input
+            .require_convex()
+            .expect_err("凹多面体必须被 convexity 检查拒绝");
+        assert_eq!(error.code, "blend.unsupported", "{error}");
+        assert!(error.message.contains("凸多面体"), "{error}");
     }
 }

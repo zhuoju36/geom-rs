@@ -332,3 +332,182 @@ fn check_on_segment(start: Point3, end: Point3, point: Point3, tolerance: f64) -
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{
+        assert_close, error_code, find_edge, l_prism_brep, point, unit_box_brep,
+    };
+    use geom_core::curve::{Curve, PolylineCurve};
+
+    fn unit_box() -> Brep {
+        unit_box_brep()
+    }
+
+    #[test]
+    fn rejects_invalid_distance_empty_edges_and_bad_indices() {
+        let brep = unit_box();
+        let edge = find_edge(&brep, point(1.0, 1.0, 0.0), point(1.0, 1.0, 1.0));
+        for distance in [0.0, -0.1, f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                error_code(chamfer_edges(&brep, &[edge], distance)),
+                "chamfer.distance"
+            );
+        }
+        assert_eq!(
+            error_code(chamfer_edges(&brep, &[], 0.1)),
+            "chamfer.empty-edges"
+        );
+        assert_eq!(
+            error_code(chamfer_edges(&brep, &[edge, edge], 0.1)),
+            "chamfer.duplicate-edge"
+        );
+        assert_eq!(
+            error_code(chamfer_edges(&brep, &[brep.edges.len()], 0.1)),
+            "chamfer.edge-index"
+        );
+    }
+
+    #[test]
+    fn rejects_shared_vertex_and_oversized_distance() {
+        let brep = unit_box();
+        let vertical = find_edge(&brep, point(1.0, 1.0, 0.0), point(1.0, 1.0, 1.0));
+        let top = find_edge(&brep, point(1.0, 1.0, 1.0), point(1.0, 0.0, 1.0));
+        assert_eq!(
+            error_code(chamfer_edges(&brep, &[vertical, top], 0.1)),
+            "chamfer.corner"
+        );
+        // 退让距离超过边长：倒角平面/退让点越界。
+        assert_eq!(
+            error_code(chamfer_edges(&brep, &[vertical], 1.2)),
+            "chamfer.distance"
+        );
+    }
+
+    #[test]
+    fn rejects_non_planar_and_concave_inputs() {
+        let profile = Curve::Polyline(PolylineCurve {
+            reversed: false,
+            points: vec![
+                point(0.0, 0.0, 0.0),
+                point(1.0, 0.0, 0.0),
+                point(1.0, 1.0, 0.0),
+                point(0.0, 1.0, 0.0),
+            ],
+            closed: true,
+        });
+        let extruded = geom_ops::extrude_solid(&profile, Vec3::Z).expect("拉伸实体");
+        assert_eq!(
+            error_code(chamfer_edges(&extruded, &[0], 0.1)),
+            "blend.unsupported"
+        );
+
+        let concave = l_prism_brep();
+        let edge = find_edge(&concave, point(1.0, 1.0, 0.0), point(1.0, 1.0, 1.0));
+        assert_eq!(
+            error_code(chamfer_edges(&concave, &[edge], 0.1)),
+            "blend.unsupported"
+        );
+    }
+
+    #[test]
+    fn chamfers_four_vertical_edges_together() {
+        let brep = unit_box();
+        let edges: Vec<usize> = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+            .iter()
+            .map(|(x, y)| find_edge(&brep, point(*x, *y, 0.0), point(*x, *y, 1.0)))
+            .collect();
+        let distance = 0.1;
+        let result = chamfer_edges(&brep, &edges, distance).expect("四条竖边同时倒角");
+        assert_eq!(crate::naked_edge_count(&result), 0);
+        assert_eq!(result.counts().faces, 10);
+        let volume = geom_ops::solid_volume(&result, 1e-9).expect("体积");
+        assert_close(
+            volume,
+            1.0 - 4.0 * distance * distance / 2.0,
+            1e-9,
+            "四边倒角体积",
+        );
+    }
+
+    #[test]
+    fn clip_polygon_handles_inside_outside_crossing_and_duplicates() {
+        let origin = Point3::ORIGIN;
+        let normal = Vec3::X;
+        let square = vec![
+            point(-1.0, 0.0, 0.0),
+            point(-1.0, 1.0, 0.0),
+            point(-1.0, 1.0, 1.0),
+            point(-1.0, 0.0, 1.0),
+        ];
+        let kept = clip_polygon(&square, origin, normal, 1e-9);
+        assert_eq!(kept.len(), 4, "半空间内的多边形应完整保留");
+
+        let outside = vec![
+            point(1.0, 0.0, 0.0),
+            point(1.0, 1.0, 0.0),
+            point(1.0, 1.0, 1.0),
+        ];
+        assert!(clip_polygon(&outside, origin, normal, 1e-9).is_empty());
+
+        let crossing = vec![
+            point(-1.0, 0.0, 0.0),
+            point(1.0, 0.0, 0.0),
+            point(1.0, 1.0, 0.0),
+            point(-1.0, 1.0, 0.0),
+        ];
+        let clipped = clip_polygon(&crossing, origin, normal, 1e-9);
+        assert_eq!(clipped.len(), 4, "跨半空间的正方形应被裁成两个新顶点");
+        assert!(clipped.iter().all(|point| point.x <= 1e-9));
+        // 连续重复点在裁剪后应被去掉。
+        let duplicate = vec![
+            point(-1.0, 0.0, 0.0),
+            point(-1.0, 0.0, 0.0),
+            point(-1.0, 1.0, 0.0),
+            point(-1.0, 1.0, 1.0),
+        ];
+        assert_eq!(clip_polygon(&duplicate, origin, normal, 1e-9).len(), 3);
+    }
+
+    #[test]
+    fn check_on_segment_classifies_positions() {
+        let start = point(0.0, 0.0, 0.0);
+        let end = point(1.0, 0.0, 0.0);
+        assert_eq!(
+            check_on_segment(start, start, start, 1e-9)
+                .unwrap_err()
+                .code,
+            "chamfer.distance"
+        );
+        assert_eq!(
+            check_on_segment(start, end, point(0.0, 0.5, 0.0), 1e-9)
+                .unwrap_err()
+                .code,
+            "chamfer.distance"
+        );
+        assert_eq!(
+            check_on_segment(start, end, start, 1e-9).unwrap_err().code,
+            "chamfer.distance"
+        );
+        assert_eq!(
+            check_on_segment(start, end, end, 1e-9).unwrap_err().code,
+            "chamfer.distance"
+        );
+        check_on_segment(start, end, point(0.5, 0.0, 0.0), 1e-9).expect("线段内部点应通过");
+    }
+
+    #[test]
+    fn arbitrary_tangent_is_unit_orthogonal_for_axes_and_zero() {
+        for normal in [Vec3::X, Vec3::Y, Vec3::Z, Vec3::ZERO] {
+            let tangent = arbitrary_tangent(normal);
+            assert_close(tangent.length(), 1.0, 1e-12, "切向长度");
+            if normal.length() > 0.0 {
+                assert!(
+                    tangent.dot(normal.normalized().expect("非零法向")).abs() < 1e-12,
+                    "切向应与法向正交"
+                );
+            }
+        }
+    }
+}

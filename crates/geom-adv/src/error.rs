@@ -51,3 +51,80 @@ impl From<geom_nurbs::NurbsError> for AdvError {
 
 /// 便捷结果类型。
 pub type AdvResult<T> = Result<T, AdvError>;
+
+#[cfg(test)]
+mod tests {
+    use super::{AdvError, AdvResult};
+
+    #[test]
+    fn constructs_with_static_and_owned_messages() {
+        let from_static = AdvError::new("boolean.test", "静态消息");
+        assert_eq!(from_static.code, "boolean.test");
+        assert_eq!(from_static.message, "静态消息");
+
+        let owned = String::from("拥有所有权的消息");
+        let from_owned = AdvError::new("planar.test", owned.clone());
+        assert_eq!(from_owned.code, "planar.test");
+        assert_eq!(from_owned.message, owned);
+
+        // Clone/PartialEq/Eq：错误可比较、可复制，便于重试与断言。
+        let copy = from_owned.clone();
+        assert_eq!(copy, from_owned);
+        assert_ne!(copy, from_static);
+    }
+
+    #[test]
+    fn display_is_stable_code_colon_message() {
+        let error = AdvError::new("blend.reflex", "凹边圆角未支持");
+        assert_eq!(error.to_string(), "blend.reflex: 凹边圆角未支持");
+
+        let formatted = format!("{error}");
+        assert!(formatted.contains("blend.reflex"));
+        assert!(formatted.contains("凹边圆角未支持"));
+    }
+
+    #[test]
+    fn implements_std_error_without_source() {
+        let error = AdvError::new("solid.degenerate", "零体积");
+        let boxed: Box<dyn std::error::Error> = Box::new(error.clone());
+        assert_eq!(boxed.to_string(), "solid.degenerate: 零体积");
+        assert!(boxed.source().is_none(), "AdvError 没有下层 source");
+        let borrowed: &dyn std::error::Error = &error;
+        assert_eq!(borrowed.to_string(), error.to_string());
+    }
+
+    #[test]
+    fn converts_ops_errors_preserving_code_and_message() {
+        let ops = geom_ops::OpsError::new("join.gap", "join 间隙过大");
+        let converted: AdvError = ops.into();
+        assert_eq!(converted.code, "join.gap");
+        assert_eq!(converted.message, "join 间隙过大");
+    }
+
+    #[test]
+    fn converts_nurbs_errors_preserving_code_and_message() {
+        let nurbs = geom_nurbs::NurbsError::new("curve.degree", "次数非法");
+        let converted: AdvError = nurbs.into();
+        assert_eq!(converted.code, "curve.degree");
+        assert_eq!(converted.message, "次数非法");
+    }
+
+    #[test]
+    fn adv_result_alias_wraps_values_and_errors() {
+        fn parse(ok: bool) -> AdvResult<u32> {
+            if ok {
+                Ok(7)
+            } else {
+                Err(AdvError::new("test.code", "测试错误"))
+            }
+        }
+        match parse(true) {
+            Ok(value) => assert_eq!(value, 7),
+            Err(error) => panic!("期望 Ok，实际 {error}"),
+        }
+        match parse(false) {
+            Ok(value) => panic!("期望 Err，实际 {value}"),
+            Err(error) => assert_eq!(error.code, "test.code"),
+        }
+    }
+}

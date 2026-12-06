@@ -619,3 +619,375 @@ fn segments_intersect(a0: [f64; 2], a1: [f64; 2], b0: [f64; 2], b1: [f64; 2]) ->
     let s = cross(offset, d1) / denominator;
     t > 1e-9 && t < 1.0 - 1e-9 && s > 1e-9 && s < 1.0 - 1e-9
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::planar::PlanarSolid;
+    use crate::test_support::{
+        assert_close, error_code, find_edge, l_prism_brep, point, sheared_box_brep, unit_box_brep,
+    };
+    use crate::topology::LoopSegment;
+    use geom_core::curve::{Curve, PolylineCurve};
+
+    fn unit_box() -> Brep {
+        unit_box_brep()
+    }
+
+    fn triangle_segments() -> Vec<LoopSegment> {
+        let vertices = [Point3::ORIGIN, point(1.0, 0.0, 0.0), point(0.0, 1.0, 0.0)];
+        (0..3)
+            .map(|index| {
+                let next = (index + 1) % 3;
+                LoopSegment {
+                    edge: index,
+                    start_vertex: index,
+                    end_vertex: next,
+                    start: vertices[index],
+                    end: vertices[next],
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn rejects_invalid_radius_empty_edges_and_bad_indices() {
+        let brep = unit_box();
+        let edge = find_edge(&brep, point(1.0, 1.0, 0.0), point(1.0, 1.0, 1.0));
+        for radius in [0.0, -0.1, f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                error_code(fillet_edges(&brep, &[edge], radius)),
+                "fillet.radius"
+            );
+        }
+        assert_eq!(
+            error_code(fillet_edges(&brep, &[], 0.1)),
+            "fillet.empty-edges"
+        );
+        assert_eq!(
+            error_code(fillet_edges(&brep, &[edge, edge], 0.1)),
+            "fillet.duplicate-edge"
+        );
+        assert_eq!(
+            error_code(fillet_edges(&brep, &[brep.edges.len()], 0.1)),
+            "fillet.edge-index"
+        );
+    }
+
+    #[test]
+    fn rejects_shared_vertex_edges() {
+        let brep = unit_box();
+        let vertical = find_edge(&brep, point(1.0, 1.0, 0.0), point(1.0, 1.0, 1.0));
+        let top = find_edge(&brep, point(1.0, 1.0, 1.0), point(1.0, 0.0, 1.0));
+        let back = find_edge(&brep, point(1.0, 0.0, 1.0), point(1.0, 0.0, 0.0));
+        // 两条相邻边共享顶点：角部相交未支持。
+        assert_eq!(
+            error_code(fillet_edges(&brep, &[vertical, top], 0.1)),
+            "fillet.corner"
+        );
+        // 三条边中任意两条相邻，同样拒绝。
+        assert_eq!(
+            error_code(fillet_edges(&brep, &[vertical, top, back], 0.1)),
+            "fillet.corner"
+        );
+    }
+
+    #[test]
+    fn rejects_radius_that_does_not_fit_adjacent_edges() {
+        // 长 10、截面 0.1×0.1 的细长盒子：r=0.11 能过 2r<L，但切点越过短邻边。
+        let brep = PlanarSolid::box_from_corners(point(0.0, 0.0, 0.0), point(10.0, 0.1, 0.1))
+            .expect("细长盒子")
+            .to_brep()
+            .expect("细长盒子 Brep");
+        let edge = find_edge(&brep, point(0.0, 0.0, 0.0), point(10.0, 0.0, 0.0));
+        assert_eq!(
+            error_code(fillet_edges(&brep, &[edge], 0.11)),
+            "fillet.radius"
+        );
+    }
+
+    #[test]
+    fn rejects_slanted_end_face() {
+        let brep = sheared_box_brep();
+        let edge = find_edge(&brep, point(1.0, 0.0, 0.0), point(1.3, 0.2, 1.0));
+        let error = fillet_edges(&brep, &[edge], 0.05).unwrap_err();
+        assert_eq!(error.code, "fillet.end-face", "{error}");
+        assert!(error.message.contains("端面"), "{error}");
+    }
+
+    #[test]
+    fn rejects_non_planar_input() {
+        let profile = Curve::Polyline(PolylineCurve {
+            reversed: false,
+            points: vec![
+                point(0.0, 0.0, 0.0),
+                point(1.0, 0.0, 0.0),
+                point(1.0, 1.0, 0.0),
+                point(0.0, 1.0, 0.0),
+            ],
+            closed: true,
+        });
+        let extruded = geom_ops::extrude_solid(&profile, Vec3::Z).expect("拉伸实体");
+        assert_eq!(
+            error_code(fillet_edges(&extruded, &[0], 0.1)),
+            "blend.unsupported"
+        );
+    }
+
+    #[test]
+    fn concave_prism_is_rejected_as_unsupported_before_reflex_check() {
+        // 凹多面体在 convexity 前置检查就被拒绝；`fillet.reflex` 是凸体 API 下
+        // 不可达的防御分支（记录在此，避免测试伪造可达输入）。
+        let brep = l_prism_brep();
+        let edge = find_edge(&brep, point(1.0, 1.0, 0.0), point(1.0, 1.0, 1.0));
+        assert_eq!(
+            error_code(fillet_edges(&brep, &[edge], 0.1)),
+            "blend.unsupported"
+        );
+    }
+
+    #[test]
+    fn fillets_four_vertical_edges_together() {
+        let brep = unit_box();
+        let edges: Vec<usize> = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+            .iter()
+            .map(|(x, y)| find_edge(&brep, point(*x, *y, 0.0), point(*x, *y, 1.0)))
+            .collect();
+        let radius = 0.1;
+        let result = fillet_edges(&brep, &edges, radius).expect("四条竖边同时圆角");
+        assert_eq!(crate::naked_edge_count(&result), 0);
+        assert_eq!(
+            result
+                .surfaces
+                .iter()
+                .filter(|surface| surface.kind() == "cylinder")
+                .count(),
+            4
+        );
+        let volume = geom_ops::solid_volume(&result, 1e-9).expect("体积");
+        let corner = radius * radius - std::f64::consts::PI * radius * radius / 4.0;
+        assert_close(volume, 1.0 - 4.0 * corner, 1e-9, "四边圆角体积");
+    }
+
+    #[test]
+    fn face_edit_detects_concurrent_modifications() {
+        let segments = triangle_segments();
+
+        let mut edit = FaceEdit::new(&segments);
+        assert!(!edit.modified());
+        let line = SegmentGeom::line(Point3::ORIGIN, point(1.0, 0.0, 0.0));
+        edit.replace(0, line).expect("首次替换");
+        assert!(edit.modified());
+        assert_eq!(edit.replace(0, line).unwrap_err().code, "blend.unsupported");
+
+        let mut edit = FaceEdit::new(&segments);
+        edit.shift_start(0, Point3::ORIGIN).expect("首次缩短起点");
+        assert_eq!(
+            edit.shift_start(0, Point3::ORIGIN).unwrap_err().code,
+            "blend.unsupported"
+        );
+
+        let mut edit = FaceEdit::new(&segments);
+        edit.shift_end(0, Point3::ORIGIN).expect("首次缩短终点");
+        assert_eq!(
+            edit.shift_end(0, Point3::ORIGIN).unwrap_err().code,
+            "blend.unsupported"
+        );
+
+        let mut edit = FaceEdit::new(&segments);
+        edit.insert_after(0, line).expect("首次插入");
+        assert_eq!(
+            edit.insert_after(0, line).unwrap_err().code,
+            "blend.unsupported"
+        );
+    }
+
+    #[test]
+    fn face_edit_builds_shifted_replaced_and_inserted_segments() {
+        let segments = triangle_segments();
+        let mut edit = FaceEdit::new(&segments);
+        let shifted = segment_shifted_point(segments[0]);
+        edit.shift_start(0, shifted).expect("缩短起点");
+        edit.insert_after(0, SegmentGeom::line(shifted, segments[0].end))
+            .expect("插入段");
+        let built = edit.build().expect("构建修改后的环");
+        assert_eq!(built.len(), 4);
+        assert!(built[0].start().approx_eq(shifted, 1e-12));
+        assert!(built[1].start().approx_eq(shifted, 1e-12));
+        assert!(built[3].end().approx_eq(segments[0].start, 1e-12));
+
+        let mut edit = FaceEdit::new(&segments);
+        edit.replace(0, SegmentGeom::line(segments[0].start, segments[0].end))
+            .expect("替换");
+        edit.shift_start(0, Point3::ORIGIN).expect("缩短同一段");
+        assert_eq!(edit.build().unwrap_err().code, "blend.unsupported");
+    }
+
+    fn segment_shifted_point(segment: LoopSegment) -> Point3 {
+        segment.start + (segment.end - segment.start) * 0.25
+    }
+
+    #[test]
+    fn check_point_on_segment_classifies_positions() {
+        let start = point(0.0, 0.0, 0.0);
+        let end = point(1.0, 0.0, 0.0);
+        assert_eq!(
+            check_point_on_segment(start, start, start, 1e-9, "fillet.test")
+                .unwrap_err()
+                .code,
+            "fillet.test"
+        );
+        assert_eq!(
+            check_point_on_segment(start, end, point(0.0, 0.5, 0.0), 1e-9, "fillet.test")
+                .unwrap_err()
+                .code,
+            "fillet.test"
+        );
+        assert_eq!(
+            check_point_on_segment(start, end, start, 1e-9, "fillet.test")
+                .unwrap_err()
+                .code,
+            "fillet.test"
+        );
+        assert_eq!(
+            check_point_on_segment(start, end, end, 1e-9, "fillet.test")
+                .unwrap_err()
+                .code,
+            "fillet.test"
+        );
+        check_point_on_segment(start, end, point(0.5, 0.0, 0.0), 1e-9, "fillet.test")
+            .expect("线段内部点应通过");
+    }
+
+    #[test]
+    fn segments_intersect_handles_crossing_parallel_and_shared_ends() {
+        assert!(segments_intersect(
+            [0.0, 0.0],
+            [1.0, 1.0],
+            [0.0, 1.0],
+            [1.0, 0.0]
+        ));
+        assert!(!segments_intersect(
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [0.0, 1.0],
+            [1.0, 1.0]
+        ));
+        assert!(!segments_intersect(
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [1.0, 0.0],
+            [2.0, 1.0]
+        ));
+        assert!(!segments_intersect(
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [2.0, 0.0],
+            [3.0, 0.0]
+        ));
+    }
+
+    #[test]
+    fn validate_planar_loop_checks_plane_area_orientation_and_self_intersection() {
+        let plane = PlaneSurface {
+            origin: Point3::ORIGIN,
+            normal: Vec3::Z,
+            x_axis: Vec3::X,
+        };
+        let triangle = [Point3::ORIGIN, point(1.0, 0.0, 0.0), point(0.0, 1.0, 0.0)];
+        let loop_segments = |points: &[Point3]| -> Vec<SegmentGeom> {
+            (0..points.len())
+                .map(|index| SegmentGeom::line(points[index], points[(index + 1) % points.len()]))
+                .collect()
+        };
+        validate_planar_loop(&plane, &loop_segments(&triangle), 1e-9).expect("合法三角形");
+
+        let mut off_plane = triangle;
+        off_plane[1].z = 1.0;
+        assert_eq!(
+            validate_planar_loop(&plane, &loop_segments(&off_plane), 1e-9)
+                .unwrap_err()
+                .code,
+            "blend.off-plane"
+        );
+
+        assert_eq!(
+            validate_planar_loop(
+                &plane,
+                &[SegmentGeom::line(Point3::ORIGIN, point(1.0, 0.0, 0.0))],
+                1e-9
+            )
+            .unwrap_err()
+            .code,
+            "blend.degenerate-face"
+        );
+
+        let collinear = [Point3::ORIGIN, point(1.0, 0.0, 0.0), point(2.0, 0.0, 0.0)];
+        assert_eq!(
+            validate_planar_loop(&plane, &loop_segments(&collinear), 1e-9)
+                .unwrap_err()
+                .code,
+            "fillet.radius"
+        );
+
+        let clockwise = [Point3::ORIGIN, point(0.0, 1.0, 0.0), point(1.0, 0.0, 0.0)];
+        assert_eq!(
+            validate_planar_loop(&plane, &loop_segments(&clockwise), 1e-9)
+                .unwrap_err()
+                .code,
+            "blend.orientation"
+        );
+
+        let bowtie = [
+            Point3::ORIGIN,
+            point(4.0, 0.0, 0.0),
+            point(0.0, 1.0, 0.0),
+            point(2.0, 1.0, 0.0),
+        ];
+        assert_eq!(
+            validate_planar_loop(&plane, &loop_segments(&bowtie), 1e-9)
+                .unwrap_err()
+                .code,
+            "fillet.self-intersection"
+        );
+    }
+
+    #[test]
+    fn fillet_edge_geometry_uses_tangent_circle() {
+        let input = PlanarInput::extract(&unit_box()).expect("盒子拓扑");
+        let fillet = FilletEdge {
+            edge: 0,
+            f1: 0,
+            f2: 1,
+            n1: Vec3::Z,
+            n2: Vec3::X,
+            cosine: 0.0,
+            delta: std::f64::consts::FRAC_PI_2,
+            axis: Vec3::Y,
+            radius: 0.1,
+            end_vertices: [0, 1],
+            end_points: [Point3::ORIGIN, point(0.0, 1.0, 0.0)],
+        };
+        let center = fillet.center(Point3::ORIGIN);
+        assert_close(center.x, -0.1, 1e-12, "圆心 x");
+        assert_close(center.z, -0.1, 1e-12, "圆心 z");
+        let tangent = fillet.tangent(Vec3::Z, Point3::ORIGIN);
+        assert_close(tangent.x, -0.1, 1e-12, "切点 x");
+        assert_close(tangent.z, 0.0, 1e-12, "切点 z");
+        assert_eq!(
+            fillet.low_high(&input).0,
+            Point3::ORIGIN,
+            "轴正向时首端点为低端"
+        );
+
+        let reversed = FilletEdge {
+            end_points: [point(0.0, 1.0, 0.0), Point3::ORIGIN],
+            ..fillet
+        };
+        assert_eq!(
+            reversed.low_high(&input).0,
+            Point3::ORIGIN,
+            "轴反向时仍返回低 v 端点"
+        );
+    }
+}

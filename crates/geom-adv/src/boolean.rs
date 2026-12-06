@@ -974,3 +974,463 @@ pub fn count_face_pair_lines(
     }
     Ok(count)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{assert_close, point, unit_box_solid};
+
+    fn box_solid(min: Point3, max: Point3) -> PlanarSolid {
+        PlanarSolid::box_from_corners(min, max).expect("盒子平面体")
+    }
+
+    fn prepared_square(origin: Point3, normal: Vec3) -> PreparedFace {
+        let frame = PlaneFrame::new(origin, normal, crate::planar::arbitrary_tangent(normal))
+            .expect("平面基");
+        let polygon_3d = vec![
+            origin,
+            origin + frame.x,
+            origin + frame.x + frame.y,
+            origin + frame.y,
+        ];
+        let polygon_uv: Vec<Uv> = polygon_3d.iter().map(|point| frame.uv(*point)).collect();
+        let bbox = Box3::from_points(&polygon_3d).expect("多边形包围盒");
+        PreparedFace {
+            source: Source::First,
+            frame,
+            polygon_uv,
+            polygon_3d,
+            bbox,
+        }
+    }
+
+    #[test]
+    fn boolean_op_names_and_default_options_are_stable() {
+        assert_eq!(BooleanOp::Union.as_str(), "union");
+        assert_eq!(BooleanOp::Intersection.as_str(), "intersection");
+        assert_eq!(BooleanOp::Difference.as_str(), "difference");
+        let options = BooleanOptions::default();
+        assert_close(
+            options.tolerance,
+            crate::planar::PLANAR_TOLERANCE,
+            0.0,
+            "默认容差",
+        );
+        assert_close(
+            options.classification_offset,
+            crate::planar::PLANAR_TOLERANCE * 10.0,
+            0.0,
+            "默认分类偏移",
+        );
+        assert!(options.strict);
+    }
+
+    #[test]
+    fn rejects_non_positive_or_non_finite_options() {
+        let first = unit_box_solid();
+        let second = box_solid(point(0.5, 0.5, 0.5), point(1.5, 1.5, 1.5));
+        for tolerance in [0.0, -1e-7, f64::NAN, f64::INFINITY] {
+            let options = BooleanOptions {
+                tolerance,
+                ..BooleanOptions::default()
+            };
+            assert_eq!(
+                boolean(&first, &second, BooleanOp::Union, &options)
+                    .unwrap_err()
+                    .code,
+                "boolean.tolerance"
+            );
+        }
+        for offset in [0.0, -1e-7, f64::NAN, f64::INFINITY] {
+            let options = BooleanOptions {
+                classification_offset: offset,
+                ..BooleanOptions::default()
+            };
+            assert_eq!(
+                boolean(&first, &second, BooleanOp::Union, &options)
+                    .unwrap_err()
+                    .code,
+                "boolean.offset"
+            );
+        }
+    }
+
+    #[test]
+    fn point_contact_union_keeps_two_shells_and_empty_intersection() {
+        let first = box_solid(point(0.0, 0.0, 0.0), point(1.0, 1.0, 1.0));
+        let second = box_solid(point(1.0, 1.0, 1.0), point(2.0, 2.0, 2.0));
+        let options = BooleanOptions::default();
+        let joined = union(&first, &second, &options).expect("共点接触并集应成功");
+        assert_close(joined.report.volume, 2.0, 1e-12, "共点并集体积");
+        assert_eq!(joined.report.shell_count, 2, "共点接触不共享边，应为两个壳");
+        assert_eq!(joined.report.naked_edges, 0);
+        joined.brep.validate().expect("共点并集 Brep 应通过校验");
+
+        let common = intersection(&first, &second, &options).expect("共点交集应为空");
+        assert!(common.report.empty);
+        assert_eq!(common.report.volume, 0.0);
+        assert_eq!(common.report.face_count, 0);
+    }
+
+    #[test]
+    fn identical_boxes_union_intersection_difference() {
+        let first = unit_box_solid();
+        let second = box_solid(point(0.0, 0.0, 0.0), point(1.0, 1.0, 1.0));
+        let options = BooleanOptions::default();
+        let joined = union(&first, &second, &options).expect("重合并集");
+        assert_close(joined.report.volume, 1.0, 1e-12, "重合并集体积");
+        assert_close(joined.report.area, 6.0, 1e-12, "重合并集面积");
+        let common = intersection(&first, &second, &options).expect("重合交集");
+        assert_close(common.report.volume, 1.0, 1e-12, "重合交集体积");
+        let cut = difference(&first, &second, &options).expect("重合差集");
+        assert!(cut.report.empty, "完全重合差集应为空");
+    }
+
+    #[test]
+    fn count_face_pair_lines_matches_geometry() {
+        let first = unit_box_solid();
+        let second = box_solid(point(0.5, 0.5, 0.5), point(1.5, 1.5, 1.5));
+        assert!(
+            count_face_pair_lines(&first, &second, 1e-7).expect("统计") > 0,
+            "相交盒子之间必有面-面交线"
+        );
+        let far = box_solid(point(5.0, 5.0, 5.0), point(6.0, 6.0, 6.0));
+        assert_eq!(
+            count_face_pair_lines(&first, &far, 1e-7).expect("统计"),
+            0,
+            "相离盒子没有面-面交线"
+        );
+    }
+
+    #[test]
+    fn clip_convex_by_line_handles_crossing_and_one_sided_polygons() {
+        let square = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let cut = CutLine {
+            origin: [0.0, 0.5],
+            direction: [1.0, 0.0],
+        };
+        let (negative, positive) = clip_convex_by_line(&square, cut, 1e-12);
+        assert_close(polygon_area(&negative), 0.5, 1e-12, "负侧面积");
+        assert_close(polygon_area(&positive), 0.5, 1e-12, "正侧面积");
+        assert_close(
+            polygon_area(&negative) + polygon_area(&positive),
+            polygon_area(&square),
+            1e-12,
+            "切分前后面积守恒",
+        );
+
+        let below = CutLine {
+            origin: [0.0, -1.0],
+            direction: [1.0, 0.0],
+        };
+        let (negative, positive) = clip_convex_by_line(&square, below, 1e-12);
+        assert!(negative.is_empty());
+        assert_eq!(positive.len(), 4);
+
+        let above = CutLine {
+            origin: [0.0, 2.0],
+            direction: [1.0, 0.0],
+        };
+        let (negative, positive) = clip_convex_by_line(&square, above, 1e-12);
+        assert_eq!(negative.len(), 4);
+        assert!(positive.is_empty());
+
+        assert_eq!(
+            clip_convex_by_line(&square[..2], cut, 1e-12),
+            (Vec::new(), Vec::new())
+        );
+    }
+
+    #[test]
+    fn split_face_reports_triangulation_failure() {
+        let frame = PlaneFrame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).expect("平面基");
+        let face = PreparedFace {
+            source: Source::First,
+            frame,
+            polygon_uv: Vec::new(),
+            polygon_3d: Vec::new(),
+            bbox: Box3::new(Point3::ORIGIN, Point3::ORIGIN),
+        };
+        let error = split_face(&face, &[], 1e-7).unwrap_err();
+        assert_eq!(error.code, "boolean.triangulation", "{error}");
+
+        // 合法三角形 + 一条切割线：应切成两块面积之和等于原面积。
+        let polygon_uv = vec![[0.0, 0.0], [2.0, 0.0], [0.0, 2.0]];
+        let face = PreparedFace {
+            source: Source::First,
+            frame,
+            polygon_uv: polygon_uv.clone(),
+            polygon_3d: Vec::new(),
+            bbox: Box3::new(Point3::ORIGIN, Point3::ORIGIN),
+        };
+        let pieces = split_face(
+            &face,
+            &[CutLine {
+                origin: [1.0, 0.0],
+                direction: [0.0, 1.0],
+            }],
+            1e-7,
+        )
+        .expect("切分三角形");
+        let total: f64 = pieces.iter().map(|piece| polygon_area(piece)).sum();
+        assert_close(total, polygon_area(&polygon_uv), 1e-12, "切分面积守恒");
+    }
+
+    #[test]
+    fn classifier_detects_inside_outside_and_requires_bounds() {
+        let prepared = prepare_faces(&unit_box_solid(), Source::First).expect("预处理");
+        let classifier = Classifier::new(&prepared).expect("分类器");
+        assert_eq!(
+            classifier.contains(point(0.5, 0.5, 0.5), 1e-9),
+            Some(true),
+            "盒内点应判为体内"
+        );
+        assert_eq!(
+            classifier.contains(point(2.0, 0.5, 0.5), 1e-9),
+            Some(false),
+            "包围盒外的点应判为体外"
+        );
+        let error = match Classifier::new(&[]) {
+            Ok(_) => panic!("空面表不能构造分类器"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, "boolean.classifier", "{error}");
+    }
+
+    #[test]
+    fn dominant_axis_and_projection_cover_all_branches() {
+        assert_eq!(dominant_axis(Vec3::new(1.0, 0.1, 0.1)), 0);
+        assert_eq!(dominant_axis(Vec3::new(0.1, 1.0, 0.1)), 1);
+        assert_eq!(dominant_axis(Vec3::new(0.1, 0.1, 1.0)), 2);
+        let point = point(1.0, 2.0, 3.0);
+        assert_eq!(project_point(point, 0), [2.0, 3.0]);
+        assert_eq!(project_point(point, 1), [1.0, 3.0]);
+        assert_eq!(project_point(point, 2), [1.0, 2.0]);
+    }
+
+    #[test]
+    fn point_inside_face_handles_short_boundary_inside_and_outside() {
+        let square = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        assert_eq!(
+            point_inside_face(&square[..2], [0.5, 0.5], 1e-9),
+            Some(false)
+        );
+        assert_eq!(point_inside_face(&square, [0.5, 0.0], 1e-9), None);
+        assert_eq!(point_inside_face(&square, [0.5, 0.5], 1e-9), Some(true));
+        assert_eq!(point_inside_face(&square, [2.0, 0.5], 1e-9), Some(false));
+    }
+
+    #[test]
+    fn point_in_or_on_polygon_handles_short_boundary_and_interior() {
+        let square = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        assert!(!point_in_or_on_polygon([0.5, 0.5], &square[..2], 1e-9));
+        assert!(
+            point_in_or_on_polygon([0.5, 0.0], &square, 1e-9),
+            "边上算在内"
+        );
+        assert!(point_in_or_on_polygon([0.5, 0.5], &square, 1e-9));
+        assert!(!point_in_or_on_polygon([2.0, 0.5], &square, 1e-9));
+    }
+
+    #[test]
+    fn is_coplanar_duplicate_checks_normal_offset_and_containment() {
+        let first = prepare_faces(&unit_box_solid(), Source::First).expect("预处理");
+        let face = first[0].clone();
+        let fragment = |frame: PlaneFrame, points: Vec<Point3>| Fragment {
+            source: Source::Second,
+            frame,
+            points,
+            inside_out: false,
+            inside_in: false,
+        };
+        let inside_points: Vec<Point3> = face.polygon_3d.clone();
+        assert!(is_coplanar_duplicate(
+            &fragment(face.frame, inside_points.clone()),
+            &first,
+            1e-7
+        ));
+
+        let opposite = PlaneFrame::new(face.frame.origin, -face.frame.normal, face.frame.x)
+            .expect("反向平面基");
+        assert!(!is_coplanar_duplicate(
+            &fragment(opposite, inside_points.clone()),
+            &first,
+            1e-7
+        ));
+
+        let offset = PlaneFrame::new(
+            face.frame.origin + face.frame.normal * 0.5,
+            face.frame.normal,
+            face.frame.x,
+        )
+        .expect("偏移平面基");
+        assert!(!is_coplanar_duplicate(
+            &fragment(offset, inside_points),
+            &first,
+            1e-7
+        ));
+
+        let outside = face
+            .polygon_3d
+            .iter()
+            .map(|point| *point + face.frame.x * 10.0)
+            .collect();
+        assert!(!is_coplanar_duplicate(
+            &fragment(face.frame, outside),
+            &first,
+            1e-7
+        ));
+
+        // 第一实体面表里没有 First 来源时直接为 false。
+        let second_only = prepare_faces(&unit_box_solid(), Source::Second).expect("预处理");
+        assert!(!is_coplanar_duplicate(
+            &fragment(face.frame, face.polygon_3d.clone()),
+            &second_only,
+            1e-7
+        ));
+    }
+
+    #[test]
+    fn group_planes_merges_sign_flipped_planes_and_covers_axis_branches() {
+        let plus = prepared_square(point(0.0, 0.0, 1.0), Vec3::Z);
+        let minus = prepared_square(point(0.0, 0.0, 1.0), -Vec3::Z);
+        let far = prepared_square(point(0.0, 0.0, 2.0), Vec3::Z);
+        let groups = group_planes(&[plus, minus, far], 1e-7);
+        assert_eq!(groups.len(), 2, "同平面正反法向合并，不同偏移分组");
+        assert_eq!(groups[0].faces.len(), 2);
+
+        // 分别覆盖 x/y/z 主导分量的符号规范化分支。
+        for normal in [-Vec3::X, -Vec3::Y, -Vec3::Z, Vec3::X] {
+            let face = prepared_square(Point3::ORIGIN, normal);
+            let groups = group_planes(&[face], 1e-7);
+            assert_eq!(groups.len(), 1);
+            assert!((groups[0].normal.length() - 1.0).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn heal_t_junctions_inserts_shared_vertices_and_guards_degenerate_loops() {
+        let frame = PlaneFrame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).expect("平面基");
+        let mut fragments = vec![
+            Fragment {
+                source: Source::First,
+                frame,
+                points: vec![
+                    point(0.0, 0.0, 0.0),
+                    point(2.0, 0.0, 0.0),
+                    point(2.0, 2.0, 0.0),
+                    point(0.0, 2.0, 0.0),
+                ],
+                inside_out: false,
+                inside_in: false,
+            },
+            Fragment {
+                source: Source::Second,
+                frame,
+                points: vec![
+                    point(2.0, 1.0, 0.0),
+                    point(3.0, 0.0, 0.0),
+                    point(3.0, 2.0, 0.0),
+                ],
+                inside_out: false,
+                inside_in: false,
+            },
+        ];
+        heal_t_junctions(&mut fragments, 1e-7);
+        assert_eq!(fragments[0].points.len(), 5, "右边中点应被插入");
+        assert!(fragments[0]
+            .points
+            .iter()
+            .any(|point| point.approx_eq(Point3::new(2.0, 1.0, 0.0), 1e-12)));
+
+        // 少于 3 点的碎片原样保留。
+        let mut short = vec![Fragment {
+            source: Source::First,
+            frame,
+            points: vec![Point3::ORIGIN, point(1.0, 0.0, 0.0)],
+            inside_out: false,
+            inside_in: false,
+        }];
+        heal_t_junctions(&mut short, 1e-7);
+        assert_eq!(short[0].points.len(), 2);
+
+        // 退化碎片修复后不足 3 点：回退到原始点列。
+        let mut degenerate = vec![Fragment {
+            source: Source::First,
+            frame,
+            points: vec![Point3::ORIGIN, Point3::ORIGIN, point(1.0, 0.0, 0.0)],
+            inside_out: false,
+            inside_in: false,
+        }];
+        heal_t_junctions(&mut degenerate, 1e-7);
+        assert_eq!(degenerate[0].points.len(), 3);
+
+        // 首尾重复点：收尾时裁掉重复点。
+        let mut closing = vec![Fragment {
+            source: Source::First,
+            frame,
+            points: vec![
+                Point3::ORIGIN,
+                point(1.0, 0.0, 0.0),
+                point(1.0, 1.0, 0.0),
+                Point3::ORIGIN,
+            ],
+            inside_out: false,
+            inside_in: false,
+        }];
+        heal_t_junctions(&mut closing, 1e-7);
+        assert_eq!(closing[0].points.len(), 3);
+        assert!(!closing[0]
+            .points
+            .first()
+            .expect("非空")
+            .approx_eq(*closing[0].points.last().expect("非空"), 1e-12));
+    }
+
+    #[test]
+    fn average_point_handles_empty_and_non_empty_slices() {
+        assert_eq!(average_point(&[]), Point3::ORIGIN);
+        let average = average_point(&[
+            point(0.0, 0.0, 0.0),
+            point(2.0, 4.0, 6.0),
+            point(1.0, 2.0, 3.0),
+        ]);
+        assert_close(average.x, 1.0, 1e-12, "平均 x");
+        assert_close(average.y, 2.0, 1e-12, "平均 y");
+        assert_close(average.z, 3.0, 1e-12, "平均 z");
+    }
+
+    #[test]
+    fn naked_edge_count_ignores_missing_trim_edges() {
+        let mut brep = Brep::new(1e-7);
+        brep.edges.push(geom_core::brep::Edge {
+            curve: 0,
+            vertex_start: None,
+            vertex_end: None,
+            tolerance: 1e-7,
+            domain: None,
+        });
+        assert_eq!(naked_edge_count(&brep), 1, "无 trim 的边计为裸边");
+
+        let trim = geom_core::brep::Trim {
+            curve_2d: None,
+            curve_3d: None,
+            edge: None,
+            reversed: false,
+            tolerance: 1e-7,
+            start: None,
+            end: None,
+        };
+        brep.trims.push(trim);
+        assert_eq!(naked_edge_count(&brep), 1, "trim 没 edge 引用时不计入");
+    }
+
+    #[test]
+    fn solid_reference_is_bounding_box_center() {
+        let solid = box_solid(point(-1.0, 2.0, 3.0), point(1.0, 4.0, 9.0));
+        let reference = solid_reference(&solid).expect("盒子有参考点");
+        assert_close(reference.x, 0.0, 1e-12, "参考点 x");
+        assert_close(reference.y, 3.0, 1e-12, "参考点 y");
+        assert_close(reference.z, 6.0, 1e-12, "参考点 z");
+    }
+}

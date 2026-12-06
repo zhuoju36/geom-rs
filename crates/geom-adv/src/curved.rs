@@ -614,3 +614,414 @@ fn uv_line(from: [f64; 2], to: [f64; 2]) -> Curve {
         end: Point3::new(to[0], to[1], 0.0),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{assert_close, point};
+    use geom_core::surface::ConeSurface;
+
+    fn plane() -> PlaneSurface {
+        PlaneSurface {
+            origin: Point3::ORIGIN,
+            normal: Vec3::Z,
+            x_axis: Vec3::X,
+        }
+    }
+
+    fn triangle() -> Vec<SegmentGeom> {
+        vec![
+            SegmentGeom::line(Point3::ORIGIN, point(1.0, 0.0, 0.0)),
+            SegmentGeom::line(point(1.0, 0.0, 0.0), point(0.0, 1.0, 0.0)),
+            SegmentGeom::line(point(0.0, 1.0, 0.0), Point3::ORIGIN),
+        ]
+    }
+
+    #[test]
+    fn segment_arc_rejects_invalid_radius_basis_and_sweep() {
+        for radius in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                SegmentGeom::arc(Point3::ORIGIN, radius, Vec3::Z, Vec3::X, 0.0, 1.0)
+                    .unwrap_err()
+                    .code,
+                "blend.arc"
+            );
+        }
+        assert_eq!(
+            SegmentGeom::arc(Point3::ORIGIN, 1.0, Vec3::ZERO, Vec3::X, 0.0, 1.0)
+                .unwrap_err()
+                .code,
+            "blend.arc"
+        );
+        assert_eq!(
+            SegmentGeom::arc(Point3::ORIGIN, 1.0, Vec3::Z, Vec3::ZERO, 0.0, 1.0)
+                .unwrap_err()
+                .code,
+            "blend.arc"
+        );
+        assert_eq!(
+            SegmentGeom::arc(
+                Point3::ORIGIN,
+                1.0,
+                Vec3::Z,
+                Vec3::new(1.0, 0.0, 1.0),
+                0.0,
+                1.0
+            )
+            .unwrap_err()
+            .code,
+            "blend.arc"
+        );
+        assert_eq!(
+            SegmentGeom::arc(Point3::ORIGIN, 1.0, Vec3::Z, Vec3::X, 0.0, 0.0)
+                .unwrap_err()
+                .code,
+            "blend.arc"
+        );
+    }
+
+    #[test]
+    fn segment_geometry_samples_start_end_midpoint_and_clamped_fraction() {
+        let line = SegmentGeom::line(Point3::ORIGIN, point(2.0, 0.0, 0.0));
+        assert!(line.start().approx_eq(Point3::ORIGIN, 1e-12));
+        assert!(line.end().approx_eq(point(2.0, 0.0, 0.0), 1e-12));
+        assert!(line.midpoint().approx_eq(point(1.0, 0.0, 0.0), 1e-12));
+        assert!(
+            line.point_at(2.0).approx_eq(point(2.0, 0.0, 0.0), 1e-12),
+            "分数应被 clamp"
+        );
+        assert!(matches!(line.to_curve(), Curve::Line(_)));
+
+        let arc = SegmentGeom::arc(
+            Point3::ORIGIN,
+            1.0,
+            Vec3::Z,
+            Vec3::X,
+            0.0,
+            std::f64::consts::FRAC_PI_2,
+        )
+        .expect("合法圆弧");
+        assert!(arc.start().approx_eq(point(1.0, 0.0, 0.0), 1e-12));
+        assert!(arc.end().approx_eq(point(0.0, 1.0, 0.0), 1e-12));
+        assert!(arc
+            .midpoint()
+            .approx_eq(point(0.5_f64.sqrt(), 0.5_f64.sqrt(), 0.0), 1e-12));
+        assert!(matches!(arc.to_curve(), Curve::Arc(_)));
+    }
+
+    #[test]
+    fn segment_with_start_end_rejects_arcs_and_updates_lines() {
+        let line = SegmentGeom::line(Point3::ORIGIN, point(1.0, 0.0, 0.0));
+        let moved = line.with_start(point(0.0, 0.5, 0.0)).expect("直线可缩短");
+        assert!(moved.start().approx_eq(point(0.0, 0.5, 0.0), 1e-12));
+        assert!(moved.end().approx_eq(point(1.0, 0.0, 0.0), 1e-12));
+        let moved = line.with_end(point(1.0, 1.0, 0.0)).expect("直线可缩短");
+        assert!(moved.end().approx_eq(point(1.0, 1.0, 0.0), 1e-12));
+
+        let arc = SegmentGeom::arc(Point3::ORIGIN, 1.0, Vec3::Z, Vec3::X, 0.0, 1.0).expect("圆弧");
+        assert_eq!(
+            arc.with_start(Point3::ORIGIN).unwrap_err().code,
+            "blend.unsupported"
+        );
+        assert_eq!(
+            arc.with_end(Point3::ORIGIN).unwrap_err().code,
+            "blend.unsupported"
+        );
+    }
+
+    #[test]
+    fn builder_rejects_short_open_and_degenerate_loops() {
+        let mut builder = CurvedSolidBuilder::new(1e-7);
+        assert_eq!(
+            builder
+                .add_face(Surface::Plane(plane()), &triangle()[..2])
+                .unwrap_err()
+                .code,
+            "blend.loop"
+        );
+
+        let mut builder = CurvedSolidBuilder::new(1e-7);
+        let open = vec![
+            SegmentGeom::line(Point3::ORIGIN, point(1.0, 0.0, 0.0)),
+            SegmentGeom::line(point(1.0, 0.0, 0.0), point(0.0, 1.0, 0.0)),
+            SegmentGeom::line(point(0.0, 1.0, 0.0), point(0.0, 0.0, 0.5)),
+        ];
+        assert_eq!(
+            builder
+                .add_face(Surface::Plane(plane()), &open)
+                .unwrap_err()
+                .code,
+            "blend.loop-not-closed"
+        );
+
+        let mut builder = CurvedSolidBuilder::new(1e-7);
+        let degenerate = vec![
+            SegmentGeom::line(Point3::ORIGIN, point(1.0, 0.0, 0.0)),
+            SegmentGeom::line(point(1.0, 0.0, 0.0), Point3::ORIGIN),
+            SegmentGeom::line(Point3::ORIGIN, Point3::ORIGIN),
+        ];
+        assert_eq!(
+            builder
+                .add_face(Surface::Plane(plane()), &degenerate)
+                .unwrap_err()
+                .code,
+            "blend.degenerate-edge"
+        );
+    }
+
+    #[test]
+    fn builder_rejects_unsupported_surfaces_and_non_finite_points() {
+        let mut builder = CurvedSolidBuilder::new(1e-7);
+        let cone = Surface::Cone(ConeSurface {
+            apex: Point3::ORIGIN,
+            axis: Vec3::Z,
+            x_axis: Vec3::X,
+            half_angle: std::f64::consts::FRAC_PI_4,
+        });
+        assert_eq!(
+            builder.add_face(cone, &triangle()).unwrap_err().code,
+            "blend.unsupported"
+        );
+
+        // 非有限点：环闭合检查用 NaN 距离会失败，先看是否被 finish 前拒绝。
+        let mut builder = CurvedSolidBuilder::new(1e-7);
+        let non_finite = vec![
+            SegmentGeom::line(Point3::ORIGIN, point(1.0, 0.0, 0.0)),
+            SegmentGeom::line(point(1.0, 0.0, 0.0), Point3::new(f64::NAN, 0.0, 0.0)),
+            SegmentGeom::line(Point3::new(f64::NAN, 0.0, 0.0), Point3::ORIGIN),
+        ];
+        let error = match builder.add_face(Surface::Plane(plane()), &non_finite) {
+            Ok(_) => panic!("非有限点必须被拒绝"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, "blend.non-finite", "{error}");
+    }
+
+    #[test]
+    fn builder_finish_checks_empty_and_watertight() {
+        let builder = CurvedSolidBuilder::new(1e-7);
+        assert_eq!(
+            match builder.finish(true) {
+                Ok(_) => panic!("空装配器应报错"),
+                Err(error) => error,
+            }
+            .code,
+            "blend.empty-result"
+        );
+
+        let mut builder = CurvedSolidBuilder::new(1e-7);
+        builder
+            .add_face(Surface::Plane(plane()), &triangle())
+            .expect("单面三角形");
+        let error = match builder.finish(true) {
+            Ok(_) => panic!("开放单面应报非水密"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, "blend.not-watertight", "{error}");
+
+        let mut builder = CurvedSolidBuilder::new(1e-7);
+        builder
+            .add_face(Surface::Plane(plane()), &triangle())
+            .expect("单面三角形");
+        let brep = builder.finish(false).expect("非闭合模式应返回结果");
+        assert!(!brep.flags.closed);
+        assert_eq!(brep.faces.len(), 1);
+        assert_eq!(brep.edges.len(), 3);
+        brep.validate().expect("非闭合结果仍应通过核心校验");
+    }
+
+    #[test]
+    fn builder_detects_same_direction_edge_use() {
+        let mut builder = CurvedSolidBuilder::new(1e-7);
+        builder
+            .add_face(Surface::Plane(plane()), &triangle())
+            .expect("第一个面");
+        builder
+            .add_face(Surface::Plane(plane()), &triangle())
+            .expect("第二个同向面");
+        let error = match builder.finish(true) {
+            Ok(_) => panic!("同向共享边应报错"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, "blend.not-watertight", "{error}");
+        assert!(error.message.contains("方向冲突"), "{error}");
+    }
+
+    #[test]
+    fn cylinder_uv_handles_axes_axis_points_and_valid_surfaces() {
+        let cylinder = CylinderSurface {
+            origin: Point3::ORIGIN,
+            axis: Vec3::Z,
+            x_axis: Vec3::X,
+            radius: 1.0,
+        };
+        let uv = cylinder_uv(&cylinder, point(1.0, 0.0, 2.0)).expect("圆柱反解");
+        assert_close(uv[0], 0.0, 1e-12, "绕轴角");
+        assert_close(uv[1], 2.0, 1e-12, "轴向坐标");
+
+        let uv = cylinder_uv(&cylinder, point(0.0, 1.0, 3.0)).expect("圆柱反解");
+        assert_close(uv[0], std::f64::consts::FRAC_PI_2, 1e-12, "绕轴角");
+        assert_close(uv[1], 3.0, 1e-12, "轴向坐标");
+
+        let bad_axis = CylinderSurface {
+            axis: Vec3::ZERO,
+            ..cylinder.clone()
+        };
+        assert_eq!(
+            cylinder_uv(&bad_axis, point(1.0, 0.0, 0.0))
+                .unwrap_err()
+                .code,
+            "blend.cylinder-axis"
+        );
+        let bad_x = CylinderSurface {
+            x_axis: Vec3::ZERO,
+            ..cylinder.clone()
+        };
+        assert_eq!(
+            cylinder_uv(&bad_x, point(1.0, 0.0, 0.0)).unwrap_err().code,
+            "blend.cylinder-axis"
+        );
+        assert_eq!(
+            cylinder_uv(&cylinder, point(0.0, 0.0, 1.0))
+                .unwrap_err()
+                .code,
+            "blend.cylinder-uv"
+        );
+    }
+
+    #[test]
+    fn cylinder_pcurves_accept_generators_and_equal_v_arcs() {
+        let cylinder = CylinderSurface {
+            origin: Point3::ORIGIN,
+            axis: Vec3::Z,
+            x_axis: Vec3::X,
+            radius: 1.0,
+        };
+        let generator = SegmentGeom::line(point(1.0, 0.0, 0.0), point(1.0, 0.0, 1.0));
+        assert!(matches!(
+            segment_to_cylinder_uv(&cylinder, &generator).expect("母线 pcurve"),
+            Curve::Line(_)
+        ));
+        let arc = SegmentGeom::arc(
+            Point3::ORIGIN,
+            1.0,
+            Vec3::Z,
+            Vec3::X,
+            0.0,
+            std::f64::consts::FRAC_PI_2,
+        )
+        .expect("等 v 圆弧");
+        assert!(matches!(
+            segment_to_cylinder_uv(&cylinder, &arc).expect("圆弧 pcurve"),
+            Curve::Line(_)
+        ));
+
+        let not_generator = SegmentGeom::line(point(1.0, 0.0, 0.0), point(0.0, 1.0, 0.0));
+        assert_eq!(
+            segment_to_cylinder_uv(&cylinder, &not_generator)
+                .unwrap_err()
+                .code,
+            "blend.pcurve"
+        );
+        let tilted_arc = SegmentGeom::arc(
+            Point3::ORIGIN,
+            1.0,
+            Vec3::X,
+            Vec3::Y,
+            0.0,
+            std::f64::consts::FRAC_PI_4,
+        )
+        .expect("倾斜圆弧");
+        assert_eq!(
+            segment_to_cylinder_uv(&cylinder, &tilted_arc)
+                .unwrap_err()
+                .code,
+            "blend.pcurve"
+        );
+    }
+
+    #[test]
+    fn plane_pcurves_keep_line_and_arc_types() {
+        let plane = plane();
+        let line = SegmentGeom::line(Point3::ORIGIN, point(2.0, 3.0, 0.0));
+        assert!(matches!(
+            segment_to_plane_uv(&plane, &line).expect("平面直线 pcurve"),
+            Curve::Line(_)
+        ));
+
+        // 跨 3π/2 的正向圆弧：在 UV 平面应收成等半径正向弧。
+        let arc = SegmentGeom::arc(
+            point(1.0, 1.0, 0.0),
+            1.0,
+            Vec3::Z,
+            Vec3::X,
+            0.0,
+            3.0 * std::f64::consts::FRAC_PI_2,
+        )
+        .expect("大圆弧");
+        let curve = segment_to_plane_uv(&plane, &arc).expect("平面圆弧 pcurve");
+        let Curve::Arc(arc_curve) = curve else {
+            panic!("应保持 Arc 类型");
+        };
+        assert_close(arc_curve.radius, 1.0, 1e-12, "pcurve 半径");
+        assert_close(
+            arc_curve.end_angle - arc_curve.start_angle,
+            3.0 * std::f64::consts::FRAC_PI_2,
+            1e-9,
+            "pcurve 扫掠角",
+        );
+
+        // 负向大圆弧：中间角为负、终点角经 unwrap 后为正。
+        let arc = SegmentGeom::arc(
+            point(1.0, 1.0, 0.0),
+            1.0,
+            Vec3::Z,
+            Vec3::X,
+            0.0,
+            -3.0 * std::f64::consts::FRAC_PI_2,
+        )
+        .expect("负向大圆弧");
+        let curve = segment_to_plane_uv(&plane, &arc).expect("平面圆弧 pcurve");
+        let Curve::Arc(arc_curve) = curve else {
+            panic!("应保持 Arc 类型");
+        };
+        assert_close(
+            arc_curve.end_angle - arc_curve.start_angle,
+            -3.0 * std::f64::consts::FRAC_PI_2,
+            1e-9,
+            "负向 pcurve 扫掠角",
+        );
+    }
+
+    #[test]
+    fn unwrap_pair_removes_full_turn_discontinuities() {
+        let two_pi = std::f64::consts::TAU;
+        // middle 比 start 多一整圈：先减回相邻分支。
+        let value = unwrap_pair(two_pi + 0.5, 1.0, 0.0).expect("unwrap");
+        assert_close(value, 1.0, 1e-12, "跨整圈");
+
+        // middle 比 start 少一整圈：加回相邻分支。
+        let value = unwrap_pair(-two_pi + 0.5, 1.0, 0.0).expect("unwrap");
+        assert_close(value, 1.0, 1e-12, "反向跨整圈");
+
+        // end 比 middle 多/少整圈：分别平移。
+        let value = unwrap_pair(0.0, two_pi + 0.5, 0.0).expect("unwrap");
+        assert_close(value, 0.5, 1e-12, "终点超前整圈");
+        let value = unwrap_pair(0.0, -two_pi + 0.5, 0.0).expect("unwrap");
+        assert_close(value, 0.5, 1e-12, "终点落后整圈");
+    }
+
+    #[test]
+    fn builder_records_natural_domain_for_plane_faces() {
+        let mut builder = CurvedSolidBuilder::new(1e-7);
+        builder
+            .add_face(Surface::Plane(plane()), &triangle())
+            .expect("三角形面");
+        let brep = builder.finish(false).expect("非闭合结果");
+        let domain = brep.face_natural_domain(0).expect("平面面应记录自然参数域");
+        assert_close(domain.u[0], 0.0, 1e-12, "域下界 u");
+        assert_close(domain.u[1], 1.0, 1e-12, "域上界 u");
+        assert_close(domain.v[0], 0.0, 1e-12, "域下界 v");
+        assert_close(domain.v[1], 1.0, 1e-12, "域上界 v");
+    }
+}

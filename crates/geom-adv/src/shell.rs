@@ -343,3 +343,192 @@ fn shell_volume(pieces: &[(Vec<Point3>, PlaneSurface)], reference: Point3) -> f6
     }
     total
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{
+        assert_close, error_code, l_prism_brep, point, pyramid_brep, unit_box_brep,
+    };
+    use geom_core::curve::{Curve, PolylineCurve};
+    use geom_core::math::Vec3;
+
+    #[test]
+    fn rejects_invalid_thickness_and_open_face_arguments() {
+        let brep = unit_box_brep();
+        for thickness in [0.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(
+                error_code(shell_solid(&brep, thickness, &[])),
+                "shell.thickness"
+            );
+        }
+        assert_eq!(error_code(shell_solid(&brep, 2.0, &[])), "shell.thickness");
+        assert_eq!(error_code(shell_solid(&brep, -2.0, &[])), "shell.thickness");
+        let all: Vec<usize> = (0..brep.faces.len()).collect();
+        assert_eq!(error_code(shell_solid(&brep, 0.1, &all)), "shell.open-face");
+        assert_eq!(
+            error_code(shell_solid(&brep, 0.1, &[brep.faces.len()])),
+            "shell.open-face"
+        );
+        assert_eq!(
+            error_code(shell_solid(&brep, 0.1, &[1, 1])),
+            "shell.open-face"
+        );
+    }
+
+    #[test]
+    fn rejects_non_planar_and_concave_inputs() {
+        let profile = Curve::Polyline(PolylineCurve {
+            reversed: false,
+            points: vec![
+                point(0.0, 0.0, 0.0),
+                point(1.0, 0.0, 0.0),
+                point(1.0, 1.0, 0.0),
+                point(0.0, 1.0, 0.0),
+            ],
+            closed: true,
+        });
+        let extruded = geom_ops::extrude_solid(&profile, Vec3::Z).expect("拉伸实体");
+        assert_eq!(
+            error_code(shell_solid(&extruded, 0.1, &[])),
+            "blend.unsupported"
+        );
+
+        let concave = l_prism_brep();
+        assert_eq!(
+            error_code(shell_solid(&concave, 0.1, &[])),
+            "blend.unsupported"
+        );
+    }
+
+    #[test]
+    fn rejects_four_face_vertex_by_residual_check() {
+        // 四棱锥顶点处 4 个面相交：偏移平面一般不共点。
+        let pyramid = pyramid_brep();
+        let error = shell_solid(&pyramid, 0.1, &[]).unwrap_err();
+        assert_eq!(error.code, "shell.unsupported", "{error}");
+        assert!(error.message.contains("残差"), "{error}");
+    }
+
+    #[test]
+    fn adjacent_open_faces_leave_an_l_shaped_opening() {
+        // 顶面 + 前面开口：内腔 [t,1−t] × [0,1−t] × [t,1]。
+        let brep = unit_box_brep();
+        let thickness = 0.1;
+        let open = [1usize, 2usize];
+        assert!(
+            brep.faces[open[0]].surface != brep.faces[open[1]].surface,
+            "两个开口面应是不同平面"
+        );
+        let result = shell_solid(&brep, thickness, &open).expect("相邻双开口抽壳应成功");
+        result.validate().expect("抽壳结果 Brep 应通过校验");
+        assert_eq!(crate::naked_edge_count(&result), 0, "抽壳结果必须水密");
+        let cavity = (1.0 - 2.0 * thickness) * (1.0 - thickness) * (1.0 - thickness);
+        let volume = geom_ops::solid_volume(&result, 1e-9).expect("体积");
+        assert_close(volume, 1.0 - cavity, 1e-9, "相邻双开口抽壳体积");
+    }
+
+    #[test]
+    fn opposite_open_faces_form_a_through_tube() {
+        // 顶面 + 底面开口：内腔 [t,1−t]² × [0,1]，z 方向贯通。
+        let brep = unit_box_brep();
+        let thickness = 0.1;
+        let result = shell_solid(&brep, thickness, &[0, 1]).expect("对向双开口抽壳应成功");
+        result.validate().expect("抽壳结果 Brep 应通过校验");
+        assert_eq!(crate::naked_edge_count(&result), 0);
+        let cavity = (1.0 - 2.0 * thickness) * (1.0 - 2.0 * thickness);
+        let volume = geom_ops::solid_volume(&result, 1e-9).expect("体积");
+        assert_close(volume, 1.0 - cavity, 1e-9, "对向双开口抽壳体积");
+    }
+
+    #[test]
+    fn thickness_boundary_rejects_degenerate_or_inverted_cavity() {
+        let brep = unit_box_brep();
+        // 0.49 < 0.5：内腔 [0.49,0.51]³ 仍有正体积。
+        let result = shell_solid(&brep, 0.49, &[]).expect("接近半厚的抽壳仍应成功");
+        assert_eq!(crate::naked_edge_count(&result), 0);
+        let volume = geom_ops::solid_volume(&result, 1e-9).expect("体积");
+        assert_close(volume, 1.0 - 0.02_f64.powi(3), 1e-12, "薄壁抽壳体积");
+
+        // 0.5：偏移面退化（内腔面收缩成线），由平面环校验报错。
+        assert_eq!(error_code(shell_solid(&brep, 0.5, &[])), "planar.loop");
+        // 0.51：内腔反转，由厚度检查拒绝。
+        assert_eq!(error_code(shell_solid(&brep, 0.51, &[])), "shell.thickness");
+    }
+
+    #[test]
+    fn negative_thickness_offsets_outward_and_has_upper_bound() {
+        let brep = unit_box_brep();
+        let result = shell_solid(&brep, -0.1, &[]).expect("向外抽壳应成功");
+        assert_eq!(crate::naked_edge_count(&result), 0);
+        let volume = geom_ops::solid_volume(&result, 1e-9).expect("体积");
+        assert_close(volume, 1.2_f64.powi(3) - 1.0, 1e-9, "向外抽壳体积");
+        // 向外偏到模型尺度以外：厚度检查拒绝。
+        assert_eq!(error_code(shell_solid(&brep, -2.0, &[])), "shell.thickness");
+    }
+
+    #[test]
+    fn solve3_handles_pivoting_singular_and_identity_systems() {
+        assert_eq!(
+            solve3(
+                [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                [1.0, 2.0, 3.0]
+            ),
+            Some([1.0, 2.0, 3.0])
+        );
+        // 需要部分主元：第一行主元为 0。
+        assert_eq!(
+            solve3(
+                [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+                [2.0, 1.0, 3.0]
+            ),
+            Some([1.0, 2.0, 3.0])
+        );
+        // 线性相关：无唯一解。
+        assert_eq!(
+            solve3(
+                [[1.0, 2.0, 3.0], [2.0, 4.0, 6.0], [3.0, 6.0, 9.0]],
+                [1.0, 2.0, 3.0]
+            ),
+            None
+        );
+        assert_eq!(
+            solve3(
+                [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+                [0.0; 3]
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn bounding_center_and_shell_volume_are_consistent() {
+        let center = bounding_center(&[
+            point(0.0, 0.0, 0.0),
+            point(2.0, 4.0, 6.0),
+            point(1.0, 1.0, 1.0),
+        ]);
+        assert_close(center.x, 1.0, 1e-12, "中心 x");
+        assert_close(center.y, 2.0, 1e-12, "中心 y");
+        assert_close(center.z, 3.0, 1e-12, "中心 z");
+        assert_eq!(shell_volume(&[], Point3::ORIGIN), 0.0);
+        // 单张 z=1 的正方形（法向 +Z，参考点原点）：面积 1 × 高 1 / 3。
+        let plane = PlaneSurface {
+            origin: point(0.0, 0.0, 1.0),
+            normal: Vec3::Z,
+            x_axis: Vec3::X,
+        };
+        let square = vec![
+            point(0.0, 0.0, 1.0),
+            point(0.0, 1.0, 1.0),
+            point(1.0, 1.0, 1.0),
+            point(1.0, 0.0, 1.0),
+        ];
+        assert_close(
+            shell_volume(&[(square, plane)], Point3::ORIGIN),
+            1.0 / 3.0,
+            1e-12,
+            "单面散度体积",
+        );
+    }
+}

@@ -23,6 +23,8 @@ pub mod error;
 pub mod fillet;
 pub mod planar;
 pub mod shell;
+#[cfg(test)]
+mod test_support;
 mod topology;
 
 pub use boolean::{

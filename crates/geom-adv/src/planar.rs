@@ -965,3 +965,537 @@ impl TopologyBuilder {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{assert_close, point, unit_box_brep, unit_box_solid};
+    use geom_core::surface::CylinderSurface;
+
+    fn square_face(normal: Vec3, reverse: bool) -> PlanarFace {
+        let plane = PlaneSurface {
+            origin: Point3::ORIGIN,
+            normal,
+            x_axis: Vec3::X,
+        };
+        let mut outer = vec![
+            point(0.0, 0.0, 0.0),
+            point(1.0, 0.0, 0.0),
+            point(1.0, 1.0, 0.0),
+            point(0.0, 1.0, 0.0),
+        ];
+        if reverse {
+            outer.reverse();
+        }
+        PlanarFace::new(plane, outer).expect("正方形面应可构造")
+    }
+
+    #[test]
+    fn face_new_rejects_short_non_finite_and_off_plane_loops() {
+        let plane = PlaneSurface {
+            origin: Point3::ORIGIN,
+            normal: Vec3::Z,
+            x_axis: Vec3::X,
+        };
+        assert_eq!(
+            PlanarFace::new(plane.clone(), vec![Point3::ORIGIN, point(1.0, 0.0, 0.0)])
+                .unwrap_err()
+                .code,
+            "planar.loop"
+        );
+        assert_eq!(
+            PlanarFace::new(
+                plane.clone(),
+                vec![
+                    Point3::ORIGIN,
+                    point(1.0, 0.0, 0.0),
+                    Point3::new(f64::NAN, 1.0, 0.0),
+                ]
+            )
+            .unwrap_err()
+            .code,
+            "planar.non-finite"
+        );
+        let off_plane = PlaneSurface {
+            origin: Point3::ORIGIN,
+            normal: Vec3::Z,
+            x_axis: Vec3::X,
+        };
+        let error = PlanarFace::new(
+            off_plane,
+            vec![Point3::ORIGIN, point(1.0, 0.0, 0.0), point(1.0, 1.0, 0.5)],
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "planar.off-plane", "{error}");
+    }
+
+    #[test]
+    fn face_new_rejects_degenerate_plane_basis() {
+        let plane = PlaneSurface {
+            origin: Point3::ORIGIN,
+            normal: Vec3::ZERO,
+            x_axis: Vec3::X,
+        };
+        let error = PlanarFace::new(
+            plane,
+            vec![Point3::ORIGIN, point(1.0, 0.0, 0.0), point(1.0, 1.0, 0.0)],
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "planar.plane-basis", "{error}");
+    }
+
+    #[test]
+    fn face_new_dedupes_repeated_and_closing_points() {
+        let plane = PlaneSurface {
+            origin: Point3::ORIGIN,
+            normal: Vec3::Z,
+            x_axis: Vec3::X,
+        };
+        let face = PlanarFace::new(
+            plane,
+            vec![
+                Point3::ORIGIN,
+                point(1.0, 0.0, 0.0),
+                point(1.0, 0.0, 0.0),
+                point(1.0, 1.0, 0.0),
+                point(0.0, 1.0, 0.0),
+                Point3::ORIGIN,
+            ],
+        )
+        .expect("重复点/闭合点应被去重");
+        assert_eq!(face.outer.len(), 4);
+        assert_close(face.area(), 1.0, 1e-12, "去重后面积");
+
+        // 只有两个不同点：连续去重后不足 3 个点。
+        let plane = PlaneSurface {
+            origin: Point3::ORIGIN,
+            normal: Vec3::Z,
+            x_axis: Vec3::X,
+        };
+        let error = PlanarFace::new(
+            plane,
+            vec![Point3::ORIGIN, Point3::ORIGIN, point(1.0, 0.0, 0.0)],
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "planar.loop", "{error}");
+    }
+
+    #[test]
+    fn face_new_rejects_collinear_and_self_intersecting_loops() {
+        let plane = PlaneSurface {
+            origin: Point3::ORIGIN,
+            normal: Vec3::Z,
+            x_axis: Vec3::X,
+        };
+        let error = PlanarFace::new(
+            plane,
+            vec![Point3::ORIGIN, point(1.0, 0.0, 0.0), point(2.0, 0.0, 0.0)],
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "planar.degenerate-face", "{error}");
+
+        // 自交「8 字」：边 (4,0)→(0,1) 与 (2,1)→(0,0) 相交，有符号面积非零。
+        let plane = PlaneSurface {
+            origin: Point3::ORIGIN,
+            normal: Vec3::Z,
+            x_axis: Vec3::X,
+        };
+        let error = PlanarFace::new(
+            plane,
+            vec![
+                Point3::ORIGIN,
+                point(4.0, 0.0, 0.0),
+                point(0.0, 1.0, 0.0),
+                point(2.0, 1.0, 0.0),
+            ],
+        )
+        .unwrap_err();
+        assert!(
+            error.code == "planar.self-intersection" || error.code == "planar.triangulation",
+            "自交环必须以可读错误拒绝，实际 {error}"
+        );
+    }
+
+    #[test]
+    fn face_new_reorients_clockwise_loop_to_outward() {
+        let plane = PlaneSurface {
+            origin: Point3::ORIGIN,
+            normal: Vec3::Z,
+            x_axis: Vec3::X,
+        };
+        let face = PlanarFace::new(
+            plane,
+            vec![
+                Point3::ORIGIN,
+                point(0.0, 1.0, 0.0),
+                point(1.0, 1.0, 0.0),
+                point(1.0, 0.0, 0.0),
+            ],
+        )
+        .expect("顺时针环应被规整为逆时针");
+        let frame = face.frame().expect("平面基有效");
+        let uv: Vec<Uv> = face.outer.iter().map(|p| frame.uv(*p)).collect();
+        assert!(signed_area(&uv) > 0.0, "规整后环应相对外法向逆时针");
+        assert_close(face.area(), 1.0, 1e-12, "规整后面积");
+    }
+
+    #[test]
+    fn face_helpers_tolerate_degenerate_frames() {
+        let face = PlanarFace {
+            plane: PlaneSurface {
+                origin: Point3::ORIGIN,
+                normal: Vec3::ZERO,
+                x_axis: Vec3::X,
+            },
+            outer: vec![Point3::ORIGIN, point(1.0, 0.0, 0.0), point(1.0, 1.0, 0.0)],
+        };
+        assert_eq!(face.frame().unwrap_err().code, "planar.face-frame");
+        assert_eq!(face.area(), 0.0, "退化平面基的面积按 0 处理");
+    }
+
+    #[test]
+    fn solid_new_validates_tolerance_and_non_empty_faces() {
+        assert_eq!(
+            PlanarSolid::new_with_tolerance(Vec::new(), 0.0)
+                .unwrap_err()
+                .code,
+            "planar.tolerance"
+        );
+        assert_eq!(
+            PlanarSolid::new_with_tolerance(Vec::new(), f64::NAN)
+                .unwrap_err()
+                .code,
+            "planar.tolerance"
+        );
+        assert_eq!(
+            PlanarSolid::new_with_tolerance(Vec::new(), -1e-7)
+                .unwrap_err()
+                .code,
+            "planar.tolerance"
+        );
+        assert_eq!(
+            PlanarSolid::new(Vec::new()).unwrap_err().code,
+            "solid.empty"
+        );
+    }
+
+    #[test]
+    fn solid_new_rejects_not_closed_non_manifold_and_orientation() {
+        let faces = unit_box_solid().into_faces();
+
+        // 少一个面：不闭合。
+        let error = PlanarSolid::new(faces[..5].to_vec()).unwrap_err();
+        assert_eq!(error.code, "solid.not-closed", "{error}");
+
+        // 重复面：同一条边被 3 个面使用。
+        let mut duplicated = unit_box_solid().into_faces();
+        duplicated.push(duplicated[0].clone());
+        let error = PlanarSolid::new(duplicated).unwrap_err();
+        assert_eq!(error.code, "solid.non-manifold", "{error}");
+
+        // 把单个面的法向取反（环仍按原方向）：规整后该面绕向反转，形成定向冲突。
+        let mut flipped = unit_box_solid().into_faces();
+        flipped[0].plane.normal = -flipped[0].plane.normal;
+        let error = PlanarSolid::new(flipped).unwrap_err();
+        assert_eq!(error.code, "solid.orientation", "{error}");
+    }
+
+    #[test]
+    fn solid_new_rejects_zero_volume_flat_input() {
+        // 两个重合、法向相反的正方形：边成对反向但体积为 0。
+        let top = PlanarFace::new(
+            PlaneSurface {
+                origin: Point3::ORIGIN,
+                normal: Vec3::Z,
+                x_axis: Vec3::X,
+            },
+            vec![
+                Point3::ORIGIN,
+                point(1.0, 0.0, 0.0),
+                point(1.0, 1.0, 0.0),
+                point(0.0, 1.0, 0.0),
+            ],
+        )
+        .expect("顶面");
+        let bottom = PlanarFace::new(
+            PlaneSurface {
+                origin: Point3::ORIGIN,
+                normal: -Vec3::Z,
+                x_axis: Vec3::X,
+            },
+            vec![
+                Point3::ORIGIN,
+                point(0.0, 1.0, 0.0),
+                point(1.0, 1.0, 0.0),
+                point(1.0, 0.0, 0.0),
+            ],
+        )
+        .expect("底面");
+        let error = PlanarSolid::new(vec![top, bottom]).unwrap_err();
+        assert_eq!(error.code, "solid.degenerate", "{error}");
+    }
+
+    #[test]
+    fn solid_accepts_multiple_disjoint_shells() {
+        let mut faces = unit_box_solid().into_faces();
+        let second = PlanarSolid::box_from_corners(point(3.0, 0.0, 0.0), point(4.0, 1.0, 1.0))
+            .expect("第二个盒子")
+            .into_faces();
+        faces.extend(second);
+        let solid = PlanarSolid::new(faces).expect("多壳平面体应可构造");
+        assert_close(solid.volume(), 2.0, 1e-12, "多壳体积");
+        assert_close(solid.area(), 12.0, 1e-12, "多壳面积");
+        assert!(solid.is_watertight());
+        let brep = solid.to_brep().expect("多壳装配应成功");
+        assert_eq!(brep.shells.len(), 2, "按共享边连通分量应得到两个壳");
+        assert!(brep.flags.solid && brep.flags.closed);
+    }
+
+    #[test]
+    fn box_from_corners_validates_coordinates() {
+        let error =
+            PlanarSolid::box_from_corners(Point3::new(f64::NAN, 0.0, 0.0), point(1.0, 1.0, 1.0))
+                .unwrap_err();
+        assert_eq!(error.code, "box.coordinates", "{error}");
+
+        for (min, max) in [
+            (Point3::ORIGIN, Point3::ORIGIN),
+            (point(1.0, 0.0, 0.0), point(1.0, 1.0, 1.0)),
+            (point(0.0, 2.0, 0.0), point(1.0, 1.0, 1.0)),
+            (point(0.0, 0.0, 2.0), point(1.0, 1.0, 1.0)),
+        ] {
+            let error = PlanarSolid::box_from_corners(min, max).unwrap_err();
+            assert_eq!(error.code, "box.degenerate", "{error}");
+        }
+    }
+
+    #[test]
+    fn manually_built_solids_support_diagnostic_queries() {
+        // 空面表（绕过构造器）：signed_volume/bounds 走防御分支。
+        let empty = PlanarSolid {
+            faces: Vec::new(),
+            tolerance: PLANAR_TOLERANCE,
+        };
+        assert_eq!(empty.signed_volume(), 0.0);
+        assert_eq!(empty.volume(), 0.0);
+        assert_eq!(empty.area(), 0.0);
+        assert!(empty.bounds().is_none());
+
+        // 单面开放实体：is_watertight=false。
+        let open = PlanarSolid {
+            faces: vec![square_face(Vec3::Z, false)],
+            tolerance: PLANAR_TOLERANCE,
+        };
+        assert!(!open.is_watertight());
+        assert!(open.bounds().is_some());
+        assert_close(open.area(), 1.0, 1e-12, "单面面积");
+    }
+
+    #[test]
+    fn to_brep_rejects_bad_tolerance_and_degenerate_inputs() {
+        let solid = unit_box_solid();
+        assert_eq!(
+            solid.to_brep_with_tolerance(0.0).unwrap_err().code,
+            "planar.tolerance"
+        );
+        assert_eq!(
+            solid.to_brep_with_tolerance(f64::NAN).unwrap_err().code,
+            "planar.tolerance"
+        );
+
+        let empty = PlanarSolid {
+            faces: Vec::new(),
+            tolerance: PLANAR_TOLERANCE,
+        };
+        assert_eq!(empty.to_brep().unwrap_err().code, "solid.degenerate");
+
+        let bad_frame = PlanarSolid {
+            faces: vec![PlanarFace {
+                plane: PlaneSurface {
+                    origin: Point3::ORIGIN,
+                    normal: Vec3::ZERO,
+                    x_axis: Vec3::X,
+                },
+                outer: vec![Point3::ORIGIN, point(1.0, 0.0, 0.0), point(1.0, 1.0, 0.0)],
+            }],
+            tolerance: PLANAR_TOLERANCE,
+        };
+        assert_eq!(bad_frame.to_brep().unwrap_err().code, "planar.face-frame");
+    }
+
+    #[test]
+    fn to_brep_rejects_open_solid() {
+        let faces = unit_box_solid().into_faces();
+        let open = PlanarSolid {
+            faces: faces[..5].to_vec(),
+            tolerance: PLANAR_TOLERANCE,
+        };
+        let error = open.to_brep().unwrap_err();
+        assert_eq!(error.code, "boolean.non-manifold", "{error}");
+        assert!(error.message.contains("裸边"), "{error}");
+    }
+
+    #[test]
+    fn builder_add_face_rejects_degenerate_polygons() {
+        let frame = PlaneFrame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).expect("平面基");
+        let mut builder = TopologyBuilder::new(1e-7, Point3::ORIGIN);
+        assert!(builder.add_face(frame, &[]).is_none());
+        assert!(builder
+            .add_face(frame, &[Point3::ORIGIN, point(1.0, 0.0, 0.0)])
+            .is_none());
+
+        let mut builder = TopologyBuilder::new(1e-7, Point3::ORIGIN);
+        assert!(builder
+            .add_face(
+                frame,
+                &[
+                    Point3::ORIGIN,
+                    point(1.0, 0.0, 0.0),
+                    Point3::new(f64::NAN, 1.0, 0.0),
+                ],
+            )
+            .is_none());
+
+        let mut builder = TopologyBuilder::new(1e-7, Point3::ORIGIN);
+        assert!(builder
+            .add_face(
+                frame,
+                &[Point3::ORIGIN, point(1.0, 0.0, 0.0), Point3::ORIGIN]
+            )
+            .is_none());
+
+        let mut builder = TopologyBuilder::new(1e-7, Point3::ORIGIN);
+        assert!(builder
+            .add_face(
+                frame,
+                &[Point3::ORIGIN, point(1.0, 0.0, 0.0), point(2.0, 0.0, 0.0),],
+            )
+            .is_none());
+    }
+
+    #[test]
+    fn builder_add_face_normalizes_clockwise_and_counts_shells() {
+        let frame = PlaneFrame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).expect("平面基");
+        let clockwise = [
+            Point3::ORIGIN,
+            point(0.0, 1.0, 0.0),
+            point(1.0, 1.0, 0.0),
+            point(1.0, 0.0, 0.0),
+        ];
+        let shifted = clockwise.map(|point| point + Vec3::X * 3.0);
+        let mut builder = TopologyBuilder::new(1e-7, Point3::ORIGIN);
+        assert_eq!(builder.add_face(frame, &clockwise), Some(0));
+        assert_eq!(builder.add_face(frame, &shifted), Some(1));
+        let result = builder.finish(false).expect("非严格诊断模式应返回结果");
+        assert_eq!(result.face_count, 2);
+        assert_eq!(result.shell_count, 2, "两张不共边的面应形成两个壳");
+        assert!(result.naked_edges > 0);
+        assert!(!result.warnings.is_empty());
+        assert!(!result.brep.flags.solid && !result.brep.flags.closed);
+        result
+            .brep
+            .validate()
+            .expect("非严格诊断结果仍应通过核心校验");
+    }
+
+    #[test]
+    fn builder_finish_handles_empty_and_strict_non_manifold() {
+        let empty = TopologyBuilder::new(1e-7, Point3::ORIGIN);
+        let result = empty.finish(true).expect("空装配器应返回空结果");
+        assert_eq!(result.face_count, 0);
+        assert_eq!(result.shell_count, 0);
+        assert_eq!(result.naked_edges, 0);
+        assert!(result.brep.faces.is_empty());
+        assert!(result.brep.flags.topology_complete);
+        assert!(!result.brep.flags.solid);
+        result.brep.validate().expect("空 Brep 应通过校验");
+
+        let frame = PlaneFrame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).expect("平面基");
+        let square = [
+            Point3::ORIGIN,
+            point(1.0, 0.0, 0.0),
+            point(1.0, 1.0, 0.0),
+            point(0.0, 1.0, 0.0),
+        ];
+        let mut builder = TopologyBuilder::new(1e-7, Point3::ORIGIN);
+        assert_eq!(builder.add_face(frame, &square), Some(0));
+        let error = match builder.finish(true) {
+            Ok(_) => panic!("开放单面实体必须被拒绝"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, "boolean.non-manifold", "{error}");
+        assert!(error.message.contains("裸边"), "{error}");
+    }
+
+    #[test]
+    fn from_brep_rejects_empty_bad_surface_and_non_plane() {
+        assert_eq!(
+            PlanarSolid::from_brep(&Brep::new(1e-7)).unwrap_err().code,
+            "solid.empty"
+        );
+
+        let mut brep = unit_box_brep();
+        brep.faces[0].surface = brep.surfaces.len();
+        assert_eq!(
+            PlanarSolid::from_brep(&brep).unwrap_err().code,
+            "brep.surface-index"
+        );
+
+        let mut brep = unit_box_brep();
+        let surface = brep.faces[0].surface;
+        brep.surfaces[surface] = Surface::Cylinder(CylinderSurface {
+            origin: Point3::ORIGIN,
+            axis: Vec3::Z,
+            x_axis: Vec3::X,
+            radius: 1.0,
+        });
+        assert_eq!(
+            PlanarSolid::from_brep(&brep).unwrap_err().code,
+            "planar.unsupported"
+        );
+    }
+
+    #[test]
+    fn from_brep_rejects_missing_outer_loop_and_holes() {
+        // 单环但标成内环：找不到 outer。
+        let mut brep = unit_box_brep();
+        let loop_index = brep.faces[0].loops[0];
+        brep.loops[loop_index].kind = LoopKind::Inner;
+        assert_eq!(
+            PlanarSolid::from_brep(&brep).unwrap_err().code,
+            "planar.outer-loop"
+        );
+
+        // 附加一个内环：带孔面显式 unsupported。
+        let mut brep = unit_box_brep();
+        let loop_index = brep.faces[0].loops[0];
+        brep.faces[0].loops.push(loop_index);
+        assert_eq!(
+            PlanarSolid::from_brep(&brep).unwrap_err().code,
+            "planar.unsupported"
+        );
+    }
+
+    #[test]
+    fn from_brep_honours_reversed_face_flag_and_rejects_inconsistency() {
+        // face.reversed 会把面法向取反；若环方向没有同步，必须显式报定向冲突，
+        // 而不是悄悄输出一个法向错误的实体。
+        let mut brep = unit_box_brep();
+        brep.faces[0].reversed = true;
+        let error = PlanarSolid::from_brep(&brep).unwrap_err();
+        assert_eq!(error.code, "solid.orientation", "{error}");
+        assert!(error.message.contains("定向冲突"), "{error}");
+    }
+
+    #[test]
+    fn round_trip_preserves_volume_area_and_topology() {
+        let solid = PlanarSolid::box_from_corners(point(-1.0, 0.5, 2.0), point(1.0, 2.5, 3.0))
+            .expect("偏移盒子");
+        let brep = solid.to_brep().expect("装配");
+        let parsed = PlanarSolid::from_brep(&brep).expect("提取");
+        assert_close(parsed.volume(), solid.volume(), 1e-12, "往返体积");
+        assert_close(parsed.area(), solid.area(), 1e-12, "往返面积");
+        assert_eq!(parsed.faces().len(), solid.faces().len());
+        assert_eq!(parsed.tolerance(), solid.tolerance());
+    }
+}
