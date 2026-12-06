@@ -245,48 +245,59 @@ use geom_core::surface::{CylinderSurface, SphereSurface};
 
 use crate::curved::{CurvedSolidBuilder, SegmentGeom};
 
-/// 解析圆柱实体：侧面 `Surface::Cylinder` + 上下平面盘。
+/// 解析圆柱实体：侧面 `Surface::Cylinder` + 上下平面盘（轴沿 +Z）。
 pub(crate) fn analytic_cylinder_brep(radius: f64, height: f64) -> Brep {
+    analytic_cylinder_brep_along(Point3::ORIGIN, Vec3::Z, Vec3::X, radius, height)
+}
+
+/// 任意轴/参考轴的解析圆柱实体（`origin` 为底面圆心，轴方向 `axis`）。
+pub(crate) fn analytic_cylinder_brep_along(
+    origin: Point3,
+    axis: Vec3,
+    x_axis: Vec3,
+    radius: f64,
+    height: f64,
+) -> Brep {
     use std::f64::consts::TAU;
+    let axis = axis.normalized().expect("圆柱轴非零");
+    let y_axis = axis.cross(x_axis).normalized().expect("圆柱参考轴非零");
+    let x_axis = y_axis.cross(axis).normalized().expect("圆柱参考轴正交化");
+    let top = origin + axis * height;
     let mut builder = CurvedSolidBuilder::new(1e-9);
     builder.allow_single_edge_loops();
-    let bottom =
-        SegmentGeom::arc(Point3::ORIGIN, radius, Vec3::Z, Vec3::X, 0.0, TAU).expect("底圆");
-    let top = SegmentGeom::arc(point(0.0, 0.0, height), radius, Vec3::Z, Vec3::X, TAU, 0.0)
-        .expect("顶圆");
-    let seam_up = SegmentGeom::line(point(radius, 0.0, 0.0), point(radius, 0.0, height));
+    let bottom = SegmentGeom::arc(origin, radius, axis, x_axis, 0.0, TAU).expect("底圆");
+    let top_arc = SegmentGeom::arc(top, radius, axis, x_axis, TAU, 0.0).expect("顶圆");
+    let seam_up = SegmentGeom::line(origin + x_axis * radius, top + x_axis * radius);
     let seam_down = seam_up.reversed();
     builder
         .add_face(
             geom_core::Surface::Cylinder(CylinderSurface {
-                origin: Point3::ORIGIN,
-                axis: Vec3::Z,
-                x_axis: Vec3::X,
+                origin,
+                axis,
+                x_axis,
                 radius,
             }),
-            &[bottom, seam_up, top, seam_down],
+            &[bottom, seam_up, top_arc, seam_down],
         )
         .expect("圆柱侧面");
-    let bottom_loop =
-        SegmentGeom::arc(Point3::ORIGIN, radius, Vec3::Z, Vec3::X, TAU, 0.0).expect("底盘边界");
+    let bottom_loop = SegmentGeom::arc(origin, radius, axis, x_axis, TAU, 0.0).expect("底盘边界");
     builder
         .add_face(
             geom_core::Surface::Plane(PlaneSurface {
-                origin: Point3::ORIGIN,
-                normal: Vec3::new(0.0, 0.0, -1.0),
-                x_axis: Vec3::X,
+                origin,
+                normal: -axis,
+                x_axis,
             }),
             &[bottom_loop],
         )
         .expect("底盘");
-    let top_loop = SegmentGeom::arc(point(0.0, 0.0, height), radius, Vec3::Z, Vec3::X, 0.0, TAU)
-        .expect("顶盘边界");
+    let top_loop = SegmentGeom::arc(top, radius, axis, x_axis, 0.0, TAU).expect("顶盘边界");
     builder
         .add_face(
             geom_core::Surface::Plane(PlaneSurface {
-                origin: point(0.0, 0.0, height),
-                normal: Vec3::Z,
-                x_axis: Vec3::X,
+                origin: top,
+                normal: axis,
+                x_axis,
             }),
             &[top_loop],
         )
@@ -435,4 +446,138 @@ pub(crate) fn d_shape_brep(radius: f64, height: f64) -> Brep {
         )
         .expect("顶盖");
     builder.finish(true).expect("D 形柱应水密")
+}
+
+/* ───────── M5.1 一般曲面布尔测试实体（球切片 / NURBS 圆柱） ───────── */
+
+use geom_core::brep::NaturalDomain;
+use geom_core::curve::{Curve, LineCurve};
+
+/// 4 片「橙瓣」球：每片是 `u ∈ [kπ/2, (k+1)π/2]`、`v ∈ [-π/2, π/2]` 的球面
+/// 面片，边界是两条经线（子午线），**没有极点退化环**。
+///
+/// 这样既保留 `Surface::Sphere`（解析球面），又避免「半球只有一个赤道环」
+/// 那种边界退化为一点的表示——M5.1 的布尔要求面域 UV 环非退化。
+pub(crate) fn sphere_slices_brep(center: Point3, radius: f64, phase: f64) -> Brep {
+    use std::f64::consts::FRAC_PI_2;
+    let mut builder = CurvedSolidBuilder::new(1e-9);
+    builder.allow_single_edge_loops();
+    let surface = geom_core::Surface::Sphere(SphereSurface { center, radius });
+    for slice in 0..4 {
+        let u_left = phase + slice as f64 * FRAC_PI_2;
+        let u_right = u_left + FRAC_PI_2;
+        let meridian = |angle: f64, start: f64, end: f64| {
+            SegmentGeom::arc(
+                center,
+                radius,
+                Vec3::new(-angle.sin(), angle.cos(), 0.0),
+                Vec3::new(angle.cos(), angle.sin(), 0.0),
+                start,
+                end,
+            )
+            .expect("球面子午线")
+        };
+        // 正面积环：右侧（u_right）由南向北，左侧（u_left）由北向南。
+        let right = meridian(u_right, FRAC_PI_2, -FRAC_PI_2);
+        let left = meridian(u_left, -FRAC_PI_2, FRAC_PI_2);
+        builder
+            .add_face_with(
+                surface.clone(),
+                &[right, left],
+                None,
+                false,
+                Some(NaturalDomain::new(
+                    [u_left, u_right],
+                    [-FRAC_PI_2, FRAC_PI_2],
+                )),
+            )
+            .expect("球切片");
+    }
+    builder.finish(true).expect("球切片实体应水密")
+}
+
+/// 解析圆柱实体，但侧面换成**几何等价的有理二次 NURBS 圆柱面**
+/// （u 绕圆周、v 沿轴，和解析圆柱同一套接缝/端盖拓扑）。
+///
+/// 用途：让 M5.1 走数值 S-S（NURBS × plane / NURBS × 解析）与 UV 分裂，
+/// 体积/面积仍可用解析圆柱对拍（NURBS 是精确圆，不是近似）。
+pub(crate) fn nurbs_cylinder_brep(radius: f64, height: f64) -> Brep {
+    let mut brep = analytic_cylinder_brep(radius, height);
+    // 有理二次整圆：4 个 90° 圆弧段，9 个控制点（象限点 + 切线交点，
+    // 权重 1 / cos45°），结点在象限边界处二重。
+    let half_sqrt = 0.5_f64.sqrt();
+    let mut control_points: Vec<Vec<Point3>> = Vec::new();
+    let mut weights: Vec<Vec<f64>> = Vec::new();
+    for quadrant in 0..4 {
+        let start_angle = quadrant as f64 * std::f64::consts::FRAC_PI_2;
+        let end_angle = start_angle + std::f64::consts::FRAC_PI_2;
+        let middle_angle = 0.5 * (start_angle + end_angle);
+        let corner_radius = radius / half_sqrt;
+        let stations = [
+            (start_angle, radius),
+            (middle_angle, corner_radius),
+            (end_angle, radius),
+        ];
+        for (index, (angle, station_radius)) in stations.iter().enumerate() {
+            if quadrant > 0 && index == 0 {
+                continue;
+            }
+            let point = Point3::new(
+                station_radius * angle.cos(),
+                station_radius * angle.sin(),
+                0.0,
+            );
+            control_points.push(vec![point, Point3::new(point.x, point.y, height)]);
+            weights.push(vec![1.0, 1.0]);
+        }
+    }
+    // 9 个控制点，degree 2 → 12 个结点；象限边界二重。
+    let mut knots_u: Vec<f64> = vec![0.0, 0.0, 0.0];
+    for quadrant in 1..4 {
+        knots_u.push(quadrant as f64 / 4.0);
+        knots_u.push(quadrant as f64 / 4.0);
+    }
+    knots_u.extend([1.0, 1.0, 1.0]);
+    // 权重：端点 1，切点 1/√2。
+    for (index, weight) in weights.iter_mut().enumerate() {
+        let value = if index % 2 == 0 { 1.0 } else { half_sqrt };
+        weight[0] = value;
+        weight[1] = value;
+    }
+    let surface = geom_core::Surface::Nurbs(geom_core::surface::NurbsSurface {
+        degree_u: 2,
+        degree_v: 1,
+        knots_u,
+        knots_v: vec![0.0, 0.0, 1.0, 1.0],
+        control_points,
+        weights,
+        rational: true,
+        periodic_u: false,
+        periodic_v: false,
+    });
+    // 侧面 = faces[0]（侧面先建）。
+    let lateral = 0usize;
+    brep.surfaces[brep.faces[lateral].surface] = surface;
+    // 自然域改成 NURBS 参数域（u ∈ [0,1] 绕圆周，v ∈ [0,1] 沿轴）。
+    brep.ensure_face_attributes();
+    brep.face_attributes[lateral].natural_domain = Some(NaturalDomain::new([0.0, 1.0], [0.0, 1.0]));
+    // 侧面 4 条 pcurve 改成 NURBS UV 下的直线（底圆 v=0、顶圆 v=1、接缝 u=0/1）。
+    let loop_index = brep.faces[lateral].loops[0];
+    let trim_indices = brep.loops[loop_index].trims.clone();
+    let uv_lines: [[[f64; 2]; 2]; 4] = [
+        [[0.0, 0.0], [1.0, 0.0]],
+        [[1.0, 0.0], [1.0, 1.0]],
+        [[1.0, 1.0], [0.0, 1.0]],
+        [[0.0, 1.0], [0.0, 0.0]],
+    ];
+    for (trim_index, line) in trim_indices.iter().zip(uv_lines.iter()) {
+        let curve_index = brep.curves.len();
+        brep.curves.push(Curve::Line(LineCurve {
+            reversed: false,
+            start: Point3::new(line[0][0], line[0][1], 0.0),
+            end: Point3::new(line[1][0], line[1][1], 0.0),
+        }));
+        brep.trims[*trim_index].curve_2d = Some(curve_index);
+    }
+    brep
 }

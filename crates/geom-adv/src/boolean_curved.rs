@@ -1,0 +1,3835 @@
+//! 一般曲面布尔（M5.1）：plane / cylinder / sphere / NURBS 混合的封闭 Brep。
+//!
+//! # 范围
+//!
+//! [`boolean_curved`] 对两个**封闭、定向一致**的 Brep 做 union / intersection /
+//! difference。允许的面：`Surface::Plane / Cylinder / Sphere / Nurbs`；其它曲面
+//! （cone/torus/revolution/extrusion）返回 `boolean.curved-unsupported-surface`。
+//!
+//! # 算法
+//!
+//! 1. **面域分析**：按输入环顺序逐条 trim 沿 3D 边采样，用曲面解析反解
+//!    （plane/cylinder/sphere）或 Newton（NURBS）映射到 `(u, v)`，并按周期
+//!    连续 unwrap。得到每张面在 UV 平面里的闭合多边形（外环）与每条 trim 的
+//!    UV 折线。周期曲面的矩形面域由输入环里的**接缝边**（同一 face 里正反各
+//!    用一次的边）补出两条竖边——接缝本来就是输入拓扑的一部分，不伪造。
+//! 2. **面-面交线**：bbox 相交的面对调用
+//!    [`geom_nurbs::intersect_surface_surface`]（M5.0）。解析闭式对给精确曲线，
+//!    其余给数值采样（`approximate=true`）；数值曲线需要
+//!    [`CurvedBooleanOptions::allow_numeric`]，否则显式 `boolean.curved-numeric`。
+//! 3. **切分事件**：每条交线与它所属两张面的所有边（3D 折线）求交，交点参数
+//!    记到「交线源」和「边源」上；共享同一张面的两条交线也互相求交；交线跨
+//!    周期接缝（`u = u_min + k·period`）时补接缝事件。事件参数是**源参数**
+//!    且带同一个**规范 3D 点**，因此两张面切出的片段在参数和顶点上都完全一致，
+//!    装配时天然共享边、无 T 顶点。
+//! 4. **面片 + 分类**：每张面把边源按事件切成边界片、把交线按事件切成切割片
+//!    （只保留**两侧面域**都包含的片），建平面图；按「左侧为内部」做面追踪
+//!    得到环（正面积 = 区域外环，负面积 = 洞/外部），洞挂到包含它的最小正环。
+//!    每个区域在 UV 内取内点 → 曲面求值 → 沿外法向 ± `classification_offset`
+//!    两点，用另一实体的**射线奇偶**判体内外（plane/cylinder/sphere 解析求根，
+//!    NURBS 走曲线-曲面求交），按 union/intersection/difference 规则保留。
+//! 5. **装配**：保留区域重建为面（曲面类型 / `face.reversed` 保留），片段按
+//!    `(源, 参数区间)` 合并成共享边；顶点按 3D 位置焊接；每条边必须恰好被两条
+//!    trim 反向使用（`naked_edges=0`）；按共享边分组 shell，最后 `Brep::validate`。
+//!
+//! # 已知限制（显式错误，不静默）
+//!
+//! - 输入面必须是**单个 outer 环**；带孔面（内环）→ `boolean.curved-holes`；
+//! - 面域 UV 多边形必须非退化；球极点这类「边界退化为一点」的表示（例如把球
+//!   写成两个半球、每半球只有一个赤道环）→ `boolean.curved-degenerate-loop`
+//!   （球请用不含极点退化环的切片表示）；
+//! - 交线跨接缝已支持（补接缝事件）；单段片段仍跨超过一个周期时
+//!   → `boolean.curved-seam`；
+//! - 相切/重合：S-S 报 `coincident`（平面-平面共面除外）→
+//!   `boolean.curved-coincident`；真正相切（无交线）或交线与面边界重合 →
+//!   `boolean.curved-tangent`；
+//! - 垂直轴交圆柱的并集/差集：交线绕两面各一整圈，两侧面域可能落到不同区域，
+//!   当前显式 `boolean.curved-non-manifold`（交集正确）；不伪造闭合；
+//! - S-S 的 `tangential` warning 只作为诊断（解析圆柱-圆柱对垂直轴交也会给
+//!   该 warning，但采样点仍满足精度），不拒绝；`tangent` 才拒绝；
+//! - 开壳/非流形/自交输入 → `boolean.curved-open` / `boolean.curved-non-manifold`；
+//! - 输出边/trim 用**折线**近似（弦高 `chord_tolerance`），曲面类型保留；
+//!   体积/面积误差随弦高线性收敛（典型 1e-5 量级）。
+//!
+//! # 质量属性
+//!
+//! [`trimmed_solid_volume`] / [`trimmed_solid_area`] 对**带 trim 的**封闭 Brep
+//! 做散度定理积分：逐面把环映射成 UV 多边形 → 耳切 → 三角形 Gauss 积分
+//! `(S − ref)·(S_u × S_v)/3` 与 `|S_u × S_v|`。这是 M5.1 结果的对拍入口
+//! （`geom_ops::solid_volume` 对曲面按自然域积分、不做环内判定，不能直接用）。
+
+use std::collections::HashMap;
+
+use geom_core::brep::{Brep, Edge, Face, Loop, LoopKind, Shell, Trim, Vertex};
+use geom_core::curve::{Curve, PolylineCurve};
+use geom_core::math::{Box3, Point3, Vec3};
+use geom_core::surface::Surface;
+
+use geom_nurbs::{
+    evaluate_surface, intersect_curve_surface, intersect_surface_surface, surface_derivatives,
+    SsAnalytic, SsOptions,
+};
+use geom_ops::uv::{distance_point_segment, point_in_polygon, signed_area, triangulate, Uv};
+
+use crate::boolean::BooleanOp;
+use crate::error::{AdvError, AdvResult};
+
+/* ───────────────────────── 公开类型 ───────────────────────── */
+
+/// 一般曲面布尔选项。
+#[derive(Clone, Debug, PartialEq)]
+pub struct CurvedBooleanOptions {
+    /// 3D 建模/焊接容差（模型单位）。
+    pub tolerance: f64,
+    /// 分类时沿面法向的偏移量；必须显著大于数值噪声、明显小于最小特征。
+    pub classification_offset: f64,
+    /// 边/交线采样弦高（模型单位）；输出折线的精度由它决定。
+    pub chord_tolerance: f64,
+    /// 平面图节点归并的 UV 容差。
+    pub uv_tolerance: f64,
+    /// 是否允许数值 S-S 交线（NURBS / 未闭式解析对）；关闭时显式报错。
+    pub allow_numeric: bool,
+    /// 是否要求结果水密；`false` 时非流形结果带 warning 返回（诊断用）。
+    pub strict: bool,
+}
+
+impl Default for CurvedBooleanOptions {
+    fn default() -> Self {
+        Self {
+            tolerance: 1e-7,
+            classification_offset: 1e-5,
+            chord_tolerance: 5e-6,
+            uv_tolerance: 1e-5,
+            allow_numeric: true,
+            strict: true,
+        }
+    }
+}
+
+/// 一般曲面布尔报告。
+#[derive(Clone, Debug, PartialEq)]
+pub struct CurvedBooleanReport {
+    pub op: BooleanOp,
+    pub face_count: usize,
+    pub edge_count: usize,
+    pub vertex_count: usize,
+    pub shell_count: usize,
+    pub naked_edges: usize,
+    pub volume: f64,
+    pub area: f64,
+    pub empty: bool,
+    /// bbox 相交且 S-S 有交线的面对数。
+    pub face_pair_intersections: usize,
+    /// S-S 返回的交线条数。
+    pub cut_curves: usize,
+    /// 其中数值（approximate）交线数。
+    pub numeric_curves: usize,
+    /// 输出面区域数（切分后面片数）。
+    pub regions: usize,
+    pub warnings: Vec<String>,
+}
+
+/// 一般曲面布尔结果。
+#[derive(Clone, Debug, PartialEq)]
+pub struct CurvedBooleanResult {
+    pub brep: Brep,
+    pub report: CurvedBooleanReport,
+}
+
+/// 一般曲面布尔。
+pub fn boolean_curved(
+    first: &Brep,
+    second: &Brep,
+    op: BooleanOp,
+    options: &CurvedBooleanOptions,
+) -> AdvResult<CurvedBooleanResult> {
+    validate_options(options)?;
+    let mut analysis = Analysis::build(first, second, options)?;
+
+    if analysis.faces.len() > 256 {
+        return Err(AdvError::new(
+            "boolean.curved-face-count",
+            format!(
+                "输入面数 {} 超过 M5.1 上限 256；请先简化或分块",
+                analysis.faces.len()
+            ),
+        ));
+    }
+    let plans = analysis.split_faces(options)?;
+    let kept = analysis.select(&plans, op, options)?;
+    let assembled = assemble(&analysis, &plans, &kept, options)?;
+
+    let (volume, area) = if assembled.brep.faces.is_empty() {
+        (0.0, 0.0)
+    } else {
+        let measure = measure_brep(&assembled.brep, options.tolerance)?;
+        (measure.volume.abs(), measure.area)
+    };
+
+    let mut warnings = std::mem::take(&mut analysis.warnings);
+    warnings.extend(assembled.warnings.iter().cloned());
+    let report = CurvedBooleanReport {
+        op,
+        face_count: assembled.brep.faces.len(),
+        edge_count: assembled.brep.edges.len(),
+        vertex_count: assembled.brep.vertices.len(),
+        shell_count: assembled.brep.shells.len(),
+        naked_edges: assembled.naked_edges,
+        volume,
+        area,
+        empty: assembled.brep.faces.is_empty(),
+        face_pair_intersections: analysis.face_pair_intersections,
+        cut_curves: analysis.cuts.len(),
+        numeric_curves: analysis.cuts.iter().filter(|cut| cut.approximate).count(),
+        regions: kept.len(),
+        warnings,
+    };
+    Ok(CurvedBooleanResult {
+        brep: assembled.brep,
+        report,
+    })
+}
+
+/// 并集。
+pub fn union_curved(
+    first: &Brep,
+    second: &Brep,
+    options: &CurvedBooleanOptions,
+) -> AdvResult<CurvedBooleanResult> {
+    boolean_curved(first, second, BooleanOp::Union, options)
+}
+
+/// 交集。
+pub fn intersection_curved(
+    first: &Brep,
+    second: &Brep,
+    options: &CurvedBooleanOptions,
+) -> AdvResult<CurvedBooleanResult> {
+    boolean_curved(first, second, BooleanOp::Intersection, options)
+}
+
+/// 差集（`first - second`）。
+pub fn difference_curved(
+    first: &Brep,
+    second: &Brep,
+    options: &CurvedBooleanOptions,
+) -> AdvResult<CurvedBooleanResult> {
+    boolean_curved(first, second, BooleanOp::Difference, options)
+}
+
+fn validate_options(options: &CurvedBooleanOptions) -> AdvResult<()> {
+    if !options.tolerance.is_finite() || options.tolerance <= 0.0 {
+        return Err(AdvError::new(
+            "boolean.tolerance",
+            format!("tolerance 必须是有限正数，实际 {}", options.tolerance),
+        ));
+    }
+    if !options.classification_offset.is_finite() || options.classification_offset <= 0.0 {
+        return Err(AdvError::new(
+            "boolean.offset",
+            format!(
+                "classification_offset 必须是有限正数，实际 {}",
+                options.classification_offset
+            ),
+        ));
+    }
+    if options.classification_offset <= options.tolerance {
+        return Err(AdvError::new(
+            "boolean.offset",
+            "classification_offset 必须大于 tolerance（否则分类点落在自身表面容差内）",
+        ));
+    }
+    if !options.chord_tolerance.is_finite() || options.chord_tolerance <= 0.0 {
+        return Err(AdvError::new(
+            "boolean.chord",
+            format!(
+                "chord_tolerance 必须是有限正数，实际 {}",
+                options.chord_tolerance
+            ),
+        ));
+    }
+    if !options.uv_tolerance.is_finite() || options.uv_tolerance <= 0.0 {
+        return Err(AdvError::new(
+            "boolean.uv-tolerance",
+            format!("uv_tolerance 必须是有限正数，实际 {}", options.uv_tolerance),
+        ));
+    }
+    Ok(())
+}
+
+/* ───────────────────────── 内部类型 ───────────────────────── */
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SolidId {
+    First,
+    Second,
+}
+
+impl SolidId {
+    fn index(self) -> usize {
+        match self {
+            Self::First => 0,
+            Self::Second => 1,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum SourceKey {
+    Edge { solid: u8, edge: usize },
+    Cut { index: usize },
+}
+
+/// 一条参数化几何源：3D 采样折线 + 归一化参数。
+#[derive(Clone, Debug)]
+struct Source {
+    points: Vec<Point3>,
+    /// 与 `points` 对齐、单调递增的归一化参数 0..1。
+    params: Vec<f64>,
+    closed: bool,
+    /// 事件（含 0/1），按参数升序去重；`point` 是该事件的**规范 3D 点**，
+    /// 两侧片段都用它，保证装配时顶点完全一致（不依赖折线插值）。
+    events: Vec<Event>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Event {
+    t: f64,
+    point: Point3,
+}
+
+impl Source {
+    fn point_at(&self, t: f64) -> Point3 {
+        let t = t.clamp(0.0, 1.0);
+        if let Some(event) = self.event_at(t) {
+            return event.point;
+        }
+        match self.params.binary_search_by(|value| value.total_cmp(&t)) {
+            Ok(index) => self.points[index],
+            Err(0) => self.points[0],
+            Err(index) if index >= self.points.len() => *self.points.last().unwrap(),
+            Err(index) => {
+                let t0 = self.params[index - 1];
+                let t1 = self.params[index];
+                let ratio = if t1 > t0 { (t - t0) / (t1 - t0) } else { 0.0 };
+                lerp_point(self.points[index - 1], self.points[index], ratio)
+            }
+        }
+    }
+
+    /// 参数 `t` 处的规范事件点（无事件时 `None`）。
+    fn event_at(&self, t: f64) -> Option<Event> {
+        self.events
+            .iter()
+            .find(|event| (event.t - t).abs() <= 1e-9)
+            .copied()
+    }
+
+    fn range_params(&self, t0: f64, t1: f64) -> Vec<f64> {
+        let mut output = vec![t0];
+        for &param in &self.params {
+            if param > t0 + 1e-12 && param < t1 - 1e-12 {
+                output.push(param);
+            }
+        }
+        output.push(t1);
+        output
+    }
+
+    fn range_points(&self, t0: f64, t1: f64) -> Vec<Point3> {
+        self.range_params(t0, t1)
+            .into_iter()
+            .map(|param| self.point_at(param))
+            .collect()
+    }
+}
+
+/// 一条 S-S 交线及其在两**张曲面**上的 UV。
+///
+/// S-S 是「曲面 vs 曲面」：同一对曲面上可能有多张面（例如球面被切成 4 片），
+/// 所以交线只按曲面去重建一次，再挂到所有 bbox 相交的面配上；UV 用
+/// `side = 0/1` 区分两张曲面，具体面通过 `facets` 查。
+#[derive(Clone, Debug)]
+struct Cut {
+    source: usize,
+    /// 两张曲面各自的 UV（与 source 采样对齐，u 已连续 unwrap，未做周期平移）。
+    uv: [Vec<Uv>; 2],
+    /// 每张曲面上的面（可能多张）。
+    facets: [Vec<usize>; 2],
+    /// 使用该交线的面配。
+    pairs: Vec<(usize, usize)>,
+    approximate: bool,
+    #[allow(dead_code)]
+    analytic: Option<SsAnalytic>,
+}
+
+/// 面边界的一条使用（trim）：沿输入环顺序。
+#[derive(Clone, Debug)]
+#[allow(dead_code)]
+struct Usage {
+    source: usize,
+    forward: bool,
+    /// 与 source 采样对齐的 UV（source 方向）。
+    uv: Vec<Uv>,
+}
+
+/// 分析阶段的一张面。
+#[derive(Clone, Debug)]
+struct AnalysisFace {
+    solid: SolidId,
+    input: usize,
+    surface_index: usize,
+    surface: Surface,
+    reversed: bool,
+    /// 外法向相对 `S_u × S_v` 的符号（±1）。
+    orientation: f64,
+    /// `u` 方向几何周期（周期曲面才有；plane 为 `None`）。
+    period_u: Option<f64>,
+    /// 输入外环的 UV 多边形（闭合，不重复首点）。
+    loop_uv: Vec<Uv>,
+    bbox: Box3,
+    /// 面域 `u` 区间。
+    u_range: [f64; 2],
+    /// 面域 `v` 区间。
+    v_range: [f64; 2],
+    usages: Vec<Usage>,
+    cuts: Vec<usize>,
+}
+
+/// 一个面片（切分后的一张面的区域）。
+#[derive(Clone, Debug)]
+struct Piece {
+    source: usize,
+    t0: f64,
+    t1: f64,
+    /// 与 3D 采样对齐的 UV（t0 → t1 方向）。
+    uv: Vec<Uv>,
+    node_a: usize,
+    node_b: usize,
+}
+
+/// 面追踪得到的一个区域。
+#[derive(Clone, Debug)]
+struct Region {
+    /// 外环：有向片段序列 `(piece, forward)`。
+    outer: Vec<(usize, bool)>,
+    /// 洞（LoopKind::Inner）。
+    holes: Vec<Vec<(usize, bool)>>,
+    /// 区域内部采样点（UV）。
+    sample: Uv,
+}
+
+/// 一张面切分后的计划。
+#[derive(Clone, Debug)]
+#[allow(dead_code)]
+struct FacePlan {
+    face: usize,
+    nodes: Vec<Node>,
+    pieces: Vec<Piece>,
+    regions: Vec<Region>,
+}
+
+#[derive(Clone, Copy, Debug)]
+#[allow(dead_code)]
+struct Node {
+    uv: Uv,
+    point: Point3,
+    /// 周期方向上的放置序号（`round((u − u_min)/period)`）；非周期恒 0。
+    placement: i64,
+}
+
+#[derive(Clone, Copy, Debug)]
+#[allow(dead_code)]
+struct KeptRegion {
+    plan: usize,
+    region: usize,
+    face: usize,
+    reversed: bool,
+}
+
+#[derive(Clone, Debug)]
+struct OutLoop {
+    kind: LoopKind,
+    pieces: Vec<(usize, bool)>,
+}
+
+struct Assembled {
+    brep: Brep,
+    naked_edges: usize,
+    warnings: Vec<String>,
+}
+
+/* ───────────────────────── 分析 ───────────────────────── */
+
+struct Analysis {
+    options: CurvedBooleanOptions,
+    faces: Vec<AnalysisFace>,
+    /// 几何等价的曲面去重表（同一球面被切成多片时 `surfaces` 表里会有多份
+    /// 相同曲面；S-S 必须按几何只算一次，否则会产生重复交线并互相"求交"）。
+    canonical_surfaces: Vec<(SolidId, Surface)>,
+    sources: Vec<Source>,
+    source_index: HashMap<SourceKey, usize>,
+    cuts: Vec<Cut>,
+    classifiers: [SolidClassifier; 2],
+    warnings: Vec<String>,
+    face_pair_intersections: usize,
+}
+
+impl Analysis {
+    fn build(first: &Brep, second: &Brep, options: &CurvedBooleanOptions) -> AdvResult<Self> {
+        check_input_solid(first, "A（first）")?;
+        check_input_solid(second, "B（second）")?;
+        let mut analysis = Self {
+            options: options.clone(),
+            faces: Vec::new(),
+            canonical_surfaces: Vec::new(),
+            sources: Vec::new(),
+            source_index: HashMap::new(),
+            cuts: Vec::new(),
+            classifiers: [SolidClassifier::empty(), SolidClassifier::empty()],
+            warnings: Vec::new(),
+            face_pair_intersections: 0,
+        };
+        analysis.add_solid(first, SolidId::First)?;
+        analysis.add_solid(second, SolidId::Second)?;
+        analysis.classifiers = [
+            SolidClassifier::from_faces(&analysis.faces, SolidId::First),
+            SolidClassifier::from_faces(&analysis.faces, SolidId::Second),
+        ];
+        analysis.build_cuts(first, second)?;
+        analysis.build_events()?;
+
+        Ok(analysis)
+    }
+
+    fn add_solid(&mut self, brep: &Brep, solid: SolidId) -> AdvResult<()> {
+        let edge_sources: Vec<usize> = (0..brep.edges.len())
+            .map(|edge| self.edge_source(brep, solid, edge))
+            .collect::<AdvResult<Vec<_>>>()?;
+        for (index, face) in brep.faces.iter().enumerate() {
+            let surface = brep
+                .surfaces
+                .get(face.surface)
+                .ok_or_else(|| {
+                    AdvError::new(
+                        "boolean.curved-surface",
+                        format!("{} faces[{index}] 的曲面索引越界", solid_name(solid)),
+                    )
+                })?
+                .clone();
+            check_surface(&surface, solid, index)?;
+            if face.loops.len() != 1 {
+                let has_inner = face
+                    .loops
+                    .iter()
+                    .filter_map(|loop_index| brep.loops.get(*loop_index))
+                    .any(|loop_| loop_.kind == LoopKind::Inner);
+                if has_inner {
+                    return Err(AdvError::new(
+                        "boolean.curved-holes",
+                        format!(
+                            "{} faces[{index}] 带内环（带孔面）；M5.1 输入只支持单个 outer 环",
+                            solid_name(solid)
+                        ),
+                    ));
+                }
+                return Err(AdvError::new(
+                    "boolean.curved-loop",
+                    format!(
+                        "{} faces[{index}] 有 {} 个环；M5.1 输入只支持单个 outer 环",
+                        solid_name(solid),
+                        face.loops.len()
+                    ),
+                ));
+            }
+            let loop_index = face.loops[0];
+            let mut projector = Projector::new(surface.clone())?;
+            let period_u = projector.period_u;
+            let natural_domain = brep
+                .face_natural_domain(index)
+                .filter(|domain| domain.is_valid());
+            let u_hint = natural_domain
+                .map(|domain| domain.u)
+                .unwrap_or([f64::NEG_INFINITY, f64::INFINITY]);
+            let (usages, loop_uv, mut bbox_points) = self.build_face_loop(
+                brep,
+                solid,
+                index,
+                loop_index,
+                &edge_sources,
+                &mut projector,
+                u_hint,
+            )?;
+            let area = signed_area(&loop_uv);
+            if area.abs() <= (self.options.uv_tolerance * 1e-4).max(1e-14) {
+                return Err(AdvError::new(
+                    "boolean.curved-degenerate-loop",
+                    format!(
+                        "{} faces[{index}] 的 UV 环面积为 {area}（退化）；球极点这类\
+                         「边界退化为一点」的表示不受支持，请改用不含极点退化环的切片表示",
+                        solid_name(solid)
+                    ),
+                ));
+            }
+            let orientation = if face.reversed {
+                -area.signum()
+            } else {
+                area.signum()
+            };
+            // 面域参数区间：优先输入记录的未修剪自然域（球切片/圆柱侧面的
+            // 周期放置靠它），缺失时退回环多边形包围盒。
+            let (mut u_range, mut v_range) = polygon_ranges(&loop_uv);
+            if let Some(natural) = brep
+                .face_natural_domain(index)
+                .filter(|domain| domain.is_valid())
+            {
+                if let Some(period) = period_u {
+                    // 周期面：自然域宽度应等于一个周期；只接受这种自洽记录。
+                    if (natural.u_span() - period).abs() <= self.options.uv_tolerance * 10.0 {
+                        u_range = natural.u;
+                        v_range = natural.v;
+                    }
+                } else {
+                    u_range = natural.u;
+                    v_range = natural.v;
+                }
+            }
+            // 包围盒补内部采样：只靠边界点会漏掉「内部鼓出边界」的面片。
+            for i in 0..=6 {
+                for j in 0..=6 {
+                    let u = u_range[0] + (u_range[1] - u_range[0]) * i as f64 / 6.0;
+                    let v = v_range[0] + (v_range[1] - v_range[0]) * j as f64 / 6.0;
+                    let uv = [u, v];
+                    let covered = match period_u {
+                        Some(period) => {
+                            let mut shifted = uv;
+                            let center = 0.5 * (u_range[0] + u_range[1]);
+                            shifted[0] = unwrap_near(shifted[0], center, period);
+                            polygon_contains(&loop_uv, shifted, self.options.uv_tolerance * 10.0)
+                                != Some(false)
+                        }
+                        None => {
+                            polygon_contains(&loop_uv, uv, self.options.uv_tolerance * 10.0)
+                                != Some(false)
+                        }
+                    };
+                    if !covered {
+                        continue;
+                    }
+                    if let Ok(point) = projector.eval(uv) {
+                        bbox_points.push(point);
+                    }
+                }
+            }
+            let bbox = Box3::from_points(&bbox_points).ok_or_else(|| {
+                AdvError::new(
+                    "boolean.curved-bbox",
+                    format!("{} faces[{index}] 没有可用包围盒", solid_name(solid)),
+                )
+            })?;
+            let surface_index = self.canonical_surface_id(solid, &surface);
+            self.faces.push(AnalysisFace {
+                solid,
+                input: index,
+                surface_index,
+                surface,
+                reversed: face.reversed,
+                orientation,
+                period_u,
+                loop_uv,
+                bbox,
+                u_range,
+                v_range,
+                usages,
+                cuts: Vec::new(),
+            });
+        }
+        Ok(())
+    }
+
+    /// 几何等价的曲面归一到同一个 id（S-S 只按几何算一次）。
+    fn canonical_surface_id(&mut self, solid: SolidId, surface: &Surface) -> usize {
+        for (index, (existing_solid, existing_surface)) in
+            self.canonical_surfaces.iter().enumerate()
+        {
+            if *existing_solid == solid && existing_surface == surface {
+                return index;
+            }
+        }
+        self.canonical_surfaces.push((solid, surface.clone()));
+        self.canonical_surfaces.len() - 1
+    }
+
+    fn edge_source(&mut self, brep: &Brep, solid: SolidId, edge: usize) -> AdvResult<usize> {
+        let key = SourceKey::Edge {
+            solid: solid.index() as u8,
+            edge,
+        };
+        if let Some(index) = self.source_index.get(&key) {
+            return Ok(*index);
+        }
+        let edge_object = brep.edges.get(edge).ok_or_else(|| {
+            AdvError::new(
+                "boolean.curved-edge",
+                format!("{} edges[{edge}] 越界", solid_name(solid)),
+            )
+        })?;
+        let curve = brep.curves.get(edge_object.curve).ok_or_else(|| {
+            AdvError::new(
+                "boolean.curved-edge",
+                format!("{} edges[{edge}].curve 越界", solid_name(solid)),
+            )
+        })?;
+        let natural = curve.natural_domain().ok_or_else(|| {
+            AdvError::new(
+                "boolean.curved-edge",
+                format!(
+                    "{} edges[{edge}] 的曲线（{}）参数域非法",
+                    solid_name(solid),
+                    curve.kind()
+                ),
+            )
+        })?;
+        let domain = edge_object.domain.unwrap_or(natural);
+        if !domain[0].is_finite() || !domain[1].is_finite() || domain[0] == domain[1] {
+            return Err(AdvError::new(
+                "boolean.curved-edge",
+                format!("{} edges[{edge}] 参数域非法：{domain:?}", solid_name(solid)),
+            ));
+        }
+        let (params, points) = sample_curve_directed(curve, domain, self.options.chord_tolerance)?;
+        if points.len() < 2 {
+            return Err(AdvError::new(
+                "boolean.curved-edge",
+                format!("{} edges[{edge}] 采样后少于 2 点", solid_name(solid)),
+            ));
+        }
+        let closed = points[0].approx_eq(*points.last().unwrap(), self.options.tolerance * 10.0);
+        let first_point = points[0];
+        let last_point = *points.last().unwrap();
+        let index = self.sources.len();
+        self.sources.push(Source {
+            points,
+            params,
+            closed,
+            events: vec![
+                Event {
+                    t: 0.0,
+                    point: first_point,
+                },
+                Event {
+                    t: 1.0,
+                    point: last_point,
+                },
+            ],
+        });
+        self.source_index.insert(key, index);
+        Ok(index)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_face_loop(
+        &mut self,
+        brep: &Brep,
+        solid: SolidId,
+        face_index: usize,
+        loop_index: usize,
+        edge_sources: &[usize],
+        projector: &mut Projector,
+        u_range: [f64; 2],
+    ) -> AdvResult<(Vec<Usage>, Vec<Uv>, Vec<Point3>)> {
+        let loop_ = brep.loops.get(loop_index).ok_or_else(|| {
+            AdvError::new(
+                "boolean.curved-loop",
+                format!("{} loops[{loop_index}] 越界", solid_name(solid)),
+            )
+        })?;
+        let period = projector.period_u;
+        let mut usages: Vec<Usage> = Vec::with_capacity(loop_.trims.len());
+        let mut polygon: Vec<Uv> = Vec::new();
+        let mut bbox_points: Vec<Point3> = Vec::new();
+        let mut previous_end: Option<Uv> = None;
+        for (position, trim_index) in loop_.trims.iter().enumerate() {
+            let trim = brep.trims.get(*trim_index).ok_or_else(|| {
+                AdvError::new(
+                    "boolean.curved-trim",
+                    format!("{} trims[{trim_index}] 越界", solid_name(solid)),
+                )
+            })?;
+            let edge = trim.edge.ok_or_else(|| {
+                AdvError::new(
+                    "boolean.curved-trim",
+                    format!(
+                        "{} faces[{face_index}].loops[{loop_index}].trims[{position}] 没有 edge 引用；\
+                         旧式 3dm 行（无 topology）不受支持",
+                        solid_name(solid)
+                    ),
+                )
+            })?;
+            let source_index = *edge_sources.get(edge).ok_or_else(|| {
+                AdvError::new(
+                    "boolean.curved-edge",
+                    format!("{} edges[{edge}] 没有边源", solid_name(solid)),
+                )
+            })?;
+            let forward = self.trim_forward(brep, *trim_index, edge, source_index)?;
+            let source = &self.sources[source_index];
+            bbox_points.extend(source.points.iter().copied());
+            let indices: Vec<usize> = if forward {
+                (0..source.points.len()).collect()
+            } else {
+                (0..source.points.len()).rev().collect()
+            };
+            let mut uv_traversal: Vec<Uv> = Vec::with_capacity(indices.len());
+            let mut first = true;
+            for &sample_index in &indices {
+                let point = source.points[sample_index];
+                let mut uv = projector.project(point, None)?;
+                if let Some(period) = period {
+                    let reference = uv_traversal
+                        .last()
+                        .map(|last: &Uv| last[0])
+                        .or_else(|| previous_end.map(|end| end[0]));
+                    if let Some(reference) = reference {
+                        uv[0] = unwrap_near(uv[0], reference, period);
+                    } else if first {
+                        uv[0] = align_into_range(uv[0], u_range, period);
+                    }
+                }
+                first = false;
+                uv_traversal.push(uv);
+            }
+            // 极点（球 v=±π/2）处经度无定义：首/末采样要沿用相邻点的 u，
+            // 否则子午线的 UV 折线会从极点甩到 u=0。
+            if let Some(period) = period {
+                let limit = period * 0.25;
+                let count = uv_traversal.len();
+                if count >= 2 {
+                    if (uv_traversal[0][0] - uv_traversal[1][0]).abs() > limit {
+                        uv_traversal[0][0] = uv_traversal[1][0];
+                    }
+                    if (uv_traversal[count - 1][0] - uv_traversal[count - 2][0]).abs() > limit {
+                        uv_traversal[count - 1][0] = uv_traversal[count - 2][0];
+                    }
+                }
+            }
+            let uv_source_order: Vec<Uv> = if forward {
+                uv_traversal.clone()
+            } else {
+                uv_traversal.iter().rev().copied().collect()
+            };
+            previous_end = uv_traversal.last().copied();
+            let mut chain = uv_traversal;
+            if let (Some(last), Some(first)) = (polygon.last().copied(), chain.first().copied()) {
+                if uv_distance(last, first) <= self.options.uv_tolerance {
+                    chain.remove(0);
+                }
+            }
+            polygon.extend(chain);
+            usages.push(Usage {
+                source: source_index,
+                forward,
+                uv: uv_source_order,
+            });
+        }
+        if polygon.len() < 3 {
+            return Err(AdvError::new(
+                "boolean.curved-degenerate-loop",
+                format!(
+                    "{} faces[{face_index}] 的 UV 环只有 {} 点，无法建面域",
+                    solid_name(solid),
+                    polygon.len()
+                ),
+            ));
+        }
+        if let (Some(first), Some(last)) = (polygon.first().copied(), polygon.last().copied()) {
+            if uv_distance(first, last) <= self.options.uv_tolerance {
+                polygon.pop();
+            }
+        }
+        Ok((usages, polygon, bbox_points))
+    }
+
+    /// trim 相对边源的方向（true = 沿 +参数）。
+    fn trim_forward(
+        &self,
+        brep: &Brep,
+        trim_index: usize,
+        edge: usize,
+        source_index: usize,
+    ) -> AdvResult<bool> {
+        let trim = &brep.trims[trim_index];
+        let edge_object = &brep.edges[edge];
+        let source = &self.sources[source_index];
+        let tolerance = self.options.tolerance * 10.0;
+        let forward = !(trim.reversed ^ edge_object.reversed_relative_to_curve());
+        if !source.closed {
+            let start = brep.trim_start_point(trim_index);
+            let end = brep.trim_end_point(trim_index);
+            let first = *source.points.first().unwrap();
+            let last = *source.points.last().unwrap();
+            if let (Some(start), Some(end)) = (start, end) {
+                let forward_match =
+                    start.approx_eq(first, tolerance) && end.approx_eq(last, tolerance);
+                let backward_match =
+                    start.approx_eq(last, tolerance) && end.approx_eq(first, tolerance);
+                if forward_match && !backward_match {
+                    return Ok(true);
+                }
+                if backward_match && !forward_match {
+                    return Ok(false);
+                }
+                if !forward_match && !backward_match {
+                    return Err(AdvError::new(
+                        "boolean.curved-trim",
+                        format!(
+                            "trim {trim_index} 的 3D 端点与边源（edge {edge}）首末点不匹配；\
+                             边方向/曲线方向不一致"
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(forward)
+    }
+
+    fn build_cuts(&mut self, first: &Brep, second: &Brep) -> AdvResult<()> {
+        let _ = (first, second);
+        let first_faces: Vec<usize> = self
+            .faces
+            .iter()
+            .enumerate()
+            .filter(|(_, face)| face.solid == SolidId::First)
+            .map(|(index, _)| index)
+            .collect();
+        let second_faces: Vec<usize> = self
+            .faces
+            .iter()
+            .enumerate()
+            .filter(|(_, face)| face.solid == SolidId::Second)
+            .map(|(index, _)| index)
+            .collect();
+        // 按「曲面对」分组：同一对曲面上的多张面共用一次 S-S。
+        type SurfacePairGroup = ((usize, usize), Vec<(usize, usize)>);
+        let mut groups: Vec<SurfacePairGroup> = Vec::new();
+        for &first_index in &first_faces {
+            for &second_index in &second_faces {
+                let first_face = &self.faces[first_index];
+                let second_face = &self.faces[second_index];
+                if !boxes_overlap(first_face.bbox, second_face.bbox, self.options.tolerance) {
+                    continue;
+                }
+                let key = (first_face.surface_index, second_face.surface_index);
+                match groups.iter_mut().find(|(existing, _)| *existing == key) {
+                    Some((_, pairs)) => pairs.push((first_index, second_index)),
+                    None => groups.push((key, vec![(first_index, second_index)])),
+                }
+            }
+        }
+        let ss_options = SsOptions {
+            tolerance: self.options.tolerance.min(1e-8),
+            closed_samples: 256,
+            ..SsOptions::default()
+        };
+        let mut warnings: Vec<String> = Vec::new();
+        let mut intersections = 0usize;
+        for (key, pairs) in groups {
+            let (first_face_index, second_face_index) = pairs[0];
+            let (first_surface, second_surface) = {
+                let first_face = &self.faces[first_face_index];
+                let second_face = &self.faces[second_face_index];
+                (first_face.surface.clone(), second_face.surface.clone())
+            };
+            let result = intersect_surface_surface(&first_surface, &second_surface, &ss_options);
+            if !result.supported {
+                return Err(AdvError::new(
+                    "boolean.curved-unsupported",
+                    format!(
+                        "{} 面 × {} 面 S-S 求交不受支持：{:?}",
+                        first_surface.kind(),
+                        second_surface.kind(),
+                        result.warnings
+                    ),
+                ));
+            }
+            if result
+                .warnings
+                .iter()
+                .any(|warning| warning.starts_with("coincident"))
+            {
+                return Err(AdvError::new(
+                    "boolean.curved-coincident",
+                    format!(
+                        "{} 面 × {} 面重合（S-S coincident）；M5.1 不处理重合曲面\
+                         （平面-平面共面也请走 `crate::boolean::boolean`）",
+                        first_surface.kind(),
+                        second_surface.kind()
+                    ),
+                ));
+            }
+            for warning in &result.warnings {
+                // `tangent`（真正相切、无交线）显式拒绝；`tangential` 只是
+                // 「沿交线法向夹角小」的诊断 warning（解析圆柱-圆柱路径对
+                // 垂直轴交也会给该 warning，但采样点仍满足精度要求），放行。
+                if warning.starts_with("tangent") && !warning.starts_with("tangential") {
+                    return Err(AdvError::new(
+                        "boolean.curved-tangent",
+                        format!(
+                            "{} 面 × {} 面相切（{warning}）；相切退化不做布尔",
+                            first_surface.kind(),
+                            second_surface.kind()
+                        ),
+                    ));
+                }
+                if warning.starts_with("approximate") && !self.options.allow_numeric {
+                    return Err(AdvError::new(
+                        "boolean.curved-numeric",
+                        format!("数值 S-S 交线被 allow_numeric=false 拒绝：{warning}"),
+                    ));
+                }
+            }
+            if result.curves.iter().any(|curve| curve.approximate) {
+                if !self.options.allow_numeric {
+                    return Err(AdvError::new(
+                        "boolean.curved-numeric",
+                        "数值 S-S 交线被 allow_numeric=false 拒绝",
+                    ));
+                }
+                warnings.push(format!(
+                    "approximate: {}×{} 使用数值交线（allow_numeric=true）",
+                    first_surface.kind(),
+                    second_surface.kind()
+                ));
+            }
+            if result.curves.is_empty() {
+                continue;
+            }
+            intersections += pairs.len();
+            let mut facets: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
+            for (first_index, second_index) in &pairs {
+                if !facets[0].contains(first_index) {
+                    facets[0].push(*first_index);
+                }
+                if !facets[1].contains(second_index) {
+                    facets[1].push(*second_index);
+                }
+            }
+            let _ = key;
+            for curve in &result.curves {
+                self.add_cut(first_face_index, second_face_index, curve, &pairs, &facets)?;
+            }
+        }
+        self.face_pair_intersections = intersections;
+        self.warnings.extend(warnings);
+        Ok(())
+    }
+
+    fn add_cut(
+        &mut self,
+        first_face: usize,
+        second_face: usize,
+        curve: &geom_nurbs::IntersectionCurve,
+        pairs: &[(usize, usize)],
+        facets: &[Vec<usize>; 2],
+    ) -> AdvResult<()> {
+        let mut points: Vec<Point3> = curve.points.iter().map(|sample| sample.point).collect();
+        let mut uv_first: Vec<Uv> = curve
+            .points
+            .iter()
+            .map(|sample| [sample.u1, sample.v1])
+            .collect();
+        let mut uv_second: Vec<Uv> = curve
+            .points
+            .iter()
+            .map(|sample| [sample.u2, sample.v2])
+            .collect();
+        if points.len() < 2 {
+            return Ok(());
+        }
+        let mut closed = curve.closed;
+        if closed {
+            let first = points[0];
+            let last = *points.last().unwrap();
+            if !first.approx_eq(last, self.options.tolerance * 10.0) {
+                points.push(first);
+                uv_first.push(uv_first[0]);
+                uv_second.push(uv_second[0]);
+            }
+        } else if points[0].approx_eq(*points.last().unwrap(), self.options.tolerance * 10.0) {
+            closed = true;
+        }
+        // 无界直线（plane-plane / plane-cylinder 平行等）只给代表段：按两张面的
+        // 包围盒把线段延长到足够覆盖，避免切割片落在面域外。
+        if !curve.bounded {
+            if let Some(SsAnalytic::Line { origin, direction }) = curve.analytic {
+                if let Some(direction) = direction.normalized() {
+                    extend_line_uv(
+                        &mut points,
+                        &mut uv_first,
+                        &mut uv_second,
+                        origin,
+                        direction,
+                        &[self.faces[first_face].bbox, self.faces[second_face].bbox],
+                        self.options.uv_tolerance,
+                    )?;
+                }
+            }
+        }
+        let count = points.len();
+        let params: Vec<f64> = (0..count)
+            .map(|index| index as f64 / (count - 1) as f64)
+            .collect();
+        // 周期曲面上把 u 连续 unwrap（不平移；平移留给每张面的每个片段）。
+        for (uvs, face_index) in [(&mut uv_first, first_face), (&mut uv_second, second_face)] {
+            if let Some(period) = self.faces[face_index].period_u {
+                for index in 1..uvs.len() {
+                    let previous = uvs[index - 1][0];
+                    uvs[index][0] = unwrap_near(uvs[index][0], previous, period);
+                }
+            }
+        }
+        let key = SourceKey::Cut {
+            index: self.cuts.len(),
+        };
+        // 周期接缝事件：交线 UV 跨过 u = u_min + k·period（物理接缝）时在交线
+        // 上补事件，把「缠绕一整圈 / 斜跨接缝」的片段切成能落进面域的子段。
+        let mut seam_events: Vec<f64> = Vec::new();
+        for (side, face_index) in [first_face, second_face].into_iter().enumerate() {
+            let face_ref = &self.faces[face_index];
+            let Some(period) = face_ref.period_u else {
+                continue;
+            };
+            let full_period = (face_ref.u_range[1] - face_ref.u_range[0]) >= period * (1.0 - 1e-6);
+            if !full_period || period <= 0.0 {
+                continue;
+            }
+            let uvs = if side == 0 { &uv_first } else { &uv_second };
+            if uvs.len() < 2 {
+                continue;
+            }
+            let u_min = face_ref.u_range[0];
+            let lo = uvs.iter().map(|uv| uv[0]).fold(f64::INFINITY, f64::min);
+            let hi = uvs.iter().map(|uv| uv[0]).fold(f64::NEG_INFINITY, f64::max);
+            let first_k = ((lo - u_min) / period).ceil() as i64;
+            let last_k = ((hi - u_min) / period).floor() as i64;
+            for k in first_k..=last_k {
+                let target = u_min + k as f64 * period;
+                for index in 1..uvs.len() {
+                    let previous = uvs[index - 1][0];
+                    let current = uvs[index][0];
+                    if (previous - target) * (current - target) <= 0.0
+                        && (current - previous).abs() > 0.0
+                    {
+                        let ratio = ((target - previous) / (current - previous)).clamp(0.0, 1.0);
+                        let t_event = ((index - 1) as f64 + ratio) / (uvs.len() - 1) as f64;
+                        if t_event > 1e-9 && t_event < 1.0 - 1e-9 {
+                            seam_events.push(t_event);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        let first_point = points[0];
+        let last_point = *points.last().unwrap();
+        let index = self.sources.len();
+        self.sources.push(Source {
+            points,
+            params,
+            closed,
+            events: vec![
+                Event {
+                    t: 0.0,
+                    point: first_point,
+                },
+                Event {
+                    t: 1.0,
+                    point: last_point,
+                },
+            ],
+        });
+        self.source_index.insert(key, index);
+        for t_event in seam_events {
+            let point = self.sources[index].point_at(t_event);
+            self.add_event(index, t_event, point)?;
+        }
+        let cut_index = self.cuts.len();
+        self.cuts.push(Cut {
+            source: index,
+            uv: [uv_first, uv_second],
+            facets: facets.clone(),
+            pairs: pairs.to_vec(),
+            approximate: curve.approximate,
+            analytic: curve.analytic,
+        });
+        // 同一张面可能出现在多组面配里（球面被切成多片时），交线只挂一次，
+        // 否则同一片段会被重复构造，平面图出现多重边、装配边使用次数!=2。
+        let mut touched: Vec<usize> = Vec::new();
+        for (first_index, second_index) in pairs.iter().copied() {
+            for face_index in [first_index, second_index] {
+                if touched.contains(&face_index) {
+                    continue;
+                }
+                touched.push(face_index);
+                if !self.faces[face_index].cuts.contains(&cut_index) {
+                    self.faces[face_index].cuts.push(cut_index);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn build_events(&mut self) -> AdvResult<()> {
+        // 交点容差要覆盖两侧折线的弦高：折线在交点附近的最近距离约等于
+        // 弦高之和，取 tolerance 太紧会漏掉真实交点。
+        let tolerance = (self.options.tolerance * 10.0).max(self.options.chord_tolerance * 8.0);
+        let cut_count = self.cuts.len();
+        for cut_index in 0..cut_count {
+            let (source, pairs) = {
+                let cut = &self.cuts[cut_index];
+                (cut.source, cut.pairs.clone())
+            };
+            let mut events: Vec<(usize, f64, f64, Point3)> = Vec::new();
+            let mut face_list: Vec<usize> = Vec::new();
+            for (first_face, second_face) in &pairs {
+                for face_index in [*first_face, *second_face] {
+                    if !face_list.contains(&face_index) {
+                        face_list.push(face_index);
+                    }
+                }
+            }
+            for face_index in &face_list {
+                for edge_source in self.face_edge_sources(*face_index) {
+                    let hits = polyline_intersections(
+                        &self.sources[source].points,
+                        &self.sources[source].params,
+                        &self.sources[edge_source].points,
+                        &self.sources[edge_source].params,
+                        tolerance,
+                    );
+                    if hits.len() > 8 {
+                        return Err(AdvError::new(
+                            "boolean.curved-tangent",
+                            format!(
+                                "交线 {cut_index} 与面 {face_index} 的边界（source {edge_source}）\
+                                 有 {} 个交点，疑似重合/相切；M5.1 不做相切退化布尔",
+                                hits.len()
+                            ),
+                        ));
+                    }
+                    for (t_cut, t_edge, point) in hits {
+                        events.push((edge_source, t_cut, t_edge, point));
+                    }
+                }
+            }
+            // 交线端点落在面边界上（周期接缝/端盖常见）：显式补端点事件。
+            for &t_cut in &[0.0_f64, 1.0_f64] {
+                let point = self.sources[source].point_at(t_cut);
+                for face_index in &face_list {
+                    for edge_source in self.face_edge_sources(*face_index) {
+                        let (t_edge, distance) =
+                            nearest_on_source(&self.sources[edge_source], point);
+                        if distance <= tolerance {
+                            let canonical = self.sources[source].point_at(t_cut);
+                            events.push((edge_source, t_cut, t_edge, canonical));
+                        }
+                    }
+                }
+            }
+
+            for (edge_source, t_cut, t_edge, point) in events {
+                let point = self.snap_event_point(source, t_cut, edge_source, t_edge, point);
+                self.add_event(source, t_cut, point)?;
+                self.add_event(edge_source, t_edge, point)?;
+            }
+        }
+        // 共享同一张面的两条交线两两求交。
+        for left in 0..cut_count {
+            for right in (left + 1)..cut_count {
+                let share = {
+                    let a = &self.cuts[left];
+                    let b = &self.cuts[right];
+                    a.pairs.iter().any(|(first, second)| {
+                        b.pairs.iter().any(|(other_first, other_second)| {
+                            first == other_first
+                                || first == other_second
+                                || second == other_first
+                                || second == other_second
+                        })
+                    })
+                };
+                if !share {
+                    continue;
+                }
+                let (left_source, right_source) = (self.cuts[left].source, self.cuts[right].source);
+                if !boxes_overlap(
+                    source_bbox(&self.sources[left_source]),
+                    source_bbox(&self.sources[right_source]),
+                    tolerance,
+                ) {
+                    continue;
+                }
+                let hits = polyline_intersections(
+                    &self.sources[left_source].points,
+                    &self.sources[left_source].params,
+                    &self.sources[right_source].points,
+                    &self.sources[right_source].params,
+                    tolerance,
+                );
+                for (t_left, t_right, point) in hits {
+                    self.add_event(left_source, t_left, point)?;
+                    self.add_event(right_source, t_right, point)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// 交线-边交点的规范 3D 点：取两侧折线最近点之间的中点；若两侧都是
+    /// 「解析曲线采样」，再用两侧点平均。两侧事件用同一点，装配顶点才一致。
+    fn snap_event_point(
+        &self,
+        cut_source: usize,
+        t_cut: f64,
+        edge_source: usize,
+        t_edge: f64,
+        _hint: Point3,
+    ) -> Point3 {
+        let left = self.sources[cut_source].point_at(t_cut);
+        let right = self.sources[edge_source].point_at(t_edge);
+        lerp_point(left, right, 0.5)
+    }
+
+    fn face_edge_sources(&self, face_index: usize) -> Vec<usize> {
+        let face = &self.faces[face_index];
+        let mut unique: Vec<usize> = Vec::new();
+        for usage in &face.usages {
+            if !unique.contains(&usage.source) {
+                unique.push(usage.source);
+            }
+        }
+        unique
+    }
+
+    fn add_event(&mut self, source: usize, param: f64, point: Point3) -> AdvResult<()> {
+        let closed = self.sources[source].closed;
+        let mut param = param.clamp(0.0, 1.0);
+        if closed && param > 1.0 - 1e-9 {
+            param = 0.0;
+        }
+        let events = &mut self.sources[source].events;
+        if !events.iter().any(|event| (event.t - param).abs() <= 1e-9) {
+            events.push(Event { t: param, point });
+            events.sort_by(|left, right| left.t.total_cmp(&right.t));
+        }
+        Ok(())
+    }
+
+    /* ───────────── 面片与区域 ───────────── */
+
+    fn split_faces(&self, options: &CurvedBooleanOptions) -> AdvResult<Vec<FacePlan>> {
+        let mut plans = Vec::with_capacity(self.faces.len());
+        for face_index in 0..self.faces.len() {
+            plans.push(self.split_face(face_index, options)?);
+        }
+        Ok(plans)
+    }
+
+    fn split_face(&self, face_index: usize, options: &CurvedBooleanOptions) -> AdvResult<FacePlan> {
+        let face = &self.faces[face_index];
+        let mut pieces: Vec<Piece> = Vec::new();
+        for usage in &face.usages {
+            let source = &self.sources[usage.source];
+            for pair in source.events.windows(2) {
+                let (t0, t1) = (pair[0].t, pair[1].t);
+                if t1 - t0 <= 1e-12 {
+                    continue;
+                }
+                let uv = collect_uv(&usage.uv, &source.params, t0, t1);
+                if uv.len() < 2 || piece_degenerate(source, t0, t1, &uv, options) {
+                    continue;
+                }
+                pieces.push(Piece {
+                    source: usage.source,
+                    t0,
+                    t1,
+                    uv,
+                    node_a: 0,
+                    node_b: 0,
+                });
+            }
+        }
+        for cut_index in &face.cuts {
+            let cut = &self.cuts[*cut_index];
+            let side = if cut.facets[0].contains(&face_index) {
+                0
+            } else {
+                1
+            };
+            let other_side = 1 - side;
+            let other_facets = cut.facets[other_side].clone();
+            let source = &self.sources[cut.source];
+            for pair in source.events.windows(2) {
+                let (t0, t1) = (pair[0].t, pair[1].t);
+                if t1 - t0 <= 1e-12 {
+                    continue;
+                }
+                let Some(uv) = align_piece_uv(
+                    collect_uv(&cut.uv[side], &source.params, t0, t1),
+                    face,
+                    options,
+                )?
+                else {
+                    continue;
+                };
+                if uv.len() < 2 || piece_degenerate(source, t0, t1, &uv, options) {
+                    continue;
+                }
+                if !piece_inside_face(&uv, face, options.uv_tolerance) {
+                    continue;
+                }
+                // 交线片只有在**两张曲面各自的面域**内才是共享边界；只在
+                // 一侧面域内时它不改变另一侧的里外判定，保留会产生裸边。
+                // 同一曲面上可能有多张面（球切片），任一张包含即可。
+                let raw_other = collect_uv(&cut.uv[other_side], &source.params, t0, t1);
+                let mut other_ok = false;
+                for other_face in &other_facets {
+                    let other_face_ref = &self.faces[*other_face];
+                    if let Some(uv_other) =
+                        align_piece_uv(raw_other.clone(), other_face_ref, options)?
+                    {
+                        if piece_inside_face(&uv_other, other_face_ref, options.uv_tolerance) {
+                            other_ok = true;
+                            break;
+                        }
+                    }
+                }
+                if !other_ok {
+                    continue;
+                }
+                pieces.push(Piece {
+                    source: cut.source,
+                    t0,
+                    t1,
+                    uv,
+                    node_a: 0,
+                    node_b: 0,
+                });
+            }
+        }
+
+        let mut nodes: Vec<Node> = Vec::new();
+        for piece in pieces.iter_mut() {
+            let start = *piece.uv.first().unwrap();
+            let end = *piece.uv.last().unwrap();
+            let start_point = self.sources[piece.source].point_at(piece.t0);
+            let end_point = self.sources[piece.source].point_at(piece.t1);
+            piece.node_a = push_node(&mut nodes, start, start_point, face, options);
+            piece.node_b = push_node(&mut nodes, end, end_point, face, options);
+        }
+
+        let regions = trace_regions(&nodes, &pieces, face, options)?;
+
+        Ok(FacePlan {
+            face: face_index,
+            nodes,
+            pieces,
+            regions,
+        })
+    }
+
+    /* ───────────── 选择 ───────────── */
+
+    fn select(
+        &self,
+        plans: &[FacePlan],
+        op: BooleanOp,
+        options: &CurvedBooleanOptions,
+    ) -> AdvResult<Vec<KeptRegion>> {
+        let mut kept: Vec<KeptRegion> = Vec::new();
+        for (plan_index, plan) in plans.iter().enumerate() {
+            let face = &self.faces[plan.face];
+            let mut projector = Projector::new(face.surface.clone())?;
+            let other = &self.classifiers[1 - face.solid.index()];
+            for (region_index, region) in plan.regions.iter().enumerate() {
+                let point = projector.eval(region.sample)?;
+                let partials = projector.derivatives(region.sample)?;
+                let normal = partials.du.cross(partials.dv).normalized().ok_or_else(|| {
+                    AdvError::new(
+                        "boolean.curved-normal",
+                        format!("面 {} 在区域采样点处法向退化", plan.face),
+                    )
+                })? * face.orientation;
+                let offset = options.classification_offset;
+                let outside = other.contains(point + normal * offset, options.tolerance);
+                let inside = other.contains(point - normal * offset, options.tolerance);
+                let (Some(outside), Some(inside)) = (outside, inside) else {
+                    return Err(AdvError::new(
+                        "boolean.curved-classify",
+                        format!(
+                            "区域分类失败（面 {}，UV 采样点 {:?} 两侧射线都落在边界附近）；\
+                             可调 classification_offset",
+                            plan.face, region.sample
+                        ),
+                    ));
+                };
+
+                let keep = match (face.solid, op) {
+                    (SolidId::First, BooleanOp::Union) => !outside,
+                    (SolidId::First, BooleanOp::Intersection) => inside,
+                    (SolidId::First, BooleanOp::Difference) => !inside,
+                    (SolidId::Second, BooleanOp::Union) => !outside,
+                    (SolidId::Second, BooleanOp::Intersection) => inside,
+                    (SolidId::Second, BooleanOp::Difference) => outside && inside,
+                };
+                if !keep {
+                    continue;
+                }
+                let reversed =
+                    face.reversed ^ (face.solid == SolidId::Second && op == BooleanOp::Difference);
+                kept.push(KeptRegion {
+                    plan: plan_index,
+                    region: region_index,
+                    face: plan.face,
+                    reversed,
+                });
+            }
+        }
+        Ok(kept)
+    }
+}
+
+/* ───────────────────────── 平面图追踪 ───────────────────────── */
+
+fn placement_of(uv: Uv, face: &AnalysisFace, options: &CurvedBooleanOptions) -> i64 {
+    let Some(period) = face.period_u else {
+        return 0;
+    };
+    if period <= 0.0 {
+        return 0;
+    }
+    let turns = (uv[0] - face.u_range[0]) / period;
+    let tolerance = options.uv_tolerance / period;
+    let rounded = turns.round();
+    if (turns - rounded).abs() <= tolerance.max(1e-6) {
+        rounded as i64
+    } else {
+        0
+    }
+}
+
+fn push_node(
+    nodes: &mut Vec<Node>,
+    uv: Uv,
+    point: Point3,
+    face: &AnalysisFace,
+    options: &CurvedBooleanOptions,
+) -> usize {
+    let placement = placement_of(uv, face, options);
+    let weld = options.tolerance * 10.0;
+    for (index, existing) in nodes.iter().enumerate() {
+        if existing.placement == placement && existing.point.distance_to(point) <= weld {
+            return index;
+        }
+    }
+    nodes.push(Node {
+        uv,
+        point,
+        placement,
+    });
+    nodes.len() - 1
+}
+
+fn trace_regions(
+    nodes: &[Node],
+    pieces: &[Piece],
+    face: &AnalysisFace,
+    options: &CurvedBooleanOptions,
+) -> AdvResult<Vec<Region>> {
+    if pieces.is_empty() {
+        return Err(AdvError::new(
+            "boolean.curved-region",
+            format!(
+                "面 {}（{}）没有可用片段；交线可能与面域不相交",
+                face.input,
+                face.surface.kind()
+            ),
+        ));
+    }
+    let mut outgoing: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
+    let mut half_edges: Vec<(usize, bool)> = Vec::with_capacity(pieces.len() * 2);
+    for (index, piece) in pieces.iter().enumerate() {
+        let forward = half_edges.len();
+        half_edges.push((index, true));
+        half_edges.push((index, false));
+        outgoing[piece.node_a].push(forward);
+        outgoing[piece.node_b].push(forward + 1);
+    }
+    let mut angle_of: Vec<f64> = vec![0.0; half_edges.len()];
+    for (half, &(piece_index, forward)) in half_edges.iter().enumerate() {
+        angle_of[half] = piece_outgoing_angle(&pieces[piece_index], forward);
+    }
+    for list in outgoing.iter_mut() {
+        list.sort_by(|left, right| angle_of[*left].total_cmp(&angle_of[*right]));
+    }
+    let mut position: Vec<usize> = vec![0; half_edges.len()];
+    for list in &outgoing {
+        for (slot, half) in list.iter().enumerate() {
+            position[*half] = slot;
+        }
+    }
+    let next_of = |half: usize| -> usize {
+        let (piece_index, forward) = half_edges[half];
+        let piece = &pieces[piece_index];
+        let end_node = if forward { piece.node_b } else { piece.node_a };
+        let twin = if forward { half + 1 } else { half - 1 };
+        let list = &outgoing[end_node];
+        if list.len() <= 1 {
+            return twin;
+        }
+        let slot = position[twin];
+        list[(slot + list.len() - 1) % list.len()]
+    };
+    let mut visited = vec![false; half_edges.len()];
+    let mut cycles: Vec<Vec<usize>> = Vec::new();
+    for start in 0..half_edges.len() {
+        if visited[start] {
+            continue;
+        }
+        let mut cycle: Vec<usize> = Vec::new();
+        let mut current = start;
+        let mut guard = 0usize;
+        loop {
+            if visited[current] {
+                break;
+            }
+            visited[current] = true;
+            cycle.push(current);
+            current = next_of(current);
+            guard += 1;
+            if current == start || guard > half_edges.len() + 2 {
+                break;
+            }
+        }
+        if current == start && !cycle.is_empty() {
+            cycles.push(cycle);
+        }
+    }
+    struct Cycle {
+        half_edges: Vec<usize>,
+        polygon: Vec<Uv>,
+        area: f64,
+        left_sample: Option<Uv>,
+    }
+    let mut traced: Vec<Cycle> = Vec::new();
+    for cycle in &cycles {
+        let polygon = cycle_polygon(&half_edges, pieces, cycle);
+        if polygon.len() < 3 {
+            continue;
+        }
+        let area = signed_area(&polygon);
+        if area.abs() <= 1e-14 {
+            continue;
+        }
+        let left_sample = side_sample(&half_edges, pieces, cycle, &polygon, area > 0.0);
+        traced.push(Cycle {
+            half_edges: cycle.clone(),
+            polygon,
+            area,
+            left_sample,
+        });
+    }
+
+    let positive: Vec<usize> = (0..traced.len())
+        .filter(|index| traced[*index].area > 0.0)
+        .collect();
+    let negative: Vec<usize> = (0..traced.len())
+        .filter(|index| traced[*index].area < 0.0)
+        .collect();
+    if positive.is_empty() {
+        return Err(AdvError::new(
+            "boolean.curved-region",
+            format!(
+                "面 {}（{}）追踪不到正面积区域；片段可能没有闭合（交线不在面内）",
+                face.input,
+                face.surface.kind()
+            ),
+        ));
+    }
+    // 洞归属：负环的**左侧**采样点（有界区域一侧）落在某个正环内，且面积
+    // 严格更小。反向同一段边界（无切割面时）的外环也满足“包含”，但面积相等，
+    // 用相对 epsilon 排除，避免浮点误差把外环误挂成洞。
+    let mut hole_owner: Vec<Option<usize>> = vec![None; traced.len()];
+    for &hole in &negative {
+        let hole_area = traced[hole].area.abs();
+        let Some(sample) = traced[hole].left_sample else {
+            continue;
+        };
+        let mut best: Option<(usize, f64)> = None;
+        for &outer in &positive {
+            if traced[outer].area <= hole_area * (1.0 + 1e-9) {
+                continue;
+            }
+            if point_in_polygon(sample, &traced[outer].polygon)
+                && best
+                    .map(|(_, best_area)| traced[outer].area < best_area)
+                    .unwrap_or(true)
+            {
+                best = Some((outer, traced[outer].area));
+            }
+        }
+        if let Some((outer, _)) = best {
+            hole_owner[hole] = Some(outer);
+        }
+    }
+
+    let mut regions: Vec<Region> = Vec::new();
+    for &outer in &positive {
+        let Some(sample) = traced[outer].left_sample else {
+            continue;
+        };
+        let holes: Vec<Vec<(usize, bool)>> = negative
+            .iter()
+            .filter(|hole| hole_owner[**hole] == Some(outer))
+            .map(|hole| cycle_to_pieces(&half_edges, &traced[*hole].half_edges))
+            .collect();
+        regions.push(Region {
+            outer: cycle_to_pieces(&half_edges, &traced[outer].half_edges),
+            holes,
+            sample,
+        });
+    }
+
+    // 区域必须落在面域内（周期面把采样点平移进面域）。
+    let mut filtered: Vec<Region> = Vec::new();
+    for region in regions {
+        let mut sample = region.sample;
+        if let Some(period) = face.period_u {
+            let center = 0.5 * (face.u_range[0] + face.u_range[1]);
+            sample[0] = unwrap_near(sample[0], center, period);
+        }
+        match polygon_contains(&face.loop_uv, sample, options.uv_tolerance * 10.0) {
+            Some(false) => {}
+            _ => filtered.push(region),
+        }
+    }
+    if filtered.is_empty() {
+        return Err(AdvError::new(
+            "boolean.curved-region",
+            format!(
+                "面 {}（{}）的区域都不在面域内；交线可能与面域不相交",
+                face.input,
+                face.surface.kind()
+            ),
+        ));
+    }
+    Ok(filtered)
+}
+
+/// 环的有向边界内侧/外侧采样点：`left = true` 取左法向（有界面一侧）。
+fn side_sample(
+    half_edges: &[(usize, bool)],
+    pieces: &[Piece],
+    cycle: &[usize],
+    polygon: &[Uv],
+    want_inside: bool,
+) -> Option<Uv> {
+    let (u_min, u_max, v_min, v_max) = polygon_extent(polygon);
+    let epsilon = (((u_max - u_min).max(v_max - v_min)) * 1e-4).max(1e-12);
+    for &half in cycle {
+        let (piece_index, forward) = half_edges[half];
+        let piece = &pieces[piece_index];
+        let points: Vec<Uv> = if forward {
+            piece.uv.clone()
+        } else {
+            piece.uv.iter().rev().copied().collect()
+        };
+        for pair in points.windows(2) {
+            let (start, end) = (pair[0], pair[1]);
+            let du = end[0] - start[0];
+            let dv = end[1] - start[1];
+            let length = (du * du + dv * dv).sqrt();
+            if length <= 0.0 {
+                continue;
+            }
+            let middle = [(start[0] + end[0]) * 0.5, (start[1] + end[1]) * 0.5];
+            let left_normal = [-dv / length, du / length];
+            let candidate = [
+                middle[0] + left_normal[0] * epsilon,
+                middle[1] + left_normal[1] * epsilon,
+            ];
+            // 正环：左法向在环内；负环（洞/外环反向）左法向在环外。按期望
+            // 语义接受，避免在第一个片段就失败后把整个大环扫一遍（O(n²)）。
+            if point_in_polygon(candidate, polygon) == want_inside {
+                return Some(candidate);
+            }
+        }
+    }
+    let center = centroid(polygon);
+    point_in_polygon(center, polygon).then_some(center)
+}
+
+fn cycle_to_pieces(half_edges: &[(usize, bool)], cycle: &[usize]) -> Vec<(usize, bool)> {
+    cycle.iter().map(|half| half_edges[*half]).collect()
+}
+
+fn cycle_polygon(half_edges: &[(usize, bool)], pieces: &[Piece], cycle: &[usize]) -> Vec<Uv> {
+    let mut polygon: Vec<Uv> = Vec::new();
+    for &half in cycle {
+        let (piece_index, forward) = half_edges[half];
+        let piece = &pieces[piece_index];
+        let mut chain: Vec<Uv> = if forward {
+            piece.uv.clone()
+        } else {
+            piece.uv.iter().rev().copied().collect()
+        };
+        if let (Some(last), Some(first)) = (polygon.last().copied(), chain.first().copied()) {
+            if uv_distance(last, first) <= 1e-12 {
+                chain.remove(0);
+            }
+        }
+        polygon.extend(chain);
+    }
+    polygon
+}
+
+fn piece_outgoing_angle(piece: &Piece, forward: bool) -> f64 {
+    let points: Vec<Uv> = if forward {
+        piece.uv.clone()
+    } else {
+        piece.uv.iter().rev().copied().collect()
+    };
+    let start = points[0];
+    for point in points.iter().skip(1) {
+        let du = point[0] - start[0];
+        let dv = point[1] - start[1];
+        if du * du + dv * dv > 1e-24 {
+            return dv.atan2(du);
+        }
+    }
+    let first = *piece.uv.first().unwrap();
+    let last = *piece.uv.last().unwrap();
+    let angle = (last[1] - first[1]).atan2(last[0] - first[0]);
+    if forward {
+        angle
+    } else {
+        angle + std::f64::consts::PI
+    }
+}
+
+fn centroid(polygon: &[Uv]) -> Uv {
+    if polygon.is_empty() {
+        return [0.0, 0.0];
+    }
+    let mut sum = [0.0, 0.0];
+    for uv in polygon {
+        sum[0] += uv[0];
+        sum[1] += uv[1];
+    }
+    let count = polygon.len() as f64;
+    [sum[0] / count, sum[1] / count]
+}
+
+fn polygon_ranges(polygon: &[Uv]) -> ([f64; 2], [f64; 2]) {
+    let mut u = [f64::INFINITY, f64::NEG_INFINITY];
+    let mut v = [f64::INFINITY, f64::NEG_INFINITY];
+    for uv in polygon {
+        u[0] = u[0].min(uv[0]);
+        u[1] = u[1].max(uv[0]);
+        v[0] = v[0].min(uv[1]);
+        v[1] = v[1].max(uv[1]);
+    }
+    (u, v)
+}
+
+fn polygon_extent(polygon: &[Uv]) -> (f64, f64, f64, f64) {
+    let (u, v) = polygon_ranges(polygon);
+    (u[0], u[1], v[0], v[1])
+}
+
+/* ───────────────────────── 装配 ───────────────────────── */
+
+fn assemble(
+    analysis: &Analysis,
+    plans: &[FacePlan],
+    kept: &[KeptRegion],
+    options: &CurvedBooleanOptions,
+) -> AdvResult<Assembled> {
+    let mut builder = OutputBuilder::new(options.tolerance);
+    for kept_region in kept {
+        let plan = &plans[kept_region.plan];
+        let region = &plan.regions[kept_region.region];
+        let mut loops: Vec<OutLoop> = Vec::new();
+        loops.push(OutLoop {
+            kind: LoopKind::Outer,
+            pieces: region.outer.clone(),
+        });
+        for hole in &region.holes {
+            loops.push(OutLoop {
+                kind: LoopKind::Inner,
+                pieces: hole.clone(),
+            });
+        }
+        builder.add_face(analysis, plan, kept_region.reversed, &loops)?;
+    }
+    builder.finish(options)
+}
+
+struct OutputBuilder {
+    tolerance: f64,
+    surfaces: Vec<Surface>,
+    vertices: Vec<Point3>,
+    curves: Vec<Curve>,
+    edges: Vec<Edge>,
+    edge_map: HashMap<(usize, u64, u64), usize>,
+    edge_uses: Vec<usize>,
+    edge_faces: Vec<Vec<(usize, bool)>>,
+    trims: Vec<Trim>,
+    loops: Vec<Loop>,
+    faces: Vec<Face>,
+    attributes: Vec<geom_core::brep::FaceAttributes>,
+    warnings: Vec<String>,
+}
+
+impl OutputBuilder {
+    fn new(tolerance: f64) -> Self {
+        Self {
+            tolerance,
+            surfaces: Vec::new(),
+            vertices: Vec::new(),
+            curves: Vec::new(),
+            edges: Vec::new(),
+            edge_map: HashMap::new(),
+            edge_uses: Vec::new(),
+            edge_faces: Vec::new(),
+            trims: Vec::new(),
+            loops: Vec::new(),
+            faces: Vec::new(),
+            attributes: Vec::new(),
+            warnings: Vec::new(),
+        }
+    }
+
+    fn add_face(
+        &mut self,
+        analysis: &Analysis,
+        plan: &FacePlan,
+        reversed: bool,
+        loops: &[OutLoop],
+    ) -> AdvResult<()> {
+        let face = &analysis.faces[plan.face];
+        let surface_index = match self.surfaces.iter().position(|s| *s == face.surface) {
+            Some(index) => index,
+            None => {
+                self.surfaces.push(face.surface.clone());
+                self.surfaces.len() - 1
+            }
+        };
+        let mut loop_indices: Vec<usize> = Vec::with_capacity(loops.len());
+        for out_loop in loops {
+            let mut trim_indices: Vec<usize> = Vec::with_capacity(out_loop.pieces.len());
+            for &(piece_index, forward) in &out_loop.pieces {
+                let piece = &plan.pieces[piece_index];
+                let trim = self.add_piece_trim(analysis, plan.face, piece, forward)?;
+                trim_indices.push(trim);
+            }
+            if trim_indices.is_empty() {
+                continue;
+            }
+            let loop_index = self.loops.len();
+            self.loops.push(Loop {
+                kind: out_loop.kind,
+                trims: trim_indices,
+            });
+            loop_indices.push(loop_index);
+        }
+        if loop_indices.is_empty() {
+            return Ok(());
+        }
+        self.faces.push(Face {
+            surface: surface_index,
+            loops: loop_indices,
+            reversed,
+        });
+        self.attributes
+            .push(geom_core::brep::FaceAttributes::default());
+        Ok(())
+    }
+
+    fn add_piece_trim(
+        &mut self,
+        analysis: &Analysis,
+        face_index: usize,
+        piece: &Piece,
+        forward: bool,
+    ) -> AdvResult<usize> {
+        let source = &analysis.sources[piece.source];
+        let key = (
+            piece.source,
+            (piece.t0 * 1e12).round() as u64,
+            (piece.t1 * 1e12).round() as u64,
+        );
+        let edge_index = match self.edge_map.get(&key).copied() {
+            Some(index) => index,
+            None => {
+                let points = source.range_points(piece.t0, piece.t1);
+                if points.len() < 2 {
+                    return Err(AdvError::new(
+                        "boolean.curved-edge",
+                        "片段采样少于 2 点，无法建边",
+                    ));
+                }
+                let closed = points[0].approx_eq(*points.last().unwrap(), self.tolerance * 10.0);
+                let curve_index = self.curves.len();
+                self.curves.push(Curve::Polyline(PolylineCurve {
+                    reversed: false,
+                    points: points.clone(),
+                    closed,
+                }));
+                let start = self.weld_vertex(points[0]);
+                let end = self.weld_vertex(*points.last().unwrap());
+                let edge_index = self.edges.len();
+                self.edges.push(Edge {
+                    curve: curve_index,
+                    vertex_start: Some(start),
+                    vertex_end: Some(end),
+                    tolerance: self.tolerance * 10.0,
+                    domain: None,
+                });
+                self.edge_map.insert(key, edge_index);
+                self.edge_uses.push(0);
+                self.edge_faces.push(Vec::new());
+                edge_index
+            }
+        };
+        self.edge_uses[edge_index] += 1;
+        self.edge_faces[edge_index].push((face_index, forward));
+        let mut uv: Vec<Uv> = piece.uv.clone();
+        if !forward {
+            uv.reverse();
+        }
+        let closed = uv
+            .first()
+            .zip(uv.last())
+            .map(|(first, last)| uv_distance(*first, *last) <= self.tolerance * 10.0)
+            .unwrap_or(false);
+        let curve_2d = self.curves.len();
+        self.curves.push(Curve::Polyline(PolylineCurve {
+            reversed: false,
+            points: uv.iter().map(|p| Point3::new(p[0], p[1], 0.0)).collect(),
+            closed,
+        }));
+        let curve_3d = self.edges[edge_index].curve;
+        self.trims.push(Trim {
+            curve_2d: Some(curve_2d),
+            curve_3d: Some(curve_3d),
+            edge: Some(edge_index),
+            reversed: !forward,
+            tolerance: self.tolerance * 10.0,
+            start: None,
+            end: None,
+        });
+        Ok(self.trims.len() - 1)
+    }
+
+    fn weld_vertex(&mut self, point: Point3) -> usize {
+        let tolerance = self.tolerance * 10.0;
+        for (index, existing) in self.vertices.iter().enumerate() {
+            if existing.distance_to(point) <= tolerance {
+                return index;
+            }
+        }
+        self.vertices.push(point);
+        self.vertices.len() - 1
+    }
+
+    fn finish(&mut self, options: &CurvedBooleanOptions) -> AdvResult<Assembled> {
+        let naked_edges = self.edge_uses.iter().filter(|uses| **uses != 2).count();
+        if naked_edges != 0 && options.strict {
+            return Err(AdvError::new(
+                "boolean.curved-non-manifold",
+                format!(
+                    "装配后 {naked_edges} 条边使用次数 != 2（结果不水密）；\
+                     输入可能有相切/重合面，或交线未在面域内闭合"
+                ),
+            ));
+        }
+        let mut brep = Brep::new(self.tolerance.max(1e-9));
+        brep.surfaces = std::mem::take(&mut self.surfaces);
+        brep.curves = std::mem::take(&mut self.curves);
+        brep.trims = std::mem::take(&mut self.trims);
+        brep.loops = std::mem::take(&mut self.loops);
+        brep.faces = std::mem::take(&mut self.faces);
+        brep.edges = std::mem::take(&mut self.edges);
+        brep.vertices = std::mem::take(&mut self.vertices)
+            .into_iter()
+            .map(|point| Vertex {
+                point,
+                tolerance: self.tolerance * 10.0,
+            })
+            .collect();
+        brep.face_attributes = std::mem::take(&mut self.attributes);
+        if !brep.faces.is_empty() {
+            brep.shells = connected_shells(&brep, naked_edges == 0);
+            brep.flags.closed = brep.shells.iter().all(|shell| shell.closed);
+            brep.flags.solid = brep.flags.closed;
+            brep.flags.topology_complete = true;
+            brep.validate().map_err(|errors| {
+                AdvError::new(
+                    "boolean.curved-invalid",
+                    format!("装配结果未通过 Brep::validate：{errors}"),
+                )
+            })?;
+            if naked_edges != 0 {
+                self.warnings
+                    .push(format!("非严格模式：{naked_edges} 条边使用次数 != 2"));
+            }
+        }
+        Ok(Assembled {
+            brep,
+            naked_edges,
+            warnings: std::mem::take(&mut self.warnings),
+        })
+    }
+}
+
+/* ───────────────────────── 分类器 ───────────────────────── */
+
+#[derive(Clone)]
+struct SolidClassifier {
+    bbox: Box3,
+    faces: Vec<ClassifierFace>,
+}
+
+#[derive(Clone)]
+struct ClassifierFace {
+    surface: Surface,
+    region: Vec<Uv>,
+    period_u: Option<f64>,
+    u_range: [f64; 2],
+    v_range: [f64; 2],
+    uv_scale: f64,
+}
+
+impl SolidClassifier {
+    fn empty() -> Self {
+        Self {
+            bbox: Box3::new(Point3::ORIGIN, Point3::ORIGIN),
+            faces: Vec::new(),
+        }
+    }
+
+    fn from_faces(faces: &[AnalysisFace], solid: SolidId) -> Self {
+        let mut points: Vec<Point3> = Vec::new();
+        let mut classifier_faces: Vec<ClassifierFace> = Vec::new();
+        for face in faces.iter().filter(|face| face.solid == solid) {
+            points.push(face.bbox.min);
+            points.push(face.bbox.max);
+            let mut uv_scale: f64 = 1.0;
+            for uv in &face.loop_uv {
+                uv_scale = uv_scale.max(uv[0].abs()).max(uv[1].abs());
+            }
+            classifier_faces.push(ClassifierFace {
+                surface: face.surface.clone(),
+                region: face.loop_uv.clone(),
+                period_u: face.period_u,
+                u_range: face.u_range,
+                v_range: face.v_range,
+                uv_scale,
+            });
+        }
+        Self {
+            bbox: Box3::from_points(&points).unwrap_or(Box3::new(Point3::ORIGIN, Point3::ORIGIN)),
+            faces: classifier_faces,
+        }
+    }
+
+    fn contains(&self, point: Point3, tolerance: f64) -> Option<bool> {
+        if self.faces.is_empty() {
+            return Some(false);
+        }
+        let margin = tolerance * 10.0;
+        if point.x < self.bbox.min.x - margin
+            || point.x > self.bbox.max.x + margin
+            || point.y < self.bbox.min.y - margin
+            || point.y > self.bbox.max.y + margin
+            || point.z < self.bbox.min.z - margin
+            || point.z > self.bbox.max.z + margin
+        {
+            return Some(false);
+        }
+        for raw in RAY_DIRECTIONS {
+            let direction = Vec3::new(raw[0], raw[1], raw[2]).normalized()?;
+            if let Some(inside) = self.ray_parity(point, direction, tolerance) {
+                return Some(inside);
+            }
+        }
+        None
+    }
+
+    fn ray_parity(&self, point: Point3, direction: Vec3, tolerance: f64) -> Option<bool> {
+        let mut crossings = 0usize;
+        for face in &self.faces {
+            let uv_tolerance = face.uv_scale * 1e-9;
+            match &face.surface {
+                Surface::Plane(plane) => {
+                    let denominator = direction.dot(plane.normal);
+                    if denominator.abs() <= 1e-12 {
+                        continue;
+                    }
+                    let t = (plane.origin - point).dot(plane.normal) / denominator;
+                    if t <= tolerance * 10.0 {
+                        continue;
+                    }
+                    let uv = plane_uv(plane, point + direction * t);
+                    match face.region_test(uv, uv_tolerance) {
+                        Some(true) => crossings += 1,
+                        Some(false) => {}
+                        None => return None,
+                    }
+                }
+                Surface::Cylinder(cylinder) => {
+                    let axis = cylinder.axis.normalized()?;
+                    let x_axis = cylinder.x_axis.normalized()?;
+                    let y_axis = axis.cross(x_axis);
+                    let relative = point - cylinder.origin;
+                    let radial = relative - axis * relative.dot(axis);
+                    let direction_radial = direction - axis * direction.dot(axis);
+                    let a = direction_radial.length_squared();
+                    if a <= 1e-28 {
+                        continue;
+                    }
+                    let b = 2.0 * radial.dot(direction_radial);
+                    let c = radial.length_squared() - cylinder.radius * cylinder.radius;
+                    let discriminant = b * b - 4.0 * a * c;
+                    if discriminant < 0.0 {
+                        continue;
+                    }
+                    let root = discriminant.sqrt();
+                    for t in [(-b - root) / (2.0 * a), (-b + root) / (2.0 * a)] {
+                        if t <= tolerance * 10.0 {
+                            continue;
+                        }
+                        let local = point + direction * t - cylinder.origin;
+                        let v = local.dot(axis);
+                        let radial_hit = local - axis * v;
+                        let u = radial_hit.dot(y_axis).atan2(radial_hit.dot(x_axis));
+                        let uv = [u.rem_euclid(std::f64::consts::TAU), v];
+                        match face.region_test(uv, uv_tolerance) {
+                            Some(true) => crossings += 1,
+                            Some(false) => {}
+                            None => return None,
+                        }
+                    }
+                }
+                Surface::Sphere(sphere) => {
+                    let relative = point - sphere.center;
+                    let a = direction.length_squared();
+                    let b = 2.0 * relative.dot(direction);
+                    let c = relative.length_squared() - sphere.radius * sphere.radius;
+                    let discriminant = b * b - 4.0 * a * c;
+                    if discriminant < 0.0 {
+                        continue;
+                    }
+                    let root = discriminant.sqrt();
+                    for t in [(-b - root) / (2.0 * a), (-b + root) / (2.0 * a)] {
+                        if t <= tolerance * 10.0 {
+                            continue;
+                        }
+                        let local = point + direction * t - sphere.center;
+                        let v = (local.z / sphere.radius).clamp(-1.0, 1.0).asin();
+                        let u = local.y.atan2(local.x).rem_euclid(std::f64::consts::TAU);
+                        match face.region_test([u, v], uv_tolerance) {
+                            Some(true) => crossings += 1,
+                            Some(false) => {}
+                            None => return None,
+                        }
+                    }
+                }
+                Surface::Nurbs(_) => {
+                    let length = self.bbox.size().length() * 4.0 + 1.0;
+                    let curve = Curve::Polyline(PolylineCurve {
+                        reversed: false,
+                        points: vec![point, point + direction * length],
+                        closed: false,
+                    });
+                    let options = geom_nurbs::IntersectOptions {
+                        tolerance: tolerance.max(1e-9),
+                        ..geom_nurbs::IntersectOptions::default()
+                    };
+                    let hits = match intersect_curve_surface(&curve, &face.surface, &options) {
+                        Ok(hits) => hits,
+                        Err(_) => return None,
+                    };
+                    for hit in hits {
+                        if hit.t * length <= tolerance * 10.0 {
+                            continue;
+                        }
+                        match face.region_test([hit.u, hit.v], uv_tolerance) {
+                            Some(true) => crossings += 1,
+                            Some(false) => {}
+                            None => return None,
+                        }
+                    }
+                }
+                _ => return None,
+            }
+        }
+        Some(crossings % 2 == 1)
+    }
+}
+
+impl ClassifierFace {
+    fn region_test(&self, uv: Uv, tolerance: f64) -> Option<bool> {
+        let mut uv = uv;
+        if let Some(period) = self.period_u {
+            let center = 0.5 * (self.u_range[0] + self.u_range[1]);
+            uv[0] = unwrap_near(uv[0], center, period);
+        }
+        if uv[1] < self.v_range[0] - tolerance * 10.0 || uv[1] > self.v_range[1] + tolerance * 10.0
+        {
+            return Some(false);
+        }
+        polygon_contains(&self.region, uv, tolerance)
+    }
+}
+
+fn polygon_contains(polygon: &[Uv], point: Uv, tolerance: f64) -> Option<bool> {
+    if polygon.len() < 3 {
+        return Some(false);
+    }
+    for index in 0..polygon.len() {
+        let next = (index + 1) % polygon.len();
+        if distance_point_segment(point, polygon[index], polygon[next]) <= tolerance {
+            return None;
+        }
+    }
+    Some(point_in_polygon(point, polygon))
+}
+
+const RAY_DIRECTIONS: [[f64; 3]; 3] = [
+    [
+        0.267_261_241_912_424_4,
+        0.534_522_483_824_848_8,
+        0.801_783_725_737_273_2,
+    ],
+    [
+        0.534_522_483_824_848_8,
+        -0.267_261_241_912_424_4,
+        0.801_783_725_737_273_2,
+    ],
+    [
+        0.801_783_725_737_273_2,
+        0.267_261_241_912_424_4,
+        -0.534_522_483_824_848_8,
+    ],
+];
+
+/* ───────────────────────── 曲面投影 ───────────────────────── */
+
+/// 曲面 `(u, v)` 反解器（解析优先，NURBS 走 Newton）。
+struct Projector {
+    surface: Surface,
+    domain: Option<([f64; 2], [f64; 2])>,
+    period_u: Option<f64>,
+    u_origin: Option<f64>,
+    last: Option<Uv>,
+    /// NURBS 反解允许的 3D 残差（`None` = 严格 1e-9·scale）。
+    residual_tolerance: Option<f64>,
+}
+
+impl Projector {
+    fn new(surface: Surface) -> AdvResult<Self> {
+        let domain = surface.natural_domain();
+        let period_u = detect_period_u(&surface, domain)?;
+        let u_origin = domain.map(|(u, _)| u[0]);
+        Ok(Self {
+            surface,
+            domain,
+            period_u,
+            u_origin,
+            last: None,
+            residual_tolerance: None,
+        })
+    }
+
+    /// 允许多大 3D 残差（用于质量属性：输出边界是折线，顶点可能偏离曲面
+    /// 一个弦高，不能按 1e-9 严格要求）。
+    fn new_with_residual(surface: Surface, residual_tolerance: f64) -> AdvResult<Self> {
+        let mut projector = Self::new(surface)?;
+        projector.residual_tolerance = Some(residual_tolerance.max(1e-12));
+        Ok(projector)
+    }
+
+    fn project(&mut self, point: Point3, seed: Option<Uv>) -> AdvResult<Uv> {
+        let seed = seed.or(self.last);
+        let uv = match &self.surface {
+            Surface::Plane(plane) => plane_uv(plane, point),
+            Surface::Cylinder(cylinder) => {
+                let axis = cylinder
+                    .axis
+                    .normalized()
+                    .ok_or_else(|| AdvError::new("boolean.curved-surface", "圆柱轴退化"))?;
+                let x_axis = cylinder
+                    .x_axis
+                    .normalized()
+                    .ok_or_else(|| AdvError::new("boolean.curved-surface", "圆柱 x 轴退化"))?;
+                let y_axis = axis.cross(x_axis);
+                let relative = point - cylinder.origin;
+                let v = relative.dot(axis);
+                let radial = relative - axis * v;
+                let u = radial.dot(y_axis).atan2(radial.dot(x_axis));
+                [u.rem_euclid(std::f64::consts::TAU), v]
+            }
+            Surface::Sphere(sphere) => {
+                let relative = point - sphere.center;
+                let v = (relative.z / sphere.radius).clamp(-1.0, 1.0).asin();
+                let radial = (relative.x * relative.x + relative.y * relative.y).sqrt();
+                if radial <= sphere.radius * 1e-9 {
+                    // 极点：经度无定义，沿用上一个采样点的 u（子午线在极点等 u）。
+                    let u = seed
+                        .or(self.last)
+                        .map(|previous| previous[0])
+                        .unwrap_or(0.0);
+                    [u, v]
+                } else {
+                    let u = relative
+                        .y
+                        .atan2(relative.x)
+                        .rem_euclid(std::f64::consts::TAU);
+                    [u, v]
+                }
+            }
+            Surface::Nurbs(nurbs) => {
+                let domain = self.domain.ok_or_else(|| {
+                    AdvError::new(
+                        "boolean.curved-surface",
+                        "NURBS 曲面没有有限参数域，无法反解 UV",
+                    )
+                })?;
+                nurbs_uv(
+                    &self.surface,
+                    nurbs,
+                    point,
+                    seed,
+                    domain,
+                    self.residual_tolerance,
+                )?
+            }
+            _ => {
+                return Err(AdvError::new(
+                    "boolean.curved-unsupported-surface",
+                    format!("曲面类型 {} 不支持", self.surface.kind()),
+                ))
+            }
+        };
+        self.last = Some(uv);
+        Ok(uv)
+    }
+
+    fn eval(&mut self, uv: Uv) -> AdvResult<Point3> {
+        let uv = self.wrap(uv);
+        evaluate_surface(&self.surface, uv[0], uv[1]).map_err(AdvError::from)
+    }
+
+    fn derivatives(&mut self, uv: Uv) -> AdvResult<geom_nurbs::SurfacePartials> {
+        let uv = self.wrap(uv);
+        surface_derivatives(&self.surface, uv[0], uv[1]).map_err(AdvError::from)
+    }
+
+    fn wrap(&self, uv: Uv) -> Uv {
+        match self.period_u {
+            Some(period) if period > 0.0 => {
+                let origin = self.u_origin.unwrap_or(0.0);
+                [origin + (uv[0] - origin).rem_euclid(period), uv[1]]
+            }
+            _ => uv,
+        }
+    }
+}
+
+fn detect_period_u(
+    surface: &Surface,
+    domain: Option<([f64; 2], [f64; 2])>,
+) -> AdvResult<Option<f64>> {
+    let (periodic, _) = surface.periodic();
+    let Some((u, v)) = domain else {
+        return Ok(None);
+    };
+    if !u[0].is_finite() || !u[1].is_finite() || u[1] <= u[0] {
+        return Ok(None);
+    }
+    if periodic {
+        return Ok(Some(u[1] - u[0]));
+    }
+    if !matches!(surface, Surface::Nurbs(_)) {
+        return Ok(None);
+    }
+    // NURBS：几何闭合但未标 periodic 时也按周期处理。
+    for fraction in [0.0, 0.25, 0.5, 0.75, 1.0] {
+        let v_value = v[0] + (v[1] - v[0]) * fraction;
+        let left = evaluate_surface(surface, u[0], v_value)?;
+        let right = evaluate_surface(surface, u[1], v_value)?;
+        if left.distance_to(right) > 1e-7 {
+            return Ok(None);
+        }
+    }
+    Ok(Some(u[1] - u[0]))
+}
+
+fn plane_uv(plane: &geom_core::surface::PlaneSurface, point: Point3) -> Uv {
+    let direction = point - plane.origin;
+    let x_axis = plane.x_axis;
+    let y_axis = plane.y_axis();
+    let xx = x_axis.dot(x_axis);
+    let xy = x_axis.dot(y_axis);
+    let yy = y_axis.dot(y_axis);
+    let determinant = xx * yy - xy * xy;
+    let bx = direction.dot(x_axis);
+    let by = direction.dot(y_axis);
+    if determinant.abs() <= 1e-300 {
+        return [bx, by];
+    }
+    [
+        (bx * yy - by * xy) / determinant,
+        (xx * by - xy * bx) / determinant,
+    ]
+}
+
+fn nurbs_uv(
+    surface: &Surface,
+    nurbs: &geom_core::surface::NurbsSurface,
+    point: Point3,
+    seed: Option<Uv>,
+    domain: ([f64; 2], [f64; 2]),
+    residual_tolerance: Option<f64>,
+) -> AdvResult<Uv> {
+    let _ = nurbs;
+    if let Some(seed) = seed {
+        if let Ok(uv) = nurbs_newton(surface, point, seed, domain, residual_tolerance) {
+            return Ok(uv);
+        }
+    }
+    // 温启动失败（典型：点落在周期接缝附近，上一点的参数在另一侧）：
+    // 用网格播种重来一次。
+    nurbs_newton(
+        surface,
+        point,
+        nurbs_grid_seed(surface, point, domain)?,
+        domain,
+        residual_tolerance,
+    )
+}
+
+fn nurbs_grid_seed(
+    surface: &Surface,
+    point: Point3,
+    domain: ([f64; 2], [f64; 2]),
+) -> AdvResult<Uv> {
+    let (u_domain, v_domain) = domain;
+    let mut best = (f64::INFINITY, [u_domain[0], v_domain[0]]);
+    for i in 0..=6 {
+        for j in 0..=6 {
+            let u = u_domain[0] + (u_domain[1] - u_domain[0]) * i as f64 / 6.0;
+            let v = v_domain[0] + (v_domain[1] - v_domain[0]) * j as f64 / 6.0;
+            let sample = evaluate_surface(surface, u, v)?;
+            let distance = sample.distance_to(point);
+            if distance < best.0 {
+                best = (distance, [u, v]);
+            }
+        }
+    }
+    Ok(best.1)
+}
+
+fn nurbs_newton(
+    surface: &Surface,
+    point: Point3,
+    seed: Uv,
+    domain: ([f64; 2], [f64; 2]),
+    residual_tolerance: Option<f64>,
+) -> AdvResult<Uv> {
+    let (u_domain, v_domain) = domain;
+    let scale = ((u_domain[1] - u_domain[0])
+        .abs()
+        .max((v_domain[1] - v_domain[0]).abs()))
+    .max(1.0);
+    let residual_tolerance = residual_tolerance.unwrap_or(1e-9 * scale);
+    let mut uv = seed;
+    for _ in 0..48 {
+        let partials = surface_derivatives(surface, uv[0], uv[1])?;
+        let residual = partials.point - point;
+        if residual.length() <= residual_tolerance {
+            return Ok(uv);
+        }
+        let a = partials.du.dot(partials.du);
+        let b = partials.du.dot(partials.dv);
+        let c = partials.dv.dot(partials.dv);
+        let determinant = a * c - b * b;
+        if determinant.abs() <= 1e-28 {
+            break;
+        }
+        let d = -partials.du.dot(residual);
+        let e = -partials.dv.dot(residual);
+        let delta_u = (d * c - b * e) / determinant;
+        let delta_v = (a * e - b * d) / determinant;
+        let mut next = [uv[0] + delta_u, uv[1] + delta_v];
+        next[0] = next[0].clamp(u_domain[0], u_domain[1]);
+        next[1] = next[1].clamp(v_domain[0], v_domain[1]);
+        let movement = (next[0] - uv[0]).abs() + (next[1] - uv[1]).abs();
+        uv = next;
+        if movement <= 1e-15 * scale {
+            break;
+        }
+    }
+    let residual = evaluate_surface(surface, uv[0], uv[1])?.distance_to(point);
+    if residual > residual_tolerance * 100.0 {
+        return Err(AdvError::new(
+            "boolean.curved-project",
+            format!("NURBS 曲面反解不收敛（残差 {residual}，点 {point}）"),
+        ));
+    }
+    Ok(uv)
+}
+
+/* ───────────────────────── 几何工具 ───────────────────────── */
+
+fn solid_name(solid: SolidId) -> &'static str {
+    match solid {
+        SolidId::First => "A（first）",
+        SolidId::Second => "B（second）",
+    }
+}
+
+fn check_surface(surface: &Surface, solid: SolidId, face: usize) -> AdvResult<()> {
+    match surface {
+        Surface::Plane(_) | Surface::Cylinder(_) | Surface::Sphere(_) | Surface::Nurbs(_) => Ok(()),
+        other => Err(AdvError::new(
+            "boolean.curved-unsupported-surface",
+            format!(
+                "{} faces[{face}] 是 {} 曲面；M5.1 支持 plane/cylinder/sphere/NURBS",
+                solid_name(solid),
+                other.kind()
+            ),
+        )),
+    }
+}
+
+/// 只统计**被面环引用**的 trim 对应边的使用次数：孤立 trim（面被删掉但
+/// trims 表还留着）不算，避免把开放壳误判成闭合。
+fn edge_uses_from_faces(brep: &Brep) -> Vec<usize> {
+    let mut uses = vec![0usize; brep.edges.len()];
+    for face in &brep.faces {
+        for loop_index in &face.loops {
+            let Some(loop_) = brep.loops.get(*loop_index) else {
+                continue;
+            };
+            for trim_index in &loop_.trims {
+                if let Some(edge) = brep.trims.get(*trim_index).and_then(|trim| trim.edge) {
+                    if let Some(slot) = uses.get_mut(edge) {
+                        *slot += 1;
+                    }
+                }
+            }
+        }
+    }
+    uses
+}
+
+fn check_input_solid(brep: &Brep, label: &str) -> AdvResult<()> {
+    if brep.faces.is_empty() {
+        return Err(AdvError::new(
+            "boolean.curved-empty",
+            format!("{label} 没有面"),
+        ));
+    }
+    // 带孔面（内环）先于「闭合性」检查：内环输入通常也会让边使用次数异常，
+    // 但真正的原因是 M5.1 不支持带孔面，错误码要给对。
+    for (index, face) in brep.faces.iter().enumerate() {
+        if face.loops.len() <= 1 {
+            continue;
+        }
+        let has_inner = face
+            .loops
+            .iter()
+            .filter_map(|loop_index| brep.loops.get(*loop_index))
+            .any(|loop_| loop_.kind == LoopKind::Inner);
+        if has_inner || face.loops.len() > 1 {
+            return Err(AdvError::new(
+                "boolean.curved-holes",
+                format!(
+                    "{label} faces[{index}] 有内环/多环（带孔面）；M5.1 输入只支持单个 outer 环"
+                ),
+            ));
+        }
+    }
+    if brep.edges.is_empty() || brep.vertices.is_empty() {
+        return Err(AdvError::new(
+            "boolean.curved-open",
+            format!("{label} 没有 edges/vertices（缺完整拓扑），不是封闭实体"),
+        ));
+    }
+    let uses = edge_uses_from_faces(brep);
+    let naked = uses.iter().filter(|count| **count != 2).count();
+    if naked != 0 {
+        return Err(AdvError::new(
+            "boolean.curved-open",
+            format!(
+                "{label} 有 {naked} 条边使用次数 != 2（开壳/非流形输入）；\
+                 M5.1 只接受封闭实体（naked_edges=0）"
+            ),
+        ));
+    }
+    if !brep.tolerance.is_finite() || brep.tolerance <= 0.0 {
+        return Err(AdvError::new(
+            "boolean.curved-tolerance",
+            format!("{label} 的 Brep 容差非法：{}", brep.tolerance),
+        ));
+    }
+    Ok(())
+}
+
+fn boxes_overlap(a: Box3, b: Box3, margin: f64) -> bool {
+    a.min.x <= b.max.x + margin
+        && b.min.x <= a.max.x + margin
+        && a.min.y <= b.max.y + margin
+        && b.min.y <= a.max.y + margin
+        && a.min.z <= b.max.z + margin
+        && b.min.z <= a.max.z + margin
+}
+
+fn source_bbox(source: &Source) -> Box3 {
+    Box3::from_points(&source.points).unwrap_or(Box3::new(Point3::ORIGIN, Point3::ORIGIN))
+}
+
+fn uv_distance(a: Uv, b: Uv) -> f64 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt()
+}
+
+fn lerp_point(a: Point3, b: Point3, t: f64) -> Point3 {
+    Point3::new(
+        a.x + (b.x - a.x) * t,
+        a.y + (b.y - a.y) * t,
+        a.z + (b.z - a.z) * t,
+    )
+}
+
+/// 把周期参数 `value` 平移到 `range` 内（多个候选时取最接近原值者）。
+fn align_into_range(value: f64, range: [f64; 2], period: f64) -> f64 {
+    if period <= 0.0 || !range[0].is_finite() || !range[1].is_finite() {
+        return value;
+    }
+    let tolerance = period * 1e-6;
+    let mut best: Option<(f64, f64)> = None;
+    for turns in -3..=3 {
+        let candidate = value + turns as f64 * period;
+        if candidate >= range[0] - tolerance && candidate <= range[1] + tolerance {
+            let deviation = (candidate - value).abs();
+            if best
+                .map(|(_, best_deviation)| deviation < best_deviation)
+                .unwrap_or(true)
+            {
+                best = Some((candidate, deviation));
+            }
+        }
+    }
+    best.map(|(candidate, _)| candidate).unwrap_or(value)
+}
+
+/// 把 `value` 平移到离 `reference` 最近的等价角（相差 `period` 的整数倍）。
+fn unwrap_near(value: f64, reference: f64, period: f64) -> f64 {
+    if period <= 0.0 {
+        return value;
+    }
+    value + ((reference - value) / period).round() * period
+}
+
+fn sample_curve_directed(
+    curve: &Curve,
+    domain: [f64; 2],
+    tolerance: f64,
+) -> AdvResult<(Vec<f64>, Vec<Point3>)> {
+    let tolerance = tolerance.max(1e-12);
+    let start = geom_nurbs::evaluate_any(curve, domain[0]).map_err(AdvError::from)?;
+    let end = geom_nurbs::evaluate_any(curve, domain[1]).map_err(AdvError::from)?;
+    let mut output: Vec<(f64, Point3)> = vec![(domain[0], start)];
+    let mut budget = 8192usize;
+    subdivide_curve(
+        curve,
+        domain[0],
+        start,
+        domain[1],
+        end,
+        tolerance,
+        0,
+        &mut budget,
+        &mut output,
+    )?;
+    let span = domain[1] - domain[0];
+    let params = output
+        .iter()
+        .map(|(param, _)| (param - domain[0]) / span)
+        .collect();
+    let points = output.into_iter().map(|(_, point)| point).collect();
+    Ok((params, points))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn subdivide_curve(
+    curve: &Curve,
+    t0: f64,
+    p0: Point3,
+    t1: f64,
+    p1: Point3,
+    tolerance: f64,
+    depth: usize,
+    budget: &mut usize,
+    output: &mut Vec<(f64, Point3)>,
+) -> AdvResult<()> {
+    let middle = 0.5 * (t0 + t1);
+    let pm = geom_nurbs::evaluate_any(curve, middle).map_err(AdvError::from)?;
+    let chord_middle = lerp_point(p0, p1, 0.5);
+    let deviation = pm.distance_to(chord_middle);
+    if deviation <= tolerance || depth >= 20 || *budget == 0 {
+        output.push((t1, p1));
+        return Ok(());
+    }
+    *budget -= 1;
+    subdivide_curve(
+        curve,
+        t0,
+        p0,
+        middle,
+        pm,
+        tolerance,
+        depth + 1,
+        budget,
+        output,
+    )?;
+    subdivide_curve(
+        curve,
+        middle,
+        pm,
+        t1,
+        p1,
+        tolerance,
+        depth + 1,
+        budget,
+        output,
+    )
+}
+
+/// 两条 3D 折线的交点：返回 `(参数A, 参数B, 交点)`。
+fn polyline_intersections(
+    points_a: &[Point3],
+    params_a: &[f64],
+    points_b: &[Point3],
+    params_b: &[f64],
+    tolerance: f64,
+) -> Vec<(f64, f64, Point3)> {
+    let mut output: Vec<(f64, f64, Point3)> = Vec::new();
+    if points_a.len() < 2 || points_b.len() < 2 {
+        return output;
+    }
+    for i in 0..points_a.len() - 1 {
+        let a0 = points_a[i];
+        let a1 = points_a[i + 1];
+        let a_min = Point3::new(a0.x.min(a1.x), a0.y.min(a1.y), a0.z.min(a1.z));
+        let a_max = Point3::new(a0.x.max(a1.x), a0.y.max(a1.y), a0.z.max(a1.z));
+        for j in 0..points_b.len() - 1 {
+            let b0 = points_b[j];
+            let b1 = points_b[j + 1];
+            let b_min = Point3::new(b0.x.min(b1.x), b0.y.min(b1.y), b0.z.min(b1.z));
+            let b_max = Point3::new(b0.x.max(b1.x), b0.y.max(b1.y), b0.z.max(b1.z));
+            if a_max.x + tolerance < b_min.x
+                || a_min.x - tolerance > b_max.x
+                || a_max.y + tolerance < b_min.y
+                || a_min.y - tolerance > b_max.y
+                || a_max.z + tolerance < b_min.z
+                || a_min.z - tolerance > b_max.z
+            {
+                continue;
+            }
+            let (s, t, point, distance) = segment_closest(a0, a1, b0, b1);
+            if distance > tolerance {
+                continue;
+            }
+            let ta = params_a[i] + (params_a[i + 1] - params_a[i]) * s;
+            let tb = params_b[j] + (params_b[j + 1] - params_b[j]) * t;
+            if output
+                .iter()
+                .any(|(existing_a, _, _)| (existing_a - ta).abs() <= 1e-9)
+            {
+                continue;
+            }
+            output.push((ta, tb, point));
+        }
+    }
+    output
+}
+
+/// 线段-线段最近点（返回参数 s, t、最近点、距离）。
+fn segment_closest(a0: Point3, a1: Point3, b0: Point3, b1: Point3) -> (f64, f64, Point3, f64) {
+    let u = a1 - a0;
+    let v = b1 - b0;
+    let w = a0 - b0;
+    let a = u.dot(u);
+    let b = u.dot(v);
+    let c = v.dot(v);
+    let d = u.dot(w);
+    let e = v.dot(w);
+    let denominator = a * c - b * b;
+    let mut s;
+    let mut t;
+    if denominator.abs() <= 1e-30 {
+        s = 0.0;
+        t = if c > 0.0 {
+            (e / c).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+    } else {
+        s = ((b * e - c * d) / denominator).clamp(0.0, 1.0);
+        t = ((a * e - b * d) / denominator).clamp(0.0, 1.0);
+    }
+    for _ in 0..3 {
+        let pa = a0 + u * s;
+        if c > 0.0 {
+            t = ((pa - b0).dot(v) / c).clamp(0.0, 1.0);
+        }
+        let pb = b0 + v * t;
+        if a > 0.0 {
+            s = ((pb - a0).dot(u) / a).clamp(0.0, 1.0);
+        }
+    }
+    let pa = a0 + u * s;
+    let pb = b0 + v * t;
+    (s, t, lerp_point(pa, pb, 0.5), pa.distance_to(pb))
+}
+
+fn nearest_on_source(source: &Source, point: Point3) -> (f64, f64) {
+    let mut best = (f64::INFINITY, 0.0);
+    for index in 0..source.points.len().saturating_sub(1) {
+        let (s, _t, _p, _distance) =
+            segment_closest(source.points[index], source.points[index + 1], point, point);
+        let closest = lerp_point(source.points[index], source.points[index + 1], s);
+        let actual = closest.distance_to(point);
+        if actual < best.0 {
+            best = (
+                actual,
+                source.params[index] + (source.params[index + 1] - source.params[index]) * s,
+            );
+        }
+    }
+    (best.1, best.0)
+}
+
+fn collect_uv(uvs: &[Uv], params: &[f64], t0: f64, t1: f64) -> Vec<Uv> {
+    if uvs.len() != params.len() || uvs.is_empty() {
+        return Vec::new();
+    }
+    let mut output: Vec<Uv> = vec![uv_interpolate(uvs, params, t0)];
+    for (index, &param) in params.iter().enumerate() {
+        if param > t0 + 1e-12 && param < t1 - 1e-12 {
+            output.push(uvs[index]);
+        }
+    }
+    output.push(uv_interpolate(uvs, params, t1));
+    output
+}
+
+fn uv_interpolate(uvs: &[Uv], params: &[f64], t: f64) -> Uv {
+    if uvs.len() != params.len() || uvs.is_empty() {
+        return [0.0, 0.0];
+    }
+    match params.binary_search_by(|value| value.total_cmp(&t)) {
+        Ok(index) => uvs[index],
+        Err(0) => uvs[0],
+        Err(index) if index >= uvs.len() => *uvs.last().unwrap(),
+        Err(index) => {
+            let t0 = params[index - 1];
+            let t1 = params[index];
+            let ratio = if t1 > t0 { (t - t0) / (t1 - t0) } else { 0.0 };
+            [
+                uvs[index - 1][0] + (uvs[index][0] - uvs[index - 1][0]) * ratio,
+                uvs[index - 1][1] + (uvs[index][1] - uvs[index - 1][1]) * ratio,
+            ]
+        }
+    }
+}
+
+/// UV 折线按长度一半处的点。
+fn polyline_midpoint(points: &[Uv]) -> Uv {
+    if points.len() < 2 {
+        return points.first().copied().unwrap_or([0.0, 0.0]);
+    }
+    let mut lengths: Vec<f64> = Vec::with_capacity(points.len() - 1);
+    let mut total = 0.0;
+    for pair in points.windows(2) {
+        let length = uv_distance(pair[0], pair[1]);
+        lengths.push(length);
+        total += length;
+    }
+    if total <= 0.0 {
+        return points[0];
+    }
+    let mut remaining = total * 0.5;
+    for (index, length) in lengths.iter().enumerate() {
+        if remaining <= *length {
+            let ratio = if *length > 0.0 {
+                remaining / length
+            } else {
+                0.0
+            };
+            return [
+                points[index][0] + (points[index + 1][0] - points[index][0]) * ratio,
+                points[index][1] + (points[index + 1][1] - points[index][1]) * ratio,
+            ];
+        }
+        remaining -= length;
+    }
+    *points.last().unwrap()
+}
+
+/// 片段退化：3D 弦长与 UV 尺寸都在容差内（重复事件产生的针状片）。
+fn piece_degenerate(
+    source: &Source,
+    t0: f64,
+    t1: f64,
+    uv: &[Uv],
+    options: &CurvedBooleanOptions,
+) -> bool {
+    if source.closed && t0 <= 1e-9 && t1 >= 1.0 - 1e-9 {
+        // 整条闭合边（例如端盖整圆）：首末点相同但并非退化。
+        return false;
+    }
+    let chord = source.point_at(t0).distance_to(source.point_at(t1));
+    let uv_span = uv_distance(uv[0], *uv.last().unwrap());
+    chord <= options.tolerance * 10.0 && uv_span <= options.uv_tolerance * 10.0
+}
+
+/// 把无界直线段延长到覆盖给定包围盒，并按直线参数**仿射**外推两面的 UV。
+///
+/// 直线同时落在两张解析曲面上时，`(u, v)` 沿直线参数仿射（平面仿射；
+/// 圆柱上的直线只能是母线或等 v 圆，也是仿射）——这里校验这一点，不满足时
+/// 显式报错，不做非线性外推。
+fn extend_line_uv(
+    points: &mut Vec<Point3>,
+    uv_first: &mut Vec<Uv>,
+    uv_second: &mut Vec<Uv>,
+    origin: Point3,
+    direction: Vec3,
+    boxes: &[Box3; 2],
+    uv_tolerance: f64,
+) -> AdvResult<()> {
+    if points.len() < 2 || uv_first.len() != points.len() || uv_second.len() != points.len() {
+        return Ok(());
+    }
+    let params: Vec<f64> = points
+        .iter()
+        .map(|point| (*point - origin).dot(direction))
+        .collect();
+    let (t_first, t_last) = (params[0], *params.last().unwrap());
+    if (t_last - t_first).abs() <= 1e-12 {
+        return Ok(());
+    }
+    // 校验 UV 沿参数仿射。
+    let check = |uvs: &[Uv]| -> bool {
+        let (u0, u1) = (uvs[0], *uvs.last().unwrap());
+        for (uv, &t) in uvs.iter().zip(params.iter()) {
+            let ratio = (t - t_first) / (t_last - t_first);
+            let predicted = [
+                u0[0] + (u1[0] - u0[0]) * ratio,
+                u0[1] + (u1[1] - u0[1]) * ratio,
+            ];
+            if uv_distance(predicted, *uv) > uv_tolerance * 100.0 {
+                return false;
+            }
+        }
+        true
+    };
+    if !check(uv_first) || !check(uv_second) {
+        return Err(AdvError::new(
+            "boolean.curved-line-uv",
+            "无界交线在曲面参数域内不是仿射的，无法安全延长；M5.1 不做非线性外推",
+        ));
+    }
+    let mut low = f64::INFINITY;
+    let mut high = f64::NEG_INFINITY;
+    for bbox in boxes {
+        for x in [bbox.min.x, bbox.max.x] {
+            for y in [bbox.min.y, bbox.max.y] {
+                for z in [bbox.min.z, bbox.max.z] {
+                    let t = (Point3::new(x, y, z) - origin).dot(direction);
+                    low = low.min(t);
+                    high = high.max(t);
+                }
+            }
+        }
+    }
+    if !low.is_finite() || !high.is_finite() || high <= low {
+        return Ok(());
+    }
+    let margin = (high - low) * 0.1 + 1e-6;
+    low -= margin;
+    high += margin;
+    let ratio_low = (low - t_first) / (t_last - t_first);
+    let ratio_high = (high - t_first) / (t_last - t_first);
+    let (u0, u1) = (uv_first[0], *uv_first.last().unwrap());
+    let (w0, w1) = (uv_second[0], *uv_second.last().unwrap());
+    let uv_low = [
+        u0[0] + (u1[0] - u0[0]) * ratio_low,
+        u0[1] + (u1[1] - u0[1]) * ratio_low,
+    ];
+    let uv_high = [
+        u0[0] + (u1[0] - u0[0]) * ratio_high,
+        u0[1] + (u1[1] - u0[1]) * ratio_high,
+    ];
+    let vw_low = [
+        w0[0] + (w1[0] - w0[0]) * ratio_low,
+        w0[1] + (w1[1] - w0[1]) * ratio_low,
+    ];
+    let vw_high = [
+        w0[0] + (w1[0] - w0[0]) * ratio_high,
+        w0[1] + (w1[1] - w0[1]) * ratio_high,
+    ];
+    *points = vec![origin + direction * low, origin + direction * high];
+    *uv_first = vec![uv_low, uv_high];
+    *uv_second = vec![vw_low, vw_high];
+    Ok(())
+}
+
+fn piece_inside_face(uv: &[Uv], face: &AnalysisFace, uv_tolerance: f64) -> bool {
+    // 折线长度中点（不是下标中点：两点的短片段下标中点就是端点）。
+    let mut middle = polyline_midpoint(uv);
+    if let Some(period) = face.period_u {
+        let center = 0.5 * (face.u_range[0] + face.u_range[1]);
+        middle[0] = unwrap_near(middle[0], center, period);
+    }
+    // 同时要求两个端点也在面域内（周期面平移后再判定）。
+    let mut endpoints_ok = true;
+    for uv in [uv[0], *uv.last().unwrap()] {
+        let mut uv = uv;
+        if let Some(period) = face.period_u {
+            let center = 0.5 * (face.u_range[0] + face.u_range[1]);
+            uv[0] = unwrap_near(uv[0], center, period);
+        }
+        if polygon_contains(&face.loop_uv, uv, uv_tolerance * 10.0) == Some(false) {
+            endpoints_ok = false;
+        }
+    }
+    endpoints_ok && polygon_contains(&face.loop_uv, middle, uv_tolerance * 10.0).unwrap_or(false)
+}
+
+/// 把一段片段 UV 平移到面的参数区间：返回 `None` 表示该片段属于同曲面的
+/// 另一张面（周期方向只覆盖部分周期时）。
+fn align_piece_uv(
+    mut uv: Vec<Uv>,
+    face: &AnalysisFace,
+    options: &CurvedBooleanOptions,
+) -> AdvResult<Option<Vec<Uv>>> {
+    let Some(period) = face.period_u else {
+        return Ok(Some(uv));
+    };
+    if uv.is_empty() {
+        return Ok(None);
+    }
+    let mut min = f64::INFINITY;
+    let mut max = f64::NEG_INFINITY;
+    for point in &uv {
+        min = min.min(point[0]);
+        max = max.max(point[0]);
+    }
+    let span = max - min;
+    let tolerance = options.uv_tolerance * 100.0;
+    if span > period + tolerance {
+        return Err(AdvError::new(
+            "boolean.curved-seam",
+            format!(
+                "交线片段在周期方向跨度为 {span}（周期 {period}）；M5.1 显式不支持\
+                 跨接缝缠绕超过一周的交线"
+            ),
+        ));
+    }
+    let full_period = (face.u_range[1] - face.u_range[0]) >= period * (1.0 - 1e-6);
+    let center = 0.5 * (face.u_range[0] + face.u_range[1]);
+    let mut best: Option<(f64, f64)> = None;
+    for turns in -4..=4 {
+        let shift = turns as f64 * period;
+        if min + shift >= face.u_range[0] - tolerance && max + shift <= face.u_range[1] + tolerance
+        {
+            let distance = (0.5 * (min + max) + shift - center).abs();
+            if best
+                .map(|(_, best_distance)| distance < best_distance)
+                .unwrap_or(true)
+            {
+                best = Some((shift, distance));
+            }
+        }
+    }
+    match best {
+        Some((shift, _)) => {
+            for point in uv.iter_mut() {
+                point[0] += shift;
+            }
+            Ok(Some(uv))
+        }
+        None if full_period => Err(AdvError::new(
+            "boolean.curved-seam",
+            format!(
+                "交线片段 UV 跨度 [{min}, {max}] 无法平移进面域 u 区间 [{}, {}]；\
+                 交线可能越过周期接缝",
+                face.u_range[0], face.u_range[1]
+            ),
+        )),
+        None => Ok(None),
+    }
+}
+
+/* ───────────────────────── 质量属性 ───────────────────────── */
+
+/// 带 trim 的封闭 Brep 体积（散度定理 + UV 三角形 Gauss 积分）。
+pub fn trimmed_solid_volume(brep: &Brep, tolerance: f64) -> AdvResult<f64> {
+    Ok(measure_brep(brep, tolerance)?.volume.abs())
+}
+
+/// 带 trim 的封闭 Brep 表面积。
+pub fn trimmed_solid_area(brep: &Brep, tolerance: f64) -> AdvResult<f64> {
+    Ok(measure_brep(brep, tolerance)?.area)
+}
+
+struct Measure {
+    volume: f64,
+    area: f64,
+}
+
+fn measure_brep(brep: &Brep, tolerance: f64) -> AdvResult<Measure> {
+    if brep.faces.is_empty() {
+        return Err(AdvError::new("measure.empty", "Brep 没有面"));
+    }
+    if !tolerance.is_finite() || tolerance <= 0.0 {
+        return Err(AdvError::new(
+            "measure.tolerance",
+            format!("容差必须是有限正数，实际 {tolerance}"),
+        ));
+    }
+    let uses = edge_uses_from_faces(brep);
+    if uses.iter().any(|count| *count != 2) {
+        return Err(AdvError::new(
+            "measure.naked-edge",
+            "Brep 有裸边（edge 使用次数 != 2），不能做质量属性",
+        ));
+    }
+    let reference = brep_reference(brep);
+    let mut volume = 0.0;
+    let mut area = 0.0;
+    for (face_index, face) in brep.faces.iter().enumerate() {
+        let surface = brep.surfaces.get(face.surface).ok_or_else(|| {
+            AdvError::new(
+                "measure.surface",
+                format!("faces[{face_index}] 曲面索引越界"),
+            )
+        })?;
+        let mut projector =
+            Projector::new_with_residual(surface.clone(), (tolerance * 100.0).max(1e-6))?;
+        let mut polygons: Vec<(LoopKind, Vec<Uv>)> = Vec::new();
+        for loop_index in &face.loops {
+            let loop_ = brep.loops.get(*loop_index).ok_or_else(|| {
+                AdvError::new("measure.loop", format!("loops[{loop_index}] 越界"))
+            })?;
+            let polygon = measure_loop_polygon(brep, *loop_index, &mut projector)?;
+            if polygon.len() >= 3 {
+                polygons.push((loop_.kind, polygon));
+            }
+        }
+        if polygons.is_empty() {
+            continue;
+        }
+        let mut signed_uv_area = 0.0;
+        for (kind, polygon) in &polygons {
+            let sign = if *kind == LoopKind::Outer { 1.0 } else { -1.0 };
+            signed_uv_area += sign * signed_area(polygon).abs();
+        }
+        if signed_uv_area.abs() <= 1e-16 {
+            return Err(AdvError::new(
+                "measure.orientation",
+                format!("faces[{face_index}] 的 UV 环面积退化，无法定向"),
+            ));
+        }
+        let orientation = if face.reversed {
+            -signed_uv_area.signum()
+        } else {
+            signed_uv_area.signum()
+        };
+        match surface {
+            Surface::Plane(plane) => {
+                let cross = plane.x_axis.cross(plane.y_axis());
+                for (kind, polygon) in &polygons {
+                    let sign = if *kind == LoopKind::Outer { 1.0 } else { -1.0 };
+                    let uv_area = signed_area(polygon).abs();
+                    let face_area = uv_area * cross.length();
+                    area += sign * face_area;
+                    // (S − ref)·(Su × Sv) = (origin − ref)·cross（常数）。
+                    volume +=
+                        orientation * sign * (plane.origin - reference).dot(cross) * uv_area / 3.0;
+                }
+            }
+            Surface::Cylinder(cylinder) => {
+                let axis = cylinder
+                    .axis
+                    .normalized()
+                    .ok_or_else(|| AdvError::new("measure.surface", "圆柱轴退化"))?;
+                let x_axis = cylinder
+                    .x_axis
+                    .normalized()
+                    .ok_or_else(|| AdvError::new("measure.surface", "圆柱 x 轴退化"))?;
+                let y_axis = axis.cross(x_axis);
+                let origin = cylinder.origin;
+                let offset = origin - reference;
+                let a = offset.dot(x_axis);
+                let b = offset.dot(y_axis);
+                for (kind, polygon) in &polygons {
+                    let sign = if *kind == LoopKind::Outer { 1.0 } else { -1.0 };
+                    let (mut isot, mut icos) = trig_boundary_integrals(polygon);
+                    if signed_area(polygon) < 0.0 {
+                        // 上面按 CCW 归一化；CW 时 Green 积分整体反号。
+                        isot = -isot;
+                        icos = -icos;
+                    }
+                    let uv_area = signed_area(polygon).abs();
+                    area += sign * cylinder.radius * uv_area;
+                    let integral =
+                        cylinder.radius * (a * icos + b * isot + cylinder.radius * uv_area) / 3.0;
+                    volume += orientation * sign * integral;
+                }
+            }
+            Surface::Sphere(_) | Surface::Nurbs(_) => {
+                for (kind, polygon) in &polygons {
+                    let sign = if *kind == LoopKind::Outer { 1.0 } else { -1.0 };
+                    let loop_area =
+                        integrate_uv_polygon(&mut projector, polygon, Integrand::Area, reference)?;
+                    let loop_volume = integrate_uv_polygon(
+                        &mut projector,
+                        polygon,
+                        Integrand::Volume,
+                        reference,
+                    )?;
+                    area += sign * loop_area;
+                    volume += orientation * sign * loop_volume;
+                }
+            }
+            other => {
+                return Err(AdvError::new(
+                    "measure.unsupported",
+                    format!(
+                        "faces[{face_index}] 的曲面类型 {} 不支持质量属性",
+                        other.kind()
+                    ),
+                ))
+            }
+        }
+    }
+    Ok(Measure { volume, area })
+}
+
+/// 多边形面积质心（Shoelace 加权）。
+fn polygon_area_centroid(polygon: &[Uv]) -> Option<Uv> {
+    if polygon.len() < 3 {
+        return None;
+    }
+    let mut area = 0.0;
+    let mut cx = 0.0;
+    let mut cy = 0.0;
+    for index in 0..polygon.len() {
+        let current = polygon[index];
+        let next = polygon[(index + 1) % polygon.len()];
+        let cross = current[0] * next[1] - next[0] * current[1];
+        area += cross;
+        cx += (current[0] + next[0]) * cross;
+        cy += (current[1] + next[1]) * cross;
+    }
+    if area.abs() <= 1e-30 {
+        return None;
+    }
+    Some([cx / (3.0 * area), cy / (3.0 * area)])
+}
+
+/// 多边形三角化（面片求积用）。
+///
+/// 先试「面积质心扇形」：UV 环动辄上千点（圆弧/交线的折线近似），耳切的
+/// O(n²) 既慢又容易在共线点上退化；扇形 O(n) 且每个三角形都小、Gauss 更准。
+/// 校验：中心在多边形内、所有三角形同向、面积和等于多边形面积；不满足时
+/// 退回通用耳切。
+fn triangulate_region(polygon: &[Uv]) -> Vec<[Uv; 3]> {
+    if polygon.len() < 3 {
+        return Vec::new();
+    }
+    let signed = signed_area(polygon);
+    if signed.abs() > 1e-16 {
+        if let Some(center) = polygon_area_centroid(polygon) {
+            if point_in_polygon(center, polygon) {
+                let mut triangles: Vec<[Uv; 3]> = Vec::with_capacity(polygon.len());
+                let mut sum = 0.0;
+                let mut valid = true;
+                for index in 0..polygon.len() {
+                    let next = (index + 1) % polygon.len();
+                    let triangle = [center, polygon[index], polygon[next]];
+                    let area = signed_area(&triangle);
+                    if area.abs() <= 1e-18 {
+                        // 重复点/共线边：跳过，不影响覆盖。
+                        continue;
+                    }
+                    if area * signed <= 0.0 {
+                        valid = false;
+                        break;
+                    }
+                    sum += area;
+                    triangles.push(triangle);
+                }
+                if valid && (sum - signed).abs() <= signed.abs() * 1e-9 + 1e-18 {
+                    return triangles;
+                }
+            }
+        }
+    }
+
+    if polygon.len() > 200 {
+        // 大环（密度来自折线近似）：耳切 O(n³) 会卡死。做均匀抽稀到 <= 200 点
+        // 再耳切；抽稀损失由调用方按弦高控制（测量容差内）。
+        let step = (polygon.len() / 200).max(1);
+        let reduced: Vec<Uv> = polygon.iter().copied().step_by(step).collect();
+        if reduced.len() >= 3 {
+            return triangulate(&reduced, 1e-12);
+        }
+    }
+    triangulate(polygon, 1e-12)
+}
+
+/// 曲面在参数域内的 C0/C1 断线（NURBS 内部结点、解析曲面的脊线）。
+fn surface_break_lines(surface: &Surface) -> (Vec<f64>, Vec<f64>) {
+    match surface {
+        Surface::Nurbs(nurbs) => {
+            let mut u: Vec<f64> = nurbs.knots_u.to_vec();
+            let mut v: Vec<f64> = nurbs.knots_v.to_vec();
+            u.sort_by(|left, right| left.total_cmp(right));
+            v.sort_by(|left, right| left.total_cmp(right));
+            u.dedup();
+            v.dedup();
+            // 去掉两端（夹紧端不是内部断线）。
+            if u.len() > 2 {
+                u.remove(0);
+                u.pop();
+            } else {
+                u.clear();
+            }
+            if v.len() > 2 {
+                v.remove(0);
+                v.pop();
+            } else {
+                v.clear();
+            }
+            (u, v)
+        }
+        _ => (Vec::new(), Vec::new()),
+    }
+}
+
+/// 用参数线把 UV 多边形切成若干块（保持覆盖与方向）。
+fn split_polygon_by_surface_lines(polygon: &[Uv], surface: &Surface) -> Vec<Vec<Uv>> {
+    let (lines_u, lines_v) = surface_break_lines(surface);
+    let mut pieces: Vec<Vec<Uv>> = vec![polygon.to_vec()];
+    for line in lines_u {
+        pieces = split_pieces(pieces, 0, line);
+    }
+    for line in lines_v {
+        pieces = split_pieces(pieces, 1, line);
+    }
+    pieces
+        .into_iter()
+        .filter(|piece| piece.len() >= 3 && signed_area(piece).abs() > 1e-16)
+        .collect()
+}
+
+fn split_pieces(pieces: Vec<Vec<Uv>>, axis: usize, line: f64) -> Vec<Vec<Uv>> {
+    let mut output: Vec<Vec<Uv>> = Vec::with_capacity(pieces.len() * 2);
+    for piece in pieces {
+        let (low, high) = clip_polygon_by_line(&piece, axis, line);
+        if low.len() >= 3 && signed_area(&low).abs() > 1e-16 {
+            output.push(low);
+        }
+        if high.len() >= 3 && signed_area(&high).abs() > 1e-16 {
+            output.push(high);
+        }
+    }
+    output
+}
+
+/// 用 `x_axis = line` 的半平面把多边形一分为二（Sutherland–Hodgman）。
+fn clip_polygon_by_line(polygon: &[Uv], axis: usize, line: f64) -> (Vec<Uv>, Vec<Uv>) {
+    let inside_low = |point: Uv| point[axis] <= line;
+    let mut low: Vec<Uv> = Vec::with_capacity(polygon.len() + 2);
+    let mut high: Vec<Uv> = Vec::with_capacity(polygon.len() + 2);
+    for index in 0..polygon.len() {
+        let current = polygon[index];
+        let next = polygon[(index + 1) % polygon.len()];
+        let current_low = inside_low(current);
+        let next_low = inside_low(next);
+        if current_low {
+            low.push(current);
+        } else {
+            high.push(current);
+        }
+        if current_low != next_low {
+            let denominator = next[axis] - current[axis];
+            if denominator.abs() > 0.0 {
+                let ratio = (line - current[axis]) / denominator;
+                let point = [
+                    current[0] + (next[0] - current[0]) * ratio,
+                    current[1] + (next[1] - current[1]) * ratio,
+                ];
+                low.push(point);
+                high.push(point);
+            }
+        }
+    }
+    (low, high)
+}
+
+/// 非平面/圆柱面片的 UV「区域」积分（`loop` 有符号：外环 +、内环 − 由调用方处理）。
+fn integrate_uv_polygon_recursive(
+    projector: &mut Projector,
+    polygon: &[Uv],
+    integrand: Integrand,
+    reference: Point3,
+) -> AdvResult<f64> {
+    // 先在曲面 C0 参数线处把区域切开：有理/NURBS 曲面的结点处被积函数可能
+    // 跳变，切开后每个子多边形内部光滑，低阶 Gauss 才可靠。
+    let pieces = split_polygon_by_surface_lines(polygon, &projector.surface);
+    let mut total = 0.0;
+    for piece in &pieces {
+        let triangles = triangulate_region(piece);
+        for triangle in &triangles {
+            integrate_uv_triangle(projector, triangle, integrand, reference, 0, &mut total)?;
+        }
+    }
+
+    Ok(total)
+}
+
+/// 三角形 UV 子分求积：大三角形（参数跨度大）递归四分，避免低阶 Gauss 把
+/// 三角/有理参数化的高频部分积错。
+fn integrate_uv_triangle(
+    projector: &mut Projector,
+    triangle: &[Uv; 3],
+    integrand: Integrand,
+    reference: Point3,
+    depth: usize,
+    total: &mut f64,
+) -> AdvResult<()> {
+    let area = signed_area(triangle).abs();
+    if area <= 1e-16 {
+        return Ok(());
+    }
+    // 子分判据用**面积**而不是跨度：扇形三角化会产生「细长」三角形（跨度大、
+    // 面积小），按跨度分会把细长片无限四分（爆炸）。曲面的 C0 结点由调用方
+    // 先按参数线切分（见 [`split_polygon_by_lines`]），保证每个三角形内被积
+    // 函数光滑。
+    if area <= 0.0025 || depth >= 6 {
+        let value = integrate_uv_triangle_rule(projector, triangle, integrand, reference, area)?;
+        *total += value;
+        return Ok(());
+    }
+    // 三条边中点，一分为四。
+    let middle = |a: Uv, b: Uv| -> Uv { [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5] };
+    let m01 = middle(triangle[0], triangle[1]);
+    let m12 = middle(triangle[1], triangle[2]);
+    let m20 = middle(triangle[2], triangle[0]);
+    for sub in [
+        [triangle[0], m01, m20],
+        [m01, triangle[1], m12],
+        [m20, m12, triangle[2]],
+        [m01, m12, m20],
+    ] {
+        integrate_uv_triangle(projector, &sub, integrand, reference, depth + 1, total)?;
+    }
+    Ok(())
+}
+
+/// 三角形 7 点 Gauss（Dunavant 5 阶）。
+fn integrate_uv_triangle_rule(
+    projector: &mut Projector,
+    triangle: &[Uv; 3],
+    integrand: Integrand,
+    reference: Point3,
+    area: f64,
+) -> AdvResult<f64> {
+    {
+        const RULES: [[f64; 3]; 7] = [
+            [
+                0.333_333_333_333_333_3,
+                0.333_333_333_333_333_3,
+                0.333_333_333_333_333_3,
+            ],
+            [
+                0.059_715_871_647_634_5,
+                0.470_142_064_176_182_7,
+                0.470_142_064_176_182_7,
+            ],
+            [
+                0.470_142_064_176_182_7,
+                0.059_715_871_647_634_5,
+                0.470_142_064_176_182_7,
+            ],
+            [
+                0.470_142_064_176_182_7,
+                0.470_142_064_176_182_7,
+                0.059_715_871_647_634_5,
+            ],
+            [
+                0.797_426_985_353_087,
+                0.101_286_507_323_456,
+                0.101_286_507_323_456,
+            ],
+            [
+                0.101_286_507_323_456,
+                0.797_426_985_353_087,
+                0.101_286_507_323_456,
+            ],
+            [
+                0.101_286_507_323_456,
+                0.101_286_507_323_456,
+                0.797_426_985_353_087,
+            ],
+        ];
+        const WEIGHTS: [f64; 7] = [
+            0.225,
+            0.132_394_152_788_506,
+            0.132_394_152_788_506,
+            0.132_394_152_788_506,
+            0.125_939_180_544_827,
+            0.125_939_180_544_827,
+            0.125_939_180_544_827,
+        ];
+        let mut total = 0.0;
+        for (rule, weight) in RULES.iter().zip(WEIGHTS.iter()) {
+            let u = triangle[0][0] * rule[0] + triangle[1][0] * rule[1] + triangle[2][0] * rule[2];
+            let v = triangle[0][1] * rule[0] + triangle[1][1] * rule[1] + triangle[2][1] * rule[2];
+            let partials = projector.derivatives([u, v])?;
+            let normal = partials.du.cross(partials.dv);
+            match integrand {
+                Integrand::Area => total += normal.length() * weight * area,
+                Integrand::Volume => {
+                    total += (partials.point - reference).dot(normal) * weight * area / 3.0
+                }
+            }
+        }
+        Ok(total)
+    }
+}
+
+/// 圆柱参数平面上的 Green 积分：
+/// `∫∫ cos u dA = ∮ sin u dv`、`∫∫ sin u dA = −∮ cos u dv`（多边形按 CCW 传入）。
+fn trig_boundary_integrals(polygon: &[Uv]) -> (f64, f64) {
+    let mut integral_sin = 0.0;
+    let mut integral_cos = 0.0;
+    for index in 0..polygon.len() {
+        let current = polygon[index];
+        let next = polygon[(index + 1) % polygon.len()];
+        let du = next[0] - current[0];
+        let dv = next[1] - current[1];
+        if dv == 0.0 {
+            continue;
+        }
+        let (sin_term, cos_term) = if du.abs() > 1e-12 {
+            (
+                (current[0].cos() - next[0].cos()) / du,
+                (next[0].sin() - current[0].sin()) / du,
+            )
+        } else {
+            (current[0].sin(), current[0].cos())
+        };
+        integral_sin += dv * sin_term;
+        integral_cos += dv * cos_term;
+    }
+    // ∫∫ sin u dA = −∮ cos u dv；返回 (∫∫ sin, ∫∫ cos)。
+    (-integral_cos, integral_sin)
+}
+
+#[derive(Clone, Copy)]
+enum Integrand {
+    Area,
+    Volume,
+}
+
+fn measure_loop_polygon(
+    brep: &Brep,
+    loop_index: usize,
+    projector: &mut Projector,
+) -> AdvResult<Vec<Uv>> {
+    let loop_ = brep
+        .loops
+        .get(loop_index)
+        .ok_or_else(|| AdvError::new("measure.loop", format!("loops[{loop_index}] 越界")))?;
+    let mut polygon: Vec<Uv> = Vec::new();
+    let mut previous_end: Option<Uv> = None;
+    for trim_index in &loop_.trims {
+        let trim = brep
+            .trims
+            .get(*trim_index)
+            .ok_or_else(|| AdvError::new("measure.trim", format!("trims[{trim_index}] 越界")))?;
+        let curve = trim
+            .curve_3d
+            .and_then(|index| brep.curves.get(index))
+            .ok_or_else(|| {
+                AdvError::new("measure.trim", format!("trim {trim_index} 没有 curve3d"))
+            })?;
+        let domain = curve.natural_domain().ok_or_else(|| {
+            AdvError::new("measure.trim", format!("trim {trim_index} 曲线域非法"))
+        })?;
+        // 折线曲线直接取顶点（自适应采样折线只会给两个端点）；其它曲线按
+        // 弦高采样。弦高与质量属性目标精度挂钩，不做 1e-9 级过采样。
+        let mut points: Vec<Point3> = match curve {
+            Curve::Polyline(polyline) => {
+                let mut points = polyline.points.clone();
+                if trim.reversed {
+                    points.reverse();
+                }
+                points
+            }
+            _ => {
+                let (_params, mut points) =
+                    sample_curve_directed(curve, domain, (brep.tolerance * 50.0).max(1e-6))?;
+                if trim.reversed {
+                    points.reverse();
+                }
+                points
+            }
+        };
+        let _ = &mut points;
+        let mut chain: Vec<Uv> = Vec::with_capacity(points.len());
+        for point in &points {
+            let mut uv = projector.project(*point, None)?;
+            if let Some(last) = chain.last() {
+                if let Some(period) = projector.period_u {
+                    uv[0] = unwrap_near(uv[0], last[0], period);
+                }
+            } else if let (Some(previous), Some(period)) = (previous_end, projector.period_u) {
+                uv[0] = unwrap_near(uv[0], previous[0], period);
+            }
+            chain.push(uv);
+        }
+        // 极点（球 v=±π/2）处经度无定义：首/末采样沿用相邻点的 u（同分析阶段）。
+        if let Some(period) = projector.period_u {
+            let limit = period * 0.25;
+            let count = chain.len();
+            if count >= 2 {
+                if (chain[0][0] - chain[1][0]).abs() > limit {
+                    chain[0][0] = chain[1][0];
+                }
+                if (chain[count - 1][0] - chain[count - 2][0]).abs() > limit {
+                    chain[count - 1][0] = chain[count - 2][0];
+                }
+            }
+        }
+        if let (Some(last), Some(first)) = (polygon.last().copied(), chain.first().copied()) {
+            if uv_distance(last, first) <= brep.tolerance * 10.0 {
+                chain.remove(0);
+            }
+        }
+        previous_end = chain.last().copied();
+        polygon.extend(chain);
+    }
+    if polygon.len() >= 2 {
+        let first = polygon[0];
+        let last = *polygon.last().unwrap();
+        if uv_distance(first, last) <= brep.tolerance * 10.0 {
+            polygon.pop();
+        }
+    }
+    Ok(polygon)
+}
+
+fn integrate_uv_polygon(
+    projector: &mut Projector,
+    polygon: &[Uv],
+    integrand: Integrand,
+    reference: Point3,
+) -> AdvResult<f64> {
+    if polygon.len() < 3 {
+        return Ok(0.0);
+    }
+    integrate_uv_polygon_recursive(projector, polygon, integrand, reference)
+}
+
+fn brep_reference(brep: &Brep) -> Point3 {
+    let mut points: Vec<Point3> = brep.vertices.iter().map(|vertex| vertex.point).collect();
+    if points.is_empty() {
+        for curve in &brep.curves {
+            if let (Some(start), Some(end)) = (curve.natural_start(), curve.natural_end()) {
+                points.push(start);
+                points.push(end);
+            }
+        }
+    }
+    Box3::from_points(&points)
+        .map(Box3::center)
+        .unwrap_or(Point3::ORIGIN)
+}
+
+/* ───────────────────────── shell 分组 ───────────────────────── */
+
+fn connected_shells(brep: &Brep, all_closed: bool) -> Vec<Shell> {
+    let mut parent: Vec<usize> = (0..brep.faces.len()).collect();
+    let mut edge_first: HashMap<usize, usize> = HashMap::new();
+    for (face_index, face) in brep.faces.iter().enumerate() {
+        for loop_index in &face.loops {
+            let Some(loop_) = brep.loops.get(*loop_index) else {
+                continue;
+            };
+            for trim_index in &loop_.trims {
+                let Some(trim) = brep.trims.get(*trim_index) else {
+                    continue;
+                };
+                let Some(edge) = trim.edge else {
+                    continue;
+                };
+                match edge_first.get(&edge) {
+                    Some(other) => union_find(&mut parent, *other, face_index),
+                    None => {
+                        edge_first.insert(edge, face_index);
+                    }
+                }
+            }
+        }
+    }
+    let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
+    for face in 0..brep.faces.len() {
+        let root = find_root(&mut parent, face);
+        groups.entry(root).or_default().push(face);
+    }
+    let mut shells: Vec<Shell> = groups
+        .into_values()
+        .map(|faces| Shell {
+            faces,
+            closed: all_closed,
+        })
+        .collect();
+    shells.sort_by_key(|shell| shell.faces.first().copied().unwrap_or(usize::MAX));
+    shells
+}
+
+fn find_root(parent: &mut [usize], mut index: usize) -> usize {
+    while parent[index] != index {
+        parent[index] = parent[parent[index]];
+        index = parent[index];
+    }
+    index
+}
+
+fn union_find(parent: &mut [usize], first: usize, second: usize) {
+    let root_first = find_root(parent, first);
+    let root_second = find_root(parent, second);
+    if root_first != root_second {
+        parent[root_second] = root_first;
+    }
+}

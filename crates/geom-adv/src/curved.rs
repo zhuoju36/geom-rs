@@ -866,6 +866,18 @@ fn segment_to_sphere_uv(sphere: &SphereSurface, segment: &SegmentGeom) -> AdvRes
         reference = Some(u);
         samples.push([u, v]);
     }
+    // 极点处经度无定义：若首/末采样正好落在极点（无前序参考），用相邻采样
+    // 的经度补齐，避免子午线 pcurve 在端点甩到 u=0。
+    let pole = |v: f64| v.abs() >= std::f64::consts::FRAC_PI_2 - 1e-9;
+    if samples.len() >= 2 {
+        if pole(samples[0][1]) && (samples[0][0] - samples[1][0]).abs() > 1e-9 {
+            samples[0][0] = samples[1][0];
+        }
+        let last = samples.len() - 1;
+        if pole(samples[last][1]) && (samples[last][0] - samples[last - 1][0]).abs() > 1e-9 {
+            samples[last][0] = samples[last - 1][0];
+        }
+    }
     uv_line_from_samples(
         &samples,
         "blend.pcurve",
