@@ -39,6 +39,7 @@ use crate::uv::{
     clean_polygon, dedupe_polygon, distance, distance_point_segment, point3_to_uv, polygon_area,
     signed_area, uv_to_point3, Uv,
 };
+use crate::uv_project::{unwrap_near, UvProjector};
 
 /* ───────────────────────── 曲线投影 ───────────────────────── */
 
@@ -1683,7 +1684,251 @@ fn refine_uv_interval(
     )
 }
 
+/// 3D 边曲线的**递增**参数区间：优先 `edge.domain`（方向已由导入器异或进
+/// `trim.reversed`），否则取曲线自然域。
+fn trim_3d_parameter_range(
+    brep: &Brep,
+    trim: &geom_core::brep::Trim,
+    nurbs: &geom_core::NurbsCurve,
+) -> OpsResult<[f64; 2]> {
+    if let Some(edge_index) = trim.edge {
+        if let Some(domain) = brep.edges.get(edge_index).and_then(|edge| edge.domain) {
+            let low = domain[0].min(domain[1]);
+            let high = domain[0].max(domain[1]);
+            if high > low {
+                return Ok([low, high]);
+            }
+        }
+    }
+    Ok(geom_nurbs::curve_domain(nurbs)?)
+}
+
+/// 一致性裁决的 7 个比例（含端点）。
+const PCURVE_CONSISTENCY_FRACTIONS: [f64; 7] = [
+    0.0,
+    1.0 / 6.0,
+    2.0 / 6.0,
+    3.0 / 6.0,
+    4.0 / 6.0,
+    5.0 / 6.0,
+    1.0,
+];
+
+/// 3D 边采样点离曲面本身有多远（`None` = 量不了：曲面类型没有 `UvProjector`
+/// 快路，或反解不收敛——后者说明点离曲面超过投影器的宽松上限）。
+///
+/// 用途：geom-rs 自己构造的面片（如 `offset_surface` 的输出）用弦折线当 3D 边，
+/// 弦高 ~1e-3 量级，天然“对不上”精确 pcurve。这种 3D 边不能用来否定 pcurve。
+fn trim_curve_surface_residual(
+    surface: &Surface,
+    points: &[Point3],
+    tolerance: f64,
+) -> OpsResult<Option<f64>> {
+    let mut projector = match UvProjector::new_with_residual(surface.clone(), tolerance) {
+        Ok(projector) => projector,
+        Err(error) if error.code == "uv-project.unsupported-surface" => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut residual = 0.0_f64;
+    for point in points {
+        let Ok(uv) = projector.project(*point, None) else {
+            return Ok(None);
+        };
+        let on_surface = evaluate_surface(surface, uv[0], uv[1])?;
+        residual = residual.max(on_surface.distance_to(*point));
+    }
+    Ok(Some(residual))
+}
+
+/// 在 **3D** 里裁决 `curve2d` 与 3D 边是否描述同一条边界。
+///
+/// 只在 3D 里比位置：周期 seam 的 `u` 分支、子域 trim 的 UV 截断都不会造成
+/// 假阳性（C2 的教训：在 UV 里比端点会被“相差一个周期”骗）。
+///
+/// 两级判据：
+/// 1. **参数比例对应**（主判据，常数次求值）：两侧都按自然参数域取 7 个等比
+///    参数（含端点），`max|S(pcurve(t)) − C3d(t')|` 就是失配。这批 3dm 的
+///    pcurve 与 3D 边来自同一条 NURBS（同参数化），所以这一步就能拍板；平面
+///    面的失配恒为 0。不做自适应细分（C1 性能教训）。
+/// 2. **参数化无关兜底**（主判据失败时才走，少见）：pcurve 的 7 个等比点经
+///    曲面映射到 3D 后，到 3D 边的最近距离必须都 ≤ 阈值，且首末点必须落在
+///    3D 边的两个端点上（防止 pcurve 只覆盖边的一段）。几何一致但参数化不同
+///    （如圆角/球面混合的 pcurve 是投影出来的）走这里，不会被误判。
+fn pcurve_is_consistent_in_3d(
+    brep: &Brep,
+    trim: &geom_core::brep::Trim,
+    surface: &Surface,
+    tolerance: f64,
+) -> OpsResult<bool> {
+    let (Some(curve_2d_index), Some(curve_3d_index)) = (trim.curve_2d, trim.curve_3d) else {
+        return Ok(true);
+    };
+    let (Some(curve_2d), Some(curve_3d)) = (
+        brep.curves.get(curve_2d_index),
+        brep.curves.get(curve_3d_index),
+    ) else {
+        return Ok(true);
+    };
+    let nurbs_2d = to_nurbs(curve_2d)?;
+    let nurbs_3d = to_nurbs(curve_3d)?;
+    let pcurve_domain = geom_nurbs::curve_domain(&nurbs_2d)?;
+    let [edge_low, edge_high] = trim_3d_parameter_range(brep, trim, &nurbs_3d)?;
+    let pcurve_reversed = curve_2d.reversed();
+
+    // 3D 边在使用方向上的 7 个点（同时给出边长估计）。
+    let mut edge_points: Vec<Point3> = Vec::with_capacity(PCURVE_CONSISTENCY_FRACTIONS.len());
+    let mut edge_length = 0.0_f64;
+    let mut previous: Option<Point3> = None;
+    for fraction in PCURVE_CONSISTENCY_FRACTIONS {
+        let edge_fraction = if trim.reversed {
+            1.0 - fraction
+        } else {
+            fraction
+        };
+        let edge_parameter = edge_low + (edge_high - edge_low) * edge_fraction;
+        let on_edge = geom_nurbs::evaluate(&nurbs_3d, edge_parameter)?;
+        if let Some(previous) = previous {
+            edge_length += previous.distance_to(on_edge);
+        }
+        previous = Some(on_edge);
+        edge_points.push(on_edge);
+    }
+    let threshold = (tolerance * 10.0).max(edge_length * 1e-5).max(1e-9);
+
+    // 一级：参数比例对应。
+    let mut mismatch = 0.0_f64;
+    for (fraction, on_edge) in PCURVE_CONSISTENCY_FRACTIONS.iter().zip(&edge_points) {
+        let pcurve_fraction = if pcurve_reversed {
+            1.0 - fraction
+        } else {
+            *fraction
+        };
+        let pcurve_parameter =
+            pcurve_domain[0] + (pcurve_domain[1] - pcurve_domain[0]) * pcurve_fraction;
+        let uv = point3_to_uv(geom_nurbs::evaluate(&nurbs_2d, pcurve_parameter)?);
+        let on_surface = evaluate_surface(surface, uv[0], uv[1])?;
+        mismatch = mismatch.max(on_surface.distance_to(*on_edge));
+    }
+    if mismatch <= threshold {
+        return Ok(true);
+    }
+
+    // 走二级之前先量一下 3D 边自身离曲面有多远：
+    // - 曲面类型没有 `UvProjector` 快路（cone/torus/revolution/extrusion）：
+    //   量不了，保持旧行为，信任 pcurve；
+    // - 投影失败（残差超过投影器的宽松上限）：3D 边是弦折线近似（geom-rs 自己
+    //   造的 offset 面片就是这样，64 段弦高 ~3e-3），不能拿它否定精确的 pcurve；
+    // - 否则按实测残差放宽阈值，再做参数化无关的几何比对。
+    let Some(residual) = trim_curve_surface_residual(surface, &edge_points, tolerance)? else {
+        return Ok(true);
+    };
+    let threshold = threshold.max(residual * 2.0);
+
+    // 二级：参数化无关的几何兜底。
+    let options = geom_nurbs::ProjectionOptions::default();
+    let mut follow = 0.0_f64;
+    let mut endpoint_mismatch = 0.0_f64;
+    for (index, fraction) in PCURVE_CONSISTENCY_FRACTIONS.iter().enumerate() {
+        let pcurve_fraction = if pcurve_reversed {
+            1.0 - fraction
+        } else {
+            *fraction
+        };
+        let pcurve_parameter =
+            pcurve_domain[0] + (pcurve_domain[1] - pcurve_domain[0]) * pcurve_fraction;
+        let uv = point3_to_uv(geom_nurbs::evaluate(&nurbs_2d, pcurve_parameter)?);
+        let on_surface = evaluate_surface(surface, uv[0], uv[1])?;
+        let projection = geom_nurbs::closest_point(&nurbs_3d, on_surface, options)?;
+        follow = follow.max(projection.distance);
+        if index == 0 || index == PCURVE_CONSISTENCY_FRACTIONS.len() - 1 {
+            let first = edge_points.first().copied().unwrap_or(Point3::ORIGIN);
+            let last = edge_points.last().copied().unwrap_or(Point3::ORIGIN);
+            let nearest_endpoint = on_surface
+                .distance_to(first)
+                .min(on_surface.distance_to(last));
+            endpoint_mismatch = endpoint_mismatch.max(nearest_endpoint);
+        }
+    }
+    Ok(follow <= threshold && endpoint_mismatch <= threshold)
+}
+
+/// 3D 边 → 使用方向的 UV 折线（`UvProjector` 快路，跨 seam 连续）。
+///
+/// 采样参数复用 [`projection_parameters`]（按结点分段），只取 `edge.domain`
+/// 区间内的参数并补上端点；逐点 `project` 后用 [`unwrap_near`] 把 `u` 拉到上
+/// 一点的同一周期分支——这样跨接缝的环天然连续，且每个 trim 的求值次数与
+/// 结点数成正比、不做自适应细分（C1 性能教训的直接对策）。
+///
+/// cone/torus/revolution/extrusion 没有 `UvProjector` 快路，回退到原来的
+/// [`project_curve_to_surface`]，这些曲面的行为不变。
+fn project_trim_curve_uv(
+    brep: &Brep,
+    trim: &geom_core::brep::Trim,
+    surface: &Surface,
+    curve: &Curve,
+    tolerance: f64,
+) -> OpsResult<Vec<Uv>> {
+    let nurbs = to_nurbs(curve)?;
+    let [edge_low, edge_high] = trim_3d_parameter_range(brep, trim, &nurbs)?;
+    let span = (edge_high - edge_low).abs().max(1.0);
+    let mut parameters: Vec<f64> = projection_parameters(&nurbs, 8)?
+        .into_iter()
+        .filter(|parameter| *parameter >= edge_low && *parameter <= edge_high)
+        .collect();
+    parameters.push(edge_low);
+    parameters.push(edge_high);
+    parameters.sort_by(|first, second| {
+        first
+            .partial_cmp(second)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    parameters.dedup_by(|first, second| (*first - *second).abs() <= 1e-12 * span);
+    let mut points: Vec<Uv> = Vec::with_capacity(parameters.len());
+    match UvProjector::new_with_residual(surface.clone(), tolerance) {
+        Ok(mut projector) => {
+            let mut previous_u: Option<f64> = None;
+            for parameter in parameters {
+                let point = geom_nurbs::evaluate(&nurbs, parameter)?;
+                let mut uv = projector.project(point, None)?;
+                if let (Some(period), Some(previous)) = (projector.period_u(), previous_u) {
+                    uv[0] = unwrap_near(uv[0], previous, period);
+                }
+                previous_u = Some(uv[0]);
+                points.push(uv);
+            }
+        }
+        Err(error) if error.code == "uv-project.unsupported-surface" => {
+            let report = project_curve_to_surface(
+                curve,
+                surface,
+                &ProjectionOptions {
+                    tolerance: (tolerance * 10.0).max(1e-7),
+                    chord_tolerance: tolerance,
+                    intersection_seeds: false,
+                    ..ProjectionOptions::default()
+                },
+            )?;
+            points = report.uv_points();
+        }
+        Err(error) => return Err(error),
+    }
+    if points.len() < 2 {
+        return Err(OpsError::new(
+            "project.curve",
+            "曲线采样后少于 2 个点，无法投影",
+        ));
+    }
+    if trim.reversed {
+        points.reverse();
+    }
+    Ok(points)
+}
+
 /// 单条 trim 在使用方向上的 UV 折线。
+///
+/// 有 `curve2d` 也有 `curve3d` 时，先用 [`pcurve_is_consistent_in_3d`] 在 3D 里
+/// 裁决 pcurve 是否可信：一致走 pcurve 快路（绝大多数面，零行为变更），不一致
+/// 则改用 3D 边投影（G-0 修复：这批 3dm 里存在 pcurve 与 3D 边不一致的面）。
 fn trim_uv_points(
     brep: &Brep,
     trim_index: usize,
@@ -1699,48 +1944,49 @@ fn trim_uv_points(
             ),
         )
     })?;
-    if let Some(curve_index) = trim.curve_2d {
-        let curve = brep.curves.get(curve_index).ok_or_else(|| {
-            OpsError::new(
-                "trim.curve2d",
-                format!("trim {trim_index} 的 curve2d 索引 {curve_index} 越界"),
-            )
-        })?;
-        let mut points = sample_pcurve(curve, chord_tolerance)?;
-        // 2D pcurve 的 `reversed` 是 loop 使用方向（ON_Brep 语义：m_c2 已按环
-        // 方向存储）；trim.reversed 只描述 3D 边方向，这里不重复使用。
-        if curve.reversed() {
-            points.reverse();
-        }
-        return Ok(points);
-    }
-    if let Some(curve_index) = trim.curve_3d {
-        let curve = brep.curves.get(curve_index).ok_or_else(|| {
+    let tolerance = chord_tolerance.max(1e-12);
+    let curve_3d = match trim.curve_3d {
+        Some(curve_index) => Some(brep.curves.get(curve_index).ok_or_else(|| {
             OpsError::new(
                 "trim.curve3d",
                 format!("trim {trim_index} 的 curve3d 索引 {curve_index} 越界"),
             )
-        })?;
-        let report = project_curve_to_surface(
-            curve,
-            surface,
-            &ProjectionOptions {
-                tolerance: (chord_tolerance * 10.0).max(1e-7),
-                chord_tolerance,
-                intersection_seeds: false,
-                ..ProjectionOptions::default()
-            },
-        )?;
-        let mut points = report.uv_points();
-        if trim.reversed {
-            points.reverse();
+        })?),
+        None => None,
+    };
+    let pcurve_points = match trim.curve_2d {
+        Some(curve_index) => {
+            let curve = brep.curves.get(curve_index).ok_or_else(|| {
+                OpsError::new(
+                    "trim.curve2d",
+                    format!("trim {trim_index} 的 curve2d 索引 {curve_index} 越界"),
+                )
+            })?;
+            let mut points = sample_pcurve(curve, tolerance)?;
+            // 2D pcurve 的 `reversed` 是 loop 使用方向（ON_Brep 语义：m_c2 已按环
+            // 方向存储）；trim.reversed 只描述 3D 边方向，这里不重复使用。
+            if curve.reversed() {
+                points.reverse();
+            }
+            Some(points)
         }
-        return Ok(points);
+        None => None,
+    };
+    match (pcurve_points, curve_3d) {
+        (Some(points), None) => Ok(points),
+        (None, Some(curve)) => project_trim_curve_uv(brep, trim, surface, curve, tolerance),
+        (None, None) => Err(OpsError::new(
+            "trim.no-uv",
+            format!("trim {trim_index} 既没有 curve2d 也没有 curve3d，无法得到 UV"),
+        )),
+        (Some(points), Some(curve)) => {
+            if pcurve_is_consistent_in_3d(brep, trim, surface, tolerance)? {
+                Ok(points)
+            } else {
+                project_trim_curve_uv(brep, trim, surface, curve, tolerance)
+            }
+        }
     }
-    Err(OpsError::new(
-        "trim.no-uv",
-        format!("trim {trim_index} 既没有 curve2d 也没有 curve3d，无法得到 UV"),
-    ))
 }
 
 /// 环在 3D 端点意义下是否闭合（忽略 UV 在周期 seam/退化极点处的跳变）。
@@ -2002,7 +2248,10 @@ pub fn face_area(brep: &Brep, face_index: usize, tolerance: f64) -> OpsResult<f6
                         format!("faces[{face_index}].loops[{position}] 索引 {loop_index} 越界"),
                     )
                 })?;
-                let signed = loop_signed_uv_area(brep, &loop_.trims, surface, chord_tolerance)?;
+                // 面积走 3D 一致性裁决：错 pcurve 的 Green 面积会把面积算大
+                // （G-0 / corpus20 idx19 face2：17.22 vs 真值 1.60）。
+                let signed =
+                    loop_signed_uv_area_impl(brep, &loop_.trims, surface, chord_tolerance, true)?;
                 total += loop_sign(loop_.kind) * signed.abs() * factor;
             }
             Ok(total)
@@ -2031,18 +2280,55 @@ fn loop_sign(kind: LoopKind) -> f64 {
 /// 只依赖 pcurve 的解析 Green 积分（Line/Arc/Polyline 闭式、NURBS 自适应
 /// Gauss），不按弦高采样整环；体积的“环方向定号”复用它，避免为判符号付出
 /// 细采样成本。
+///
+/// **故意不做 3D 一致性裁决**：环方向是 ON_Brep 的相对信息，`Face.reversed`
+/// 与曲面参数化取向在 [`crate::construct::face_orientation_sign`] 里合并；若
+/// 这里改用 3D 投影环，`m_bRev` 的标志会与投影取向重复翻转（F1 回归
+/// `reversed_planar_cap_orientation_is_merged_into_volume` 依赖这一点）。
 pub(crate) fn loop_signed_uv_area(
     brep: &Brep,
     trims: &[usize],
     surface: &Surface,
     chord_tolerance: f64,
 ) -> OpsResult<f64> {
+    loop_signed_uv_area_impl(brep, trims, surface, chord_tolerance, false)
+}
+
+/// [`loop_signed_uv_area`] 的可选 3D 一致性裁决版本。
+///
+/// `judge_pcurve = true` 时用于**面积**（G-0：这批 3dm 的 pcurve 可能是错的，
+/// 错 pcurve 的 Green 面积会把平面/圆柱面的面积算大）；`false` 时保持旧行为
+/// （环方向定号用，见上）。
+fn loop_signed_uv_area_impl(
+    brep: &Brep,
+    trims: &[usize],
+    surface: &Surface,
+    chord_tolerance: f64,
+    judge_pcurve: bool,
+) -> OpsResult<f64> {
     let mut green = 0.0;
     for trim_index in trims {
         let trim = brep.trims.get(*trim_index).ok_or_else(|| {
             OpsError::new("trim.index", format!("环引用的 trim {trim_index} 越界"))
         })?;
-        if let Some(curve_index) = trim.curve_2d {
+        let use_pcurve = if judge_pcurve {
+            match (trim.curve_2d, trim.curve_3d) {
+                (Some(_), Some(_)) => {
+                    pcurve_is_consistent_in_3d(brep, trim, surface, chord_tolerance.max(1e-12))?
+                }
+                (Some(_), None) => true,
+                _ => false,
+            }
+        } else {
+            trim.curve_2d.is_some()
+        };
+        if use_pcurve {
+            let curve_index = trim.curve_2d.ok_or_else(|| {
+                OpsError::new(
+                    "trim.no-uv",
+                    format!("trim {trim_index} 没有 2D/3D 曲线，无法算面积"),
+                )
+            })?;
             let curve = brep.curves.get(curve_index).ok_or_else(|| {
                 OpsError::new(
                     "trim.curve2d",
