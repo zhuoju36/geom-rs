@@ -374,10 +374,71 @@ fn point_in_triangle(point: Uv, a: Uv, b: Uv, c: Uv, tolerance: f64) -> bool {
     d1 > -1e-12 && d2 > -1e-12 && d3 > -1e-12
 }
 
+/// 多边形面积质心（Shoelace 加权）。
+fn polygon_area_centroid(polygon: &[Uv]) -> Option<Uv> {
+    if polygon.len() < 3 {
+        return None;
+    }
+    let mut area = 0.0;
+    let mut cx = 0.0;
+    let mut cy = 0.0;
+    for index in 0..polygon.len() {
+        let current = polygon[index];
+        let next = polygon[(index + 1) % polygon.len()];
+        let cross = current[0] * next[1] - next[0] * current[1];
+        area += cross;
+        cx += (current[0] + next[0]) * cross;
+        cy += (current[1] + next[1]) * cross;
+    }
+    if area.abs() <= 1e-30 {
+        return None;
+    }
+    Some([cx / (3.0 * area), cy / (3.0 * area)])
+}
+
+/// 面积质心扇形三角化（只用于覆盖度被破坏时的兜底）。
+///
+/// 接受条件是「多边形关于质心星形」：质心在环内、每个三角形与环同向、
+/// 三角形面积和等于环面积。任一不满足返回 `None`，调用方据此保留原结果。
+fn fan_triangulate(points: &[Uv]) -> Option<Vec<[Uv; 3]>> {
+    let signed = signed_area(points);
+    if signed.abs() <= 1e-16 {
+        return None;
+    }
+    let center = polygon_area_centroid(points)?;
+    if !point_in_polygon(center, points) {
+        return None;
+    }
+    let mut triangles: Vec<[Uv; 3]> = Vec::with_capacity(points.len());
+    let mut sum = 0.0;
+    for index in 0..points.len() {
+        let next = (index + 1) % points.len();
+        let triangle = [center, points[index], points[next]];
+        let area = signed_area(&triangle);
+        if area.abs() <= 1e-18 {
+            continue;
+        }
+        if area * signed <= 0.0 {
+            return None;
+        }
+        sum += area;
+        triangles.push(triangle);
+    }
+    if (sum - signed).abs() <= signed.abs() * 1e-9 + 1e-18 {
+        Some(triangles)
+    } else {
+        None
+    }
+}
+
 /// 简单多边形耳切三角形化。
 ///
 /// 输入可以是非凸的；内部会规整为逆时针并去重/去共线。退化输入（面积过小）
 /// 返回空表，调用方据此报错。
+///
+/// 耳切在近共线环上可能找不到可切耳而提前放弃，返回覆盖不足的残片；这里用
+/// 覆盖度不变量兜底：只有三角形面积和与环面积不符时才改用质心扇形，
+/// 正常场合的返回值与纯耳切逐位相同。
 pub fn triangulate(polygon: &[Uv], tolerance: f64) -> Vec<[Uv; 3]> {
     let mut points = clean_polygon(polygon, tolerance);
     if points.len() < 3 {
@@ -434,6 +495,16 @@ pub fn triangulate(polygon: &[Uv], tolerance: f64) -> Vec<[Uv; 3]> {
     }
     if indices.len() == 3 {
         triangles.push([points[indices[0]], points[indices[1]], points[indices[2]]]);
+    }
+    // 覆盖度不变量：耳切提前 break 时三角化面积会明显小于环面积。
+    // 只有覆盖度被破坏才换质心扇形，覆盖正常时返回值与纯耳切逐位相同。
+    let target = signed_area(&points).abs();
+    let produced: f64 = triangles.iter().map(|t| signed_area(t).abs()).sum();
+    let covered = target > 0.0 && (produced - target).abs() <= target * 1e-9 + 1e-18;
+    if !covered {
+        if let Some(fan) = fan_triangulate(&points) {
+            return fan;
+        }
     }
     triangles
 }
