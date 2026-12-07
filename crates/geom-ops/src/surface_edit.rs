@@ -1867,6 +1867,7 @@ fn project_trim_curve_uv(
     surface: &Surface,
     curve: &Curve,
     tolerance: f64,
+    refine_projected: bool,
 ) -> OpsResult<Vec<Uv>> {
     let nurbs = to_nurbs(curve)?;
     let [edge_low, edge_high] = trim_3d_parameter_range(brep, trim, &nurbs)?;
@@ -1886,15 +1887,35 @@ fn project_trim_curve_uv(
     let mut points: Vec<Uv> = Vec::with_capacity(parameters.len());
     match UvProjector::new_with_residual(surface.clone(), tolerance) {
         Ok(mut projector) => {
-            let mut previous_u: Option<f64> = None;
+            let mut samples: Vec<(f64, Uv)> = Vec::with_capacity(parameters.len());
             for parameter in parameters {
                 let point = geom_nurbs::evaluate(&nurbs, parameter)?;
                 let mut uv = projector.project(point, None)?;
-                if let (Some(period), Some(previous)) = (projector.period_u(), previous_u) {
-                    uv[0] = unwrap_near(uv[0], previous, period);
+                if let (Some(period), Some((_, previous))) = (projector.period_u(), samples.last())
+                {
+                    uv[0] = unwrap_near(uv[0], previous[0], period);
                 }
-                previous_u = Some(uv[0]);
-                points.push(uv);
+                samples.push((parameter, uv));
+            }
+            if refine_projected && samples.len() >= 2 {
+                // 面积回退：把 UV 折线按弦高细分开，平面端盖这类整圆边界才
+                // 不会因为每结点段固定 8 点采样而丢掉 O(1e-3) 的面积。
+                points.push(samples[0].1);
+                for pair in samples.windows(2) {
+                    refine_projected_uv_interval(
+                        &nurbs,
+                        &mut projector,
+                        pair[0].0,
+                        pair[0].1,
+                        pair[1].0,
+                        pair[1].1,
+                        tolerance,
+                        0,
+                        &mut points,
+                    )?;
+                }
+            } else {
+                points = samples.into_iter().map(|(_, uv)| uv).collect();
             }
         }
         Err(error) if error.code == "uv-project.unsupported-surface" => {
@@ -1924,6 +1945,61 @@ fn project_trim_curve_uv(
     Ok(points)
 }
 
+/// 在参数中点求 UV 并与弦中点比较，偏差超过 `tolerance` 就二分细分。
+///
+/// 与 [`project_curve_to_surface`] 的 `refine_projection_interval` 同口径，
+/// 只是直接用 [`UvProjector`]（不做 C-S 求交种子），供面积回退使用。
+#[allow(clippy::too_many_arguments)]
+fn refine_projected_uv_interval(
+    nurbs: &geom_core::NurbsCurve,
+    projector: &mut UvProjector,
+    start_parameter: f64,
+    start_uv: Uv,
+    end_parameter: f64,
+    end_uv: Uv,
+    tolerance: f64,
+    depth: usize,
+    output: &mut Vec<Uv>,
+) -> OpsResult<()> {
+    let middle_parameter = 0.5 * (start_parameter + end_parameter);
+    let middle_point = geom_nurbs::evaluate(nurbs, middle_parameter)?;
+    let mut middle_uv = projector.project(middle_point, None)?;
+    let chord_middle: Uv = [
+        0.5 * (start_uv[0] + end_uv[0]),
+        0.5 * (start_uv[1] + end_uv[1]),
+    ];
+    if let Some(period) = projector.period_u() {
+        middle_uv[0] = unwrap_near(middle_uv[0], chord_middle[0], period);
+    }
+    let deviation = distance(middle_uv, chord_middle);
+    if deviation <= tolerance || depth >= 20 {
+        output.push(end_uv);
+        return Ok(());
+    }
+    refine_projected_uv_interval(
+        nurbs,
+        projector,
+        start_parameter,
+        start_uv,
+        middle_parameter,
+        middle_uv,
+        tolerance,
+        depth + 1,
+        output,
+    )?;
+    refine_projected_uv_interval(
+        nurbs,
+        projector,
+        middle_parameter,
+        middle_uv,
+        end_parameter,
+        end_uv,
+        tolerance,
+        depth + 1,
+        output,
+    )
+}
+
 /// 单条 trim 在使用方向上的 UV 折线。
 ///
 /// 有 `curve2d` 也有 `curve3d` 时，先用 [`pcurve_is_consistent_in_3d`] 在 3D 里
@@ -1934,6 +2010,7 @@ fn trim_uv_points(
     trim_index: usize,
     surface: &Surface,
     chord_tolerance: f64,
+    refine_projected: bool,
 ) -> OpsResult<Vec<Uv>> {
     let trim = brep.trims.get(trim_index).ok_or_else(|| {
         OpsError::new(
@@ -1974,7 +2051,9 @@ fn trim_uv_points(
     };
     match (pcurve_points, curve_3d) {
         (Some(points), None) => Ok(points),
-        (None, Some(curve)) => project_trim_curve_uv(brep, trim, surface, curve, tolerance),
+        (None, Some(curve)) => {
+            project_trim_curve_uv(brep, trim, surface, curve, tolerance, refine_projected)
+        }
         (None, None) => Err(OpsError::new(
             "trim.no-uv",
             format!("trim {trim_index} 既没有 curve2d 也没有 curve3d，无法得到 UV"),
@@ -1983,7 +2062,7 @@ fn trim_uv_points(
             if pcurve_is_consistent_in_3d(brep, trim, surface, tolerance)? {
                 Ok(points)
             } else {
-                project_trim_curve_uv(brep, trim, surface, curve, tolerance)
+                project_trim_curve_uv(brep, trim, surface, curve, tolerance, refine_projected)
             }
         }
     }
@@ -2004,11 +2083,38 @@ fn loop_is_closed_in_3d(brep: &Brep, loop_: &geom_core::Loop, tolerance: f64) ->
 /// 把面的所有环采样成 UV 多边形。
 ///
 /// 环按 trim 顺序拼接，相邻 trim 的重复端点会在 `chord_tolerance` 容差内去掉；
+/// 每条 trim 拼进来之前，整条 UV 折线按 [`unwrap_near`] 平移到与上一条 trim
+/// 末端相同的周期分支（只在 trim 边界上裁决，不改 trim 内部形状）：周期曲面上
+/// 相邻 trim 的 `u` 可能相差整数个周期（无 pcurve 的圆柱侧面就是 u=0 与 u=2π
+/// 的两条 seam），不平移会把带子拼成零面积多边形（G-1）。trim 内部本来连续，
+/// 普通环在边界处的 `u` 相同，平移量为 0，所以是恒等变换。
+///
 /// 首尾不闭合时报 `loop.not-closed`（不伪造拓扑）。
 pub fn face_uv_loops(
     brep: &Brep,
     face_index: usize,
     chord_tolerance: f64,
+) -> OpsResult<Vec<UvLoop>> {
+    face_uv_loops_impl(brep, face_index, chord_tolerance, false)
+}
+
+/// 面积回退专用的 [`face_uv_loops`]：无 pcurve 的 trim 额外在 UV 里按
+/// `chord_tolerance` 做弦高细分（拓扑映射路径仍用固定 8 点/结点段的粗采样，
+/// 速度快但面积精度只有 O(1e-3)）。
+fn face_uv_loops_refined(
+    brep: &Brep,
+    face_index: usize,
+    chord_tolerance: f64,
+) -> OpsResult<Vec<UvLoop>> {
+    face_uv_loops_impl(brep, face_index, chord_tolerance, true)
+}
+
+/// [`face_uv_loops`] / [`face_uv_loops_refined`] 的实现。
+fn face_uv_loops_impl(
+    brep: &Brep,
+    face_index: usize,
+    chord_tolerance: f64,
+    refine_projected: bool,
 ) -> OpsResult<Vec<UvLoop>> {
     let face = brep.faces.get(face_index).ok_or_else(|| {
         OpsError::new(
@@ -2030,6 +2136,9 @@ pub fn face_uv_loops(
         )
     })?;
     let tolerance = chord_tolerance.max(1e-12);
+    // 周期方向（cylinder/cone/sphere/torus/revolution/NURBS 闭合 u）：跨 trim
+    // 的 u 展开用它把各 trim 放到同一周期分支；非周期曲面为 `None`（不展开）。
+    let period_u = crate::uv_project::detect_period_u(surface, surface.natural_domain())?;
     let mut loops = Vec::with_capacity(face.loops.len());
     for (position, loop_index) in face.loops.iter().enumerate() {
         let loop_ = brep.loops.get(*loop_index).ok_or_else(|| {
@@ -2042,8 +2151,43 @@ pub fn face_uv_loops(
             )
         })?;
         let mut points: Vec<Uv> = Vec::new();
+        let mut previous_trim: Option<usize> = None;
         for trim_index in &loop_.trims {
-            let mut trim_points = trim_uv_points(brep, *trim_index, surface, tolerance)?;
+            let mut trim_points =
+                trim_uv_points(brep, *trim_index, surface, tolerance, refine_projected)?;
+            // 只把整条 trim 平移到上一条末端所在的周期分支，且只在「两条 trim
+            // 3D 上首尾相接、UV 端点相差整数个周期」时裁决——两者缺一不可：
+            // - trim 内部可能有真实的跨参数域折线（球面补片的 pcurve 从 u=2π
+            //   直连到 u=π/2），逐点 unwrap 会把它折回小矩形（实测面积减半）；
+            // - 极点处相邻 trim 的 3D 端点重合，但 UV 差是面片真实宽度（球面
+            //   补片两条经线相差 3π/2），不是周期分支问题，平移同样减半；
+            // - 无 pcurve 的圆柱侧面两条 seam 分别给出 u=0 与 u=2π，正是
+            //   「3D 相接 + UV 相差一个周期」，不平移就是零面积带子（G-1）。
+            let contiguous_in_3d = previous_trim.is_some_and(|previous| {
+                match (
+                    brep.trim_end_point(previous),
+                    brep.trim_start_point(*trim_index),
+                ) {
+                    (Some(end), Some(start)) => end.distance_to(start) <= tolerance,
+                    _ => false,
+                }
+            });
+            if contiguous_in_3d {
+                if let (Some(period), Some(previous)) = (period_u, points.last().copied()) {
+                    if let Some(first) = trim_points.first().copied() {
+                        let gap = first[0] - previous[0];
+                        let periods = (gap / period).round();
+                        let same_uv_point =
+                            (gap - periods * period).abs() <= (period * 1e-9).max(1e-12);
+                        if same_uv_point && periods != 0.0 {
+                            let offset = -periods * period;
+                            for point in &mut trim_points {
+                                point[0] += offset;
+                            }
+                        }
+                    }
+                }
+            }
             if let Some(last) = points.last().copied() {
                 if let Some(first) = trim_points.first().copied() {
                     if distance(last, first) <= tolerance {
@@ -2059,6 +2203,7 @@ pub fn face_uv_loops(
                     points.push(point);
                 }
             }
+            previous_trim = Some(*trim_index);
         }
         if points.len() < 3 {
             return Err(OpsError::new(
@@ -2207,10 +2352,12 @@ pub fn face_natural_domain(
 
 /// 面的面积（含内环扣减）。
 ///
-/// - 平面：Green 公式逐条 pcurve 精确积分（Line/Arc/Polyline 有闭式，NURBS 自适应
-///   Gauss）；内环按 [`LoopKind`] 扣除；
-/// - 圆柱：`|S_u × S_v| = R` 为常数，面积 = `R ·` UV 多边形有符号面积；
-/// - 其它曲面：UV 多边形耳切 + 7 点 Gauss 数值积分 `∬|S_u × S_v| du dv`。
+/// - 平面/圆柱（所有 trim 都有 pcurve）：Green 公式逐条 pcurve 精确积分
+///   （Line/Arc/Polyline 有闭式，NURBS 自适应 Gauss）；内环按 [`LoopKind`] 扣除；
+///   圆柱再乘 `|S_u × S_v| = R`；
+/// - 平面/圆柱但任一 trim 缺 `curve_2d`（如无 pcurve 的带状面），以及其它曲面：
+///   UV 多边形耳切 + Gauss 数值积分 `∬|S_u × S_v| du dv`（G-1：逐 trim 的
+///   Green 积分拿不到接缝两侧的 u 周期关系，会退化成零面积）。
 ///
 /// `tolerance` 同时用作 3D 曲线投影残差与数值积分目标。
 pub fn face_area(brep: &Brep, face_index: usize, tolerance: f64) -> OpsResult<f64> {
@@ -2233,39 +2380,57 @@ pub fn face_area(brep: &Brep, face_index: usize, tolerance: f64) -> OpsResult<f6
     // 检查（P2：旧实现每次求值都扫描整张 99×9 控制网）。
     geom_nurbs::surface::validate_surface(surface)?;
     let chord_tolerance = (tolerance * 1e-3).max(1e-6);
-    match surface {
-        Surface::Plane(_) | Surface::Cylinder(_) => {
-            // 解析路径不需要采样：直接对 pcurve 做 Green 积分（圆孔面积精确）。
-            let factor = match surface {
-                Surface::Cylinder(cylinder) => cylinder.radius,
-                _ => 1.0,
-            };
-            let mut total = 0.0;
-            for (position, loop_index) in face.loops.iter().enumerate() {
-                let loop_ = brep.loops.get(*loop_index).ok_or_else(|| {
-                    OpsError::new(
-                        "face.loop",
-                        format!("faces[{face_index}].loops[{position}] 索引 {loop_index} 越界"),
-                    )
-                })?;
-                // 面积走 3D 一致性裁决：错 pcurve 的 Green 面积会把面积算大
-                // （G-0 / corpus20 idx19 face2：17.22 vs 真值 1.60）。
-                let signed =
-                    loop_signed_uv_area_impl(brep, &loop_.trims, surface, chord_tolerance, true)?;
-                total += loop_sign(loop_.kind) * signed.abs() * factor;
-            }
-            Ok(total)
+    // 平面/圆柱的解析快路只读 pcurve 做 Green 积分：环上有 trim 缺 `curve_2d`
+    // 时（典型：无 pcurve 的圆柱侧面两条 seam），逐 trim 的 Green 积分拿不到
+    // 接缝两侧的 u 周期关系，面积会退化成 0（G-1）。此时改走 UV 环积分；所有
+    // trim 都有 pcurve 时保持原解析路径，行为逐位不变。
+    if matches!(surface, Surface::Plane(_) | Surface::Cylinder(_))
+        && !face_has_missing_pcurve(brep, &face.loops)
+    {
+        // 解析路径不需要采样：直接对 pcurve 做 Green 积分（圆孔面积精确）。
+        let factor = match surface {
+            Surface::Cylinder(cylinder) => cylinder.radius,
+            _ => 1.0,
+        };
+        let mut total = 0.0;
+        for (position, loop_index) in face.loops.iter().enumerate() {
+            let loop_ = brep.loops.get(*loop_index).ok_or_else(|| {
+                OpsError::new(
+                    "face.loop",
+                    format!("faces[{face_index}].loops[{position}] 索引 {loop_index} 越界"),
+                )
+            })?;
+            // 面积走 3D 一致性裁决：错 pcurve 的 Green 面积会把面积算大
+            // （G-0 / corpus20 idx19 face2：17.22 vs 真值 1.60）。
+            let signed =
+                loop_signed_uv_area_impl(brep, &loop_.trims, surface, chord_tolerance, true)?;
+            total += loop_sign(loop_.kind) * signed.abs() * factor;
         }
-        _ => {
-            let loops = face_uv_loops(brep, face_index, chord_tolerance)?;
-            let mut total = 0.0;
-            for loop_ in &loops {
-                let area = integrate_uv_polygon(surface, &loop_.points, tolerance)?;
-                total += loop_sign(loop_.kind) * area;
-            }
-            Ok(total)
-        }
+        return Ok(total);
     }
+    let loops = face_uv_loops_refined(brep, face_index, chord_tolerance)?;
+    let mut total = 0.0;
+    for loop_ in &loops {
+        let area = integrate_uv_polygon(surface, &loop_.points, tolerance)?;
+        total += loop_sign(loop_.kind) * area;
+    }
+    Ok(total)
+}
+
+/// 面的任一环里是否有 trim 缺 `curve_2d`（解析面积快路不可用）。
+///
+/// 索引越界一律当作“有 pcurve”，让原解析路径照旧报索引错误，保持错误行为
+/// 不变。
+fn face_has_missing_pcurve(brep: &Brep, loops: &[usize]) -> bool {
+    loops.iter().any(|loop_index| {
+        brep.loops.get(*loop_index).is_some_and(|loop_| {
+            loop_.trims.iter().any(|trim_index| {
+                brep.trims
+                    .get(*trim_index)
+                    .is_some_and(|trim| trim.curve_2d.is_none())
+            })
+        })
+    })
 }
 
 fn loop_sign(kind: LoopKind) -> f64 {

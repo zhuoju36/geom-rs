@@ -154,7 +154,7 @@ impl UvProjector {
     }
 }
 
-fn detect_period_u(
+pub(crate) fn detect_period_u(
     surface: &Surface,
     domain: Option<([f64; 2], [f64; 2])>,
 ) -> OpsResult<Option<f64>> {
