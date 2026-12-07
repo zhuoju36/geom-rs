@@ -4651,7 +4651,9 @@ fn measure_brep(brep: &Brep, tolerance: f64) -> AdvResult<Measure> {
     let reference = brep_reference(brep);
     let mut volume = 0.0;
     let mut area = 0.0;
+    let mut face_contributions: Vec<(usize, f64)> = Vec::with_capacity(brep.faces.len());
     for (face_index, face) in brep.faces.iter().enumerate() {
+        let volume_before = volume;
         let surface = brep.surfaces.get(face.surface).ok_or_else(|| {
             AdvError::new(
                 "measure.surface",
@@ -4759,8 +4761,38 @@ fn measure_brep(brep: &Brep, tolerance: f64) -> AdvResult<Measure> {
                 ))
             }
         }
+        face_contributions.push((face_index, volume - volume_before));
     }
+    check_measure_orientation(brep, &face_contributions)?;
     Ok(Measure { volume, area })
+}
+
+/// 拒绝「体积被相互抵消」的度量结果。
+///
+/// 朝向不一致的输入（某个面翻转、或布尔输出壳方向错乱）会让各面的带符号体积
+/// 贡献互相抵消，而 `measure_brep` 末尾 `.abs()` 又把它掩盖成「接近 0 但仍是 Ok」
+/// 的错数：实测两个不相交单位立方体 Union 得 `2.78e-17`（期望 2.0），
+/// `naked_edges=0`、`shells=2`、`strict=true` 全部放行。
+///
+/// 判据用「净体积 / 贡献绝对值之和」：正常实体该比值远大于 1e-6（薄板、凹多面体
+/// 也满足），只有真正抵消时才会掉到 1e-15 量级。
+fn check_measure_orientation(brep: &Brep, contributions: &[(usize, f64)]) -> AdvResult<()> {
+    let magnitude: f64 = contributions.iter().map(|(_, value)| value.abs()).sum();
+    let net: f64 = contributions.iter().map(|(_, value)| value).sum();
+    if magnitude <= 0.0 {
+        return Ok(());
+    }
+    let ratio = net.abs() / magnitude;
+    if ratio <= 1e-6 {
+        let shells = brep.shells.len();
+        return Err(AdvError::new(
+            "measure.orientation",
+            format!(
+                "面朝向不一致导致体积被相互抵消（净 {net:.6e} / 贡献绝对值之和 {magnitude:.6e} = {ratio:.3e}，{shells} 个壳）；拒绝返回接近 0 的错误体积"
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// 多边形面积质心（Shoelace 加权）。
