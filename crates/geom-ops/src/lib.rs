@@ -11,6 +11,7 @@ pub mod sew;
 pub mod surface_edit;
 pub mod sweep;
 pub mod uv;
+pub mod uv_project;
 
 pub use construct::{
     edge_trim_counts, extrude_solid, extrude_surface, loft_solid, loft_solid_with_options,
@@ -44,3 +45,4 @@ pub use surface_edit::{
 };
 pub use sweep::{rail_revolve, sweep1, sweep2, ClosedRailPolicy, RailRevolveOptions, SweepOptions};
 pub use uv::{SegmentCross, Uv};
+pub use uv_project::{unwrap_near, UvProjector};

@@ -95,11 +95,9 @@ use geom_core::curve::{Curve, PolylineCurve};
 use geom_core::math::{Box3, Point3, Vec3};
 use geom_core::surface::Surface;
 
-use geom_nurbs::{
-    evaluate_surface, intersect_curve_surface, intersect_surface_surface, surface_derivatives,
-    SsAnalytic, SsOptions,
-};
+use geom_nurbs::{intersect_curve_surface, intersect_surface_surface, SsAnalytic, SsOptions};
 use geom_ops::uv::{signed_area, triangulate, Uv};
+use geom_ops::uv_project::{unwrap_near, UvProjector};
 
 use crate::boolean::BooleanOp;
 use crate::error::{AdvError, AdvResult};
@@ -883,7 +881,7 @@ impl Analysis {
                 ));
             };
             let mut projector = Projector::new(surface.clone())?;
-            let period_u = projector.period_u;
+            let period_u = projector.period_u();
             let natural_domain = brep
                 .face_natural_domain(index)
                 .filter(|domain| domain.is_valid());
@@ -1116,7 +1114,7 @@ impl Analysis {
                 format!("{} loops[{loop_index}] 越界", solid_name(solid)),
             )
         })?;
-        let period = projector.period_u;
+        let period = projector.period_u();
         let mut usages: Vec<Usage> = Vec::with_capacity(loop_.trims.len());
         let mut polygon: Vec<Uv> = Vec::new();
         let mut bbox_points: Vec<Point3> = Vec::new();
@@ -3044,7 +3042,7 @@ impl SolidClassifier {
                     if t <= tolerance * 10.0 {
                         continue;
                     }
-                    let uv = plane_uv(plane, point + direction * t);
+                    let uv = geom_ops::uv_project::plane_uv(plane, point + direction * t);
                     match face.region_test(uv, uv_tolerance) {
                         Some(true) => crossings += 1,
                         Some(false) => {}
@@ -3489,269 +3487,52 @@ const RAY_DIRECTIONS: [[f64; 3]; 3] = [
 
 /* ───────────────────────── 曲面投影 ───────────────────────── */
 
-/// 曲面 `(u, v)` 反解器（解析优先，NURBS 走 Newton）。
-struct Projector {
-    surface: Surface,
-    domain: Option<([f64; 2], [f64; 2])>,
-    period_u: Option<f64>,
-    u_origin: Option<f64>,
-    last: Option<Uv>,
-    /// NURBS 反解允许的 3D 残差（`None` = 严格 1e-9·scale）。
-    residual_tolerance: Option<f64>,
-}
+/// 曲面 `(u, v)` 反解器：薄包装 [`UvProjector`]（实现见
+/// `geom_ops::uv_project`），并把错误码翻译回 `geom-adv` 原有对外码。
+struct Projector(UvProjector);
 
 impl Projector {
     fn new(surface: Surface) -> AdvResult<Self> {
-        let domain = surface.natural_domain();
-        let period_u = detect_period_u(&surface, domain)?;
-        let u_origin = domain.map(|(u, _)| u[0]);
-        Ok(Self {
-            surface,
-            domain,
-            period_u,
-            u_origin,
-            last: None,
-            residual_tolerance: None,
-        })
+        UvProjector::new(surface).map(Self).map_err(to_adv)
     }
 
-    /// 允许多大 3D 残差（用于质量属性：输出边界是折线，顶点可能偏离曲面
-    /// 一个弦高，不能按 1e-9 严格要求）。
     fn new_with_residual(surface: Surface, residual_tolerance: f64) -> AdvResult<Self> {
-        let mut projector = Self::new(surface)?;
-        projector.residual_tolerance = Some(residual_tolerance.max(1e-12));
-        Ok(projector)
+        UvProjector::new_with_residual(surface, residual_tolerance)
+            .map(Self)
+            .map_err(to_adv)
+    }
+
+    fn period_u(&self) -> Option<f64> {
+        self.0.period_u()
+    }
+
+    fn surface(&self) -> &Surface {
+        self.0.surface()
     }
 
     fn project(&mut self, point: Point3, seed: Option<Uv>) -> AdvResult<Uv> {
-        let seed = seed.or(self.last);
-        let uv = match &self.surface {
-            Surface::Plane(plane) => plane_uv(plane, point),
-            Surface::Cylinder(cylinder) => {
-                let axis = cylinder
-                    .axis
-                    .normalized()
-                    .ok_or_else(|| AdvError::new("boolean.curved-surface", "圆柱轴退化"))?;
-                let x_axis = cylinder
-                    .x_axis
-                    .normalized()
-                    .ok_or_else(|| AdvError::new("boolean.curved-surface", "圆柱 x 轴退化"))?;
-                let y_axis = axis.cross(x_axis);
-                let relative = point - cylinder.origin;
-                let v = relative.dot(axis);
-                let radial = relative - axis * v;
-                let u = radial.dot(y_axis).atan2(radial.dot(x_axis));
-                [u.rem_euclid(std::f64::consts::TAU), v]
-            }
-            Surface::Sphere(sphere) => {
-                let relative = point - sphere.center;
-                let v = (relative.z / sphere.radius).clamp(-1.0, 1.0).asin();
-                let radial = (relative.x * relative.x + relative.y * relative.y).sqrt();
-                if radial <= sphere.radius * 1e-9 {
-                    // 极点：经度无定义，沿用上一个采样点的 u（子午线在极点等 u）。
-                    let u = seed
-                        .or(self.last)
-                        .map(|previous| previous[0])
-                        .unwrap_or(0.0);
-                    [u, v]
-                } else {
-                    let u = relative
-                        .y
-                        .atan2(relative.x)
-                        .rem_euclid(std::f64::consts::TAU);
-                    [u, v]
-                }
-            }
-            Surface::Nurbs(nurbs) => {
-                let domain = self.domain.ok_or_else(|| {
-                    AdvError::new(
-                        "boolean.curved-surface",
-                        "NURBS 曲面没有有限参数域，无法反解 UV",
-                    )
-                })?;
-                nurbs_uv(
-                    &self.surface,
-                    nurbs,
-                    point,
-                    seed,
-                    domain,
-                    self.residual_tolerance,
-                )?
-            }
-            _ => {
-                return Err(AdvError::new(
-                    "boolean.curved-unsupported-surface",
-                    format!("曲面类型 {} 不支持", self.surface.kind()),
-                ))
-            }
-        };
-        self.last = Some(uv);
-        Ok(uv)
+        self.0.project(point, seed).map_err(to_adv)
     }
 
     fn eval(&mut self, uv: Uv) -> AdvResult<Point3> {
-        let uv = self.wrap(uv);
-        evaluate_surface(&self.surface, uv[0], uv[1]).map_err(AdvError::from)
+        self.0.eval(uv).map_err(to_adv)
     }
 
     fn derivatives(&mut self, uv: Uv) -> AdvResult<geom_nurbs::SurfacePartials> {
-        let uv = self.wrap(uv);
-        surface_derivatives(&self.surface, uv[0], uv[1]).map_err(AdvError::from)
-    }
-
-    fn wrap(&self, uv: Uv) -> Uv {
-        match self.period_u {
-            Some(period) if period > 0.0 => {
-                let origin = self.u_origin.unwrap_or(0.0);
-                [origin + (uv[0] - origin).rem_euclid(period), uv[1]]
-            }
-            _ => uv,
-        }
+        self.0.derivatives(uv).map_err(to_adv)
     }
 }
 
-fn detect_period_u(
-    surface: &Surface,
-    domain: Option<([f64; 2], [f64; 2])>,
-) -> AdvResult<Option<f64>> {
-    let (periodic, _) = surface.periodic();
-    let Some((u, v)) = domain else {
-        return Ok(None);
+/// 把 `uv-project.*` 错误码翻译回 `geom-adv` 原有对外错误码；来自
+/// `geom-nurbs` 的直通码原样保留（与下沉前 `AdvError::from` 的行为一致）。
+fn to_adv(error: geom_ops::OpsError) -> AdvError {
+    let code = match error.code {
+        "uv-project.unsupported-surface" => "boolean.curved-unsupported-surface",
+        "uv-project.nurbs-convergence" => "boolean.curved-project",
+        "uv-project.cylinder-axis" | "uv-project.nurbs-domain" => "boolean.curved-surface",
+        _ => error.code,
     };
-    if !u[0].is_finite() || !u[1].is_finite() || u[1] <= u[0] {
-        return Ok(None);
-    }
-    if periodic {
-        return Ok(Some(u[1] - u[0]));
-    }
-    if !matches!(surface, Surface::Nurbs(_)) {
-        return Ok(None);
-    }
-    // NURBS：几何闭合但未标 periodic 时也按周期处理。
-    for fraction in [0.0, 0.25, 0.5, 0.75, 1.0] {
-        let v_value = v[0] + (v[1] - v[0]) * fraction;
-        let left = evaluate_surface(surface, u[0], v_value)?;
-        let right = evaluate_surface(surface, u[1], v_value)?;
-        if left.distance_to(right) > 1e-7 {
-            return Ok(None);
-        }
-    }
-    Ok(Some(u[1] - u[0]))
-}
-
-fn plane_uv(plane: &geom_core::surface::PlaneSurface, point: Point3) -> Uv {
-    let direction = point - plane.origin;
-    let x_axis = plane.x_axis;
-    let y_axis = plane.y_axis();
-    let xx = x_axis.dot(x_axis);
-    let xy = x_axis.dot(y_axis);
-    let yy = y_axis.dot(y_axis);
-    let determinant = xx * yy - xy * xy;
-    let bx = direction.dot(x_axis);
-    let by = direction.dot(y_axis);
-    if determinant.abs() <= 1e-300 {
-        return [bx, by];
-    }
-    [
-        (bx * yy - by * xy) / determinant,
-        (xx * by - xy * bx) / determinant,
-    ]
-}
-
-fn nurbs_uv(
-    surface: &Surface,
-    nurbs: &geom_core::surface::NurbsSurface,
-    point: Point3,
-    seed: Option<Uv>,
-    domain: ([f64; 2], [f64; 2]),
-    residual_tolerance: Option<f64>,
-) -> AdvResult<Uv> {
-    let _ = nurbs;
-    if let Some(seed) = seed {
-        if let Ok(uv) = nurbs_newton(surface, point, seed, domain, residual_tolerance) {
-            return Ok(uv);
-        }
-    }
-    // 温启动失败（典型：点落在周期接缝附近，上一点的参数在另一侧）：
-    // 用网格播种重来一次。
-    nurbs_newton(
-        surface,
-        point,
-        nurbs_grid_seed(surface, point, domain)?,
-        domain,
-        residual_tolerance,
-    )
-}
-
-fn nurbs_grid_seed(
-    surface: &Surface,
-    point: Point3,
-    domain: ([f64; 2], [f64; 2]),
-) -> AdvResult<Uv> {
-    let (u_domain, v_domain) = domain;
-    let mut best = (f64::INFINITY, [u_domain[0], v_domain[0]]);
-    for i in 0..=6 {
-        for j in 0..=6 {
-            let u = u_domain[0] + (u_domain[1] - u_domain[0]) * i as f64 / 6.0;
-            let v = v_domain[0] + (v_domain[1] - v_domain[0]) * j as f64 / 6.0;
-            let sample = evaluate_surface(surface, u, v)?;
-            let distance = sample.distance_to(point);
-            if distance < best.0 {
-                best = (distance, [u, v]);
-            }
-        }
-    }
-    Ok(best.1)
-}
-
-fn nurbs_newton(
-    surface: &Surface,
-    point: Point3,
-    seed: Uv,
-    domain: ([f64; 2], [f64; 2]),
-    residual_tolerance: Option<f64>,
-) -> AdvResult<Uv> {
-    let (u_domain, v_domain) = domain;
-    let scale = ((u_domain[1] - u_domain[0])
-        .abs()
-        .max((v_domain[1] - v_domain[0]).abs()))
-    .max(1.0);
-    let residual_tolerance = residual_tolerance.unwrap_or(1e-9 * scale);
-    let mut uv = seed;
-    for _ in 0..48 {
-        let partials = surface_derivatives(surface, uv[0], uv[1])?;
-        let residual = partials.point - point;
-        if residual.length() <= residual_tolerance {
-            return Ok(uv);
-        }
-        let a = partials.du.dot(partials.du);
-        let b = partials.du.dot(partials.dv);
-        let c = partials.dv.dot(partials.dv);
-        let determinant = a * c - b * b;
-        if determinant.abs() <= 1e-28 {
-            break;
-        }
-        let d = -partials.du.dot(residual);
-        let e = -partials.dv.dot(residual);
-        let delta_u = (d * c - b * e) / determinant;
-        let delta_v = (a * e - b * d) / determinant;
-        let mut next = [uv[0] + delta_u, uv[1] + delta_v];
-        next[0] = next[0].clamp(u_domain[0], u_domain[1]);
-        next[1] = next[1].clamp(v_domain[0], v_domain[1]);
-        let movement = (next[0] - uv[0]).abs() + (next[1] - uv[1]).abs();
-        uv = next;
-        if movement <= 1e-15 * scale {
-            break;
-        }
-    }
-    let residual = evaluate_surface(surface, uv[0], uv[1])?.distance_to(point);
-    if residual > residual_tolerance * 100.0 {
-        return Err(AdvError::new(
-            "boolean.curved-project",
-            format!("NURBS 曲面反解不收敛（残差 {residual}，点 {point}）"),
-        ));
-    }
-    Ok(uv)
+    AdvError::new(code, error.message)
 }
 
 /* ───────────────────────── 几何工具 ───────────────────────── */
@@ -3934,14 +3715,6 @@ fn align_into_range(value: f64, range: [f64; 2], period: f64) -> f64 {
         }
     }
     best.map(|(candidate, _)| candidate).unwrap_or(value)
-}
-
-/// 把 `value` 平移到离 `reference` 最近的等价角（相差 `period` 的整数倍）。
-fn unwrap_near(value: f64, reference: f64, period: f64) -> f64 {
-    if period <= 0.0 {
-        return value;
-    }
-    value + ((reference - value) / period).round() * period
 }
 
 fn sample_curve_directed(
@@ -4967,7 +4740,7 @@ fn integrate_uv_polygon_recursive(
 ) -> AdvResult<f64> {
     // 先在曲面 C0 参数线处把区域切开：有理/NURBS 曲面的结点处被积函数可能
     // 跳变，切开后每个子多边形内部光滑，低阶 Gauss 才可靠。
-    let pieces = split_polygon_by_surface_lines(polygon, &projector.surface);
+    let pieces = split_polygon_by_surface_lines(polygon, projector.surface());
     let mut total = 0.0;
     for piece in &pieces {
         let triangles = triangulate_region(piece);
@@ -5173,16 +4946,16 @@ fn measure_loop_polygon(
         for point in &points {
             let mut uv = projector.project(*point, None)?;
             if let Some(last) = chain.last() {
-                if let Some(period) = projector.period_u {
+                if let Some(period) = projector.period_u() {
                     uv[0] = unwrap_near(uv[0], last[0], period);
                 }
-            } else if let (Some(previous), Some(period)) = (previous_end, projector.period_u) {
+            } else if let (Some(previous), Some(period)) = (previous_end, projector.period_u()) {
                 uv[0] = unwrap_near(uv[0], previous[0], period);
             }
             chain.push(uv);
         }
         // 极点（球 v=±π/2）处经度无定义：首/末采样沿用相邻点的 u（同分析阶段）。
-        if let Some(period) = projector.period_u {
+        if let Some(period) = projector.period_u() {
             let limit = period * 0.25;
             let count = chain.len();
             if count >= 2 {

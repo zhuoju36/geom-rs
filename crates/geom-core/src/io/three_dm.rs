@@ -1981,11 +1981,9 @@ fn expand_knots(
                 ),
             ));
         }
-        total = total
-            .checked_add(multiplicity)
-            .ok_or_else(|| {
-                ThreeDmError::invalid("nurbs.knot-count", path, "结点重数之和溢出 usize")
-            })?;
+        total = total.checked_add(multiplicity).ok_or_else(|| {
+            ThreeDmError::invalid("nurbs.knot-count", path, "结点重数之和溢出 usize")
+        })?;
     }
     if total > MAX_EXPANDED_KNOTS {
         return Err(ThreeDmError::invalid(
@@ -3613,7 +3611,10 @@ mod tests {
         let knots: Vec<f64> = (0..20_000).map(|index| index as f64).collect();
         let multiplicities = vec![MAX_KNOT_MULTIPLICITY; 20_000];
         let too_many = expand_knots(&knots, &multiplicities, "surfaces[0].knotsU").unwrap_err();
-        assert!(too_many.to_string().contains("超过上限"), "实际：{too_many}");
+        assert!(
+            too_many.to_string().contains("超过上限"),
+            "实际：{too_many}"
+        );
 
         // 边界值仍然合法：单个重数正好等于上限。
         let edge = expand_knots(&[0.0, 1.0], &[MAX_KNOT_MULTIPLICITY, 1], "ok").unwrap();
