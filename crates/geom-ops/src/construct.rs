@@ -2118,13 +2118,276 @@ fn adaptive_rectangle_volume(
     Ok(total)
 }
 
-/// 非平面面片的分片 Gauss 体积贡献。
+/// 单个参数三角形的 7 点 Dunavant 有符号体积估计：
+/// `Area · Σ wᵢ (S − ref)·(S_u × S_v)`（**未除 3**）。
 ///
-/// 曲面参数化的法向（`S_u × S_v`）在同一张面上方向一致，但可能整体朝内；用
-/// [`face_orientation_sign`] 把面翻到“环方向定义的外法向”后积分。积分按曲线
-/// 结点/折线分段，因此多段线轮廓不会跨折角积分；每个参数矩形再用 8×8→16×16
-/// 的自适应 Gauss 控制高曲率误差。
+/// 结构与 [`crate::surface_edit`] 的 `triangle_area_estimate` 完全一致，只把
+/// 被积函数从 `|S_u × S_v|` 换成有符号的 `(S − ref)·(S_u × S_v)`；三角形面积
+/// 由参数坐标的行列式给出，7 点规则（权重和为 1）负责被积函数平均值。
+fn triangle_volume_estimate(
+    surface: &Surface,
+    reference: Point3,
+    triangle: &[Uv; 3],
+    nodes: &[(f64, f64, f64)],
+) -> OpsResult<f64> {
+    let area = signed_area(triangle).abs();
+    if area <= 0.0 {
+        return Ok(0.0);
+    }
+    let mut average = 0.0;
+    for (weight, r, s) in nodes {
+        let u = triangle[0][0]
+            + (triangle[1][0] - triangle[0][0]) * r
+            + (triangle[2][0] - triangle[0][0]) * s;
+        let v = triangle[0][1]
+            + (triangle[1][1] - triangle[0][1]) * r
+            + (triangle[2][1] - triangle[0][1]) * s;
+        let partials = surface_derivatives(surface, u, v)?;
+        let normal = partials.du.cross(partials.dv);
+        average += weight * (partials.point - reference).dot(normal);
+    }
+    Ok(area * average)
+}
+
+/// 递归自适应三角形体积（7 点 vs 4×7 点比较），照
+/// `adaptive_triangle_area` 的结构。
+fn adaptive_triangle_volume(
+    surface: &Surface,
+    reference: Point3,
+    triangle: &[Uv; 3],
+    tolerance: f64,
+    nodes: &[(f64, f64, f64)],
+    depth: usize,
+    coarse: Option<f64>,
+) -> OpsResult<f64> {
+    let coarse = match coarse {
+        Some(value) => value,
+        None => triangle_volume_estimate(surface, reference, triangle, nodes)?,
+    };
+    if depth >= crate::surface_edit::UV_AREA_MAX_DEPTH {
+        return Ok(coarse);
+    }
+    let [p0, p1, p2] = *triangle;
+    let middle = |a: Uv, b: Uv| -> Uv { [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])] };
+    let m01 = middle(p0, p1);
+    let m12 = middle(p1, p2);
+    let m20 = middle(p2, p0);
+    let children = [
+        [p0, m01, m20],
+        [m01, p1, m12],
+        [m20, m12, p2],
+        [m01, m12, m20],
+    ];
+    let mut estimates = [0.0_f64; 4];
+    let mut fine = 0.0;
+    for (index, child) in children.iter().enumerate() {
+        estimates[index] = triangle_volume_estimate(surface, reference, child, nodes)?;
+        fine += estimates[index];
+    }
+    if !fine.is_finite() || (fine - coarse).abs() <= tolerance * (1.0 + fine.abs()) {
+        return Ok(fine);
+    }
+    let child_tolerance = tolerance * 0.25;
+    let mut total = 0.0;
+    for (index, child) in children.iter().enumerate() {
+        total += adaptive_triangle_volume(
+            surface,
+            reference,
+            child,
+            child_tolerance,
+            nodes,
+            depth + 1,
+            Some(estimates[index]),
+        )?;
+    }
+    Ok(total)
+}
+
+/// 多边形面积质心（Shoelace 加权）。
+fn polygon_area_centroid(polygon: &[Uv]) -> Option<Uv> {
+    if polygon.len() < 3 {
+        return None;
+    }
+    let mut area = 0.0;
+    let mut cx = 0.0;
+    let mut cy = 0.0;
+    for index in 0..polygon.len() {
+        let current = polygon[index];
+        let next = polygon[(index + 1) % polygon.len()];
+        let cross = current[0] * next[1] - next[0] * current[1];
+        area += cross;
+        cx += (current[0] + next[0]) * cross;
+        cy += (current[1] + next[1]) * cross;
+    }
+    if area.abs() <= 1e-30 {
+        return None;
+    }
+    Some([cx / (3.0 * area), cy / (3.0 * area)])
+}
+
+/// 面积质心扇形三角化（比耳切对“长条/近共线环”稳健）。
+///
+/// 这批 3dm 的大面（u 跨度 ~59）环上有几十个近共线采样点，
+/// [`crate::surface_edit::triangulate_uv`] 的耳切在含点判定上会提前放弃
+/// （`clipped = false` 直接 break），三角化面积只剩环面积的 3e-4，体积积分
+/// 严重偏小。这里先做 O(n) 质心扇形并校验覆盖（质心在环内、三角形与环同向、
+/// 面积和 == 环面积），不满足再退回耳切。
+fn triangulate_uv_region(polygon: &[Uv]) -> Vec<[Uv; 3]> {
+    let signed = signed_area(polygon);
+    if signed.abs() > 1e-16 {
+        if let Some(center) = polygon_area_centroid(polygon) {
+            if crate::uv::point_in_polygon(center, polygon) {
+                let mut triangles: Vec<[Uv; 3]> = Vec::with_capacity(polygon.len());
+                let mut sum = 0.0;
+                let mut valid = true;
+                for index in 0..polygon.len() {
+                    let next = (index + 1) % polygon.len();
+                    let triangle = [center, polygon[index], polygon[next]];
+                    let area = signed_area(&triangle);
+                    if area.abs() <= 1e-18 {
+                        continue;
+                    }
+                    if area * signed <= 0.0 {
+                        valid = false;
+                        break;
+                    }
+                    sum += area;
+                    triangles.push(triangle);
+                }
+                if valid && (sum - signed).abs() <= signed.abs() * 1e-9 + 1e-18 {
+                    return triangles;
+                }
+            }
+        }
+    }
+    crate::surface_edit::triangulate_uv(polygon)
+}
+
+/// UV 环区域上的有符号体积积分 `∬ (S − ref)·(S_u × S_v) du dv`（未除 3）。
+///
+/// 与面积积分同一套分区策略：先在曲面 C0 断点（NURBS 结点 / 拉伸-旋转轮廓
+/// 折角）把环拆片；轴对齐矩形单元走已有的 [`adaptive_rectangle_volume`]，
+/// 其余单元耳切成参数三角形后走 [`adaptive_triangle_volume`]。
+fn integrate_volume_uv_polygon(
+    surface: &Surface,
+    polygon: &[Uv],
+    reference: Point3,
+    tolerance: f64,
+    nodes: &[(f64, f64, f64)],
+) -> OpsResult<f64> {
+    let Some((minimum, maximum)) = crate::uv::bounding_box(polygon) else {
+        return Ok(0.0);
+    };
+    let tolerance = tolerance.max(1e-15);
+    let u_breaks = surface_breaks_u(surface, [minimum[0], maximum[0]]);
+    let v_breaks = surface_breaks_v(surface, [minimum[1], maximum[1]]);
+    let cells =
+        crate::surface_edit::split_uv_polygon(polygon, &u_breaks, &v_breaks, tolerance.max(1e-12));
+    let mut total = 0.0;
+    for cell in cells {
+        if let Some((u_range, v_range)) = crate::surface_edit::axis_aligned_rectangle_cell(&cell) {
+            total += adaptive_rectangle_volume(surface, reference, u_range, v_range, tolerance, 0)?;
+            continue;
+        }
+        for triangle in triangulate_uv_region(&cell) {
+            total +=
+                adaptive_triangle_volume(surface, reference, &triangle, tolerance, nodes, 0, None)?;
+        }
+    }
+    Ok(total)
+}
+
+/// 非平面面片的体积贡献：**按 trim UV 环多边形积分**（散度定理）。
+///
+/// `∫∫_face (S − ref)·(S_u × S_v) / 3 du dv`，积分区域是 trim 定义的 UV 多边形，
+/// 不再对自然域矩形求积——自然域矩形会把 trim 外的部分也算进来（G-0：corpus20
+/// idx10/11/12/17 的 ops 体积因此偏大 10%–112%）。
+///
+/// 符号：环的相对符号按 `LoopKind` 取（外环 +、内环 −，孔自然相减），整面再乘
+/// [`face_orientation_sign`] 给出的定向符号（环方向 + `Face.reversed`）。
+///
+/// **为什么不用 UV 卷绕方向定号**（任务书原方案）：面环的 UV 卷绕并非总是
+/// “外环逆时针”。凹圆角（`fillet::concave_fillet_on_l_prism`）的圆柱面外环在
+/// UV 里是顺时针，卷绕符号与 `face_orientation_sign` 里的环方向符号会重复相乘
+/// （净效果只剩 `Face.reversed`），圆柱面贡献整体反号，L 形棱柱体积 3.00858 →
+/// 3.00224。环方向已经由 `face_orientation_sign` 使用，这里只能取**相对**符号。
+///
+/// **退化接缝环兜底**：解析球/圆柱的接缝环表示（一个面只用一条赤道接缝线，
+/// 见 `analytic_quality::sphere_seam_brep` / `sphere_seam_3d_brep`）在 UV 里是
+/// 一条线，面积为 0，没有区域可积。这类面退回旧的自然域矩形积分——接缝环
+/// 表示的自然域**就是**整个面域，那里的矩形积分是精确的。
 fn curved_volume_contribution(
+    brep: &Brep,
+    face: usize,
+    surface: &Surface,
+    orientation: f64,
+    reference: Point3,
+    tolerance: f64,
+) -> OpsResult<f64> {
+    let chord_tolerance = (tolerance * 1e-3).max(1e-6);
+    let loops = match crate::surface_edit::face_uv_loops(brep, face, chord_tolerance) {
+        Ok(loops) => loops,
+        // 退化/不可采样环（接缝环表示）没有多边形区域：退回自然域矩形积分。
+        Err(_) => {
+            return legacy_curved_volume_integral(
+                brep,
+                face,
+                surface,
+                orientation,
+                reference,
+                tolerance,
+            )
+        }
+    };
+    let mut loop_areas = Vec::with_capacity(loops.len());
+    let mut total_abs_area = 0.0_f64;
+    for loop_ in &loops {
+        let signed = signed_area(&loop_.points);
+        if !signed.is_finite() {
+            return Err(OpsError::new(
+                "volume.orientation",
+                format!("面 {face} 的 UV 环面积非有限（{signed}）"),
+            ));
+        }
+        total_abs_area += signed.abs();
+        loop_areas.push(signed);
+    }
+    if let Ok((u_domain, v_domain)) = face_parameter_domain(brep, face, tolerance) {
+        let span = (u_domain[1] - u_domain[0]).abs() * (v_domain[1] - v_domain[0]).abs();
+        if total_abs_area <= span * 1e-12 + 1e-30 {
+            return legacy_curved_volume_integral(
+                brep,
+                face,
+                surface,
+                orientation,
+                reference,
+                tolerance,
+            );
+        }
+    }
+    let nodes = crate::surface_edit::triangle_gauss_nodes();
+    let mut total = 0.0;
+    for (loop_, signed) in loops.iter().zip(&loop_areas) {
+        if *signed == 0.0 {
+            continue;
+        }
+        let sign = match loop_.kind {
+            LoopKind::Outer => 1.0,
+            LoopKind::Inner => -1.0,
+        };
+        let integral =
+            integrate_volume_uv_polygon(surface, &loop_.points, reference, tolerance, &nodes)?;
+        total += sign * integral;
+    }
+    Ok(orientation * total / 3.0)
+}
+
+/// 旧的自然域矩形张量 Gauss 积分（接缝环表示 / 无法得到 UV 多边形时的兜底）。
+///
+/// 区域取 [`face_parameter_domain`]（优先记录的自然域），按曲面结点拆片，每片
+/// 8×8→16×16 自适应 Gauss。对“自然域 == 面域”的解析闭合面片（整球/半球/整圆柱
+/// 侧面）是精确的；对真正被 trim 裁剪的面会算多，因此只在拿不到 UV 多边形时用。
+fn legacy_curved_volume_integral(
     brep: &Brep,
     face: usize,
     surface: &Surface,

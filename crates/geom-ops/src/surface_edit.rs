@@ -2633,7 +2633,7 @@ fn clip_half_plane(polygon: &[Uv], axis: usize, value: f64, keep_less: bool) -> 
 }
 
 /// 用 u/v 断点把参数多边形拆成单调小区间，避免跨折角积分。
-fn split_uv_polygon(
+pub(crate) fn split_uv_polygon(
     polygon: &[Uv],
     u_breaks: &[f64],
     v_breaks: &[f64],
@@ -2707,7 +2707,7 @@ fn integrate_uv_polygon(surface: &Surface, polygon: &[Uv], tolerance: f64) -> Op
 }
 
 /// 自适应细分深度上限。4 等分下每层误差约降 64×，8 层已远超双精度。
-const UV_AREA_MAX_DEPTH: usize = 8;
+pub(crate) const UV_AREA_MAX_DEPTH: usize = 8;
 
 /// 单个参数三角形的 7 点 Dunavant 面积估计：`Area · Σ wᵢ |S_u × S_v|`。
 ///
@@ -2792,7 +2792,7 @@ fn adaptive_triangle_area(
     Ok(total)
 }
 
-fn triangulate_uv(polygon: &[Uv]) -> Vec<[Uv; 3]> {
+pub(crate) fn triangulate_uv(polygon: &[Uv]) -> Vec<[Uv; 3]> {
     crate::uv::triangulate(polygon, 1e-12)
 }
 
@@ -2800,7 +2800,7 @@ fn triangulate_uv(polygon: &[Uv]) -> Vec<[Uv; 3]> {
 ///
 /// `split_uv_polygon` 按断点半平面裁剪后，未跨越孔/斜边的单元会保持完整
 /// 矩形；这里用“面积 == 包围盒面积”判定，避免逐个顶点判平行。
-fn axis_aligned_rectangle_cell(cell: &[Uv]) -> Option<([f64; 2], [f64; 2])> {
+pub(crate) fn axis_aligned_rectangle_cell(cell: &[Uv]) -> Option<([f64; 2], [f64; 2])> {
     let (minimum, maximum) = crate::uv::bounding_box(cell)?;
     let width = maximum[0] - minimum[0];
     let height = maximum[1] - minimum[1];
@@ -2902,7 +2902,7 @@ fn adaptive_rectangle_area(
 }
 
 /// Dunavant 7 点规则（权重和为 1，作用在参数三角形上）。
-fn triangle_gauss_nodes() -> Vec<(f64, f64, f64)> {
+pub(crate) fn triangle_gauss_nodes() -> Vec<(f64, f64, f64)> {
     let a = 0.059_715_871_789_770;
     let b = 0.470_142_064_105_115;
     let c = 0.797_426_985_353_087;
