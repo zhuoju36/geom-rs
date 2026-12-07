@@ -1938,6 +1938,13 @@ fn parse_curve_with_source(
     })
 }
 
+/// 单个结点重数的上限。NURBS 的重数不可能超过「次数 + 1」；CAD 里次数一般 ≤ 10，
+/// 64 留足余量，同时把不可信输入能申请的展开规模钉死。
+const MAX_KNOT_MULTIPLICITY: usize = 64;
+
+/// 展开后结点总数的上限（1M × 8 字节 = 8 MB）。超大模型也不该超过这个量级。
+const MAX_EXPANDED_KNOTS: usize = 1_000_000;
+
 fn expand_knots(
     knots: &[f64],
     multiplicities: &[usize],
@@ -1954,9 +1961,10 @@ fn expand_knots(
             ),
         ));
     }
-    let total: usize = multiplicities.iter().sum();
-    let mut expanded = Vec::with_capacity(total);
-    for (index, (&knot, &multiplicity)) in knots.iter().zip(multiplicities.iter()).enumerate() {
+    // 先校验、后分配：`multiplicities` 来自不可信输入，`Vec::with_capacity(和)` 会在
+    // 校验之前按攻击者给的重数申请内存（`multiplicities:[4000000000]` 即可要 32 GB）。
+    let mut total: usize = 0;
+    for (index, &multiplicity) in multiplicities.iter().enumerate() {
         if multiplicity == 0 {
             return Err(ThreeDmError::invalid(
                 "nurbs.knot-count",
@@ -1964,6 +1972,30 @@ fn expand_knots(
                 "结点重数必须 >= 1",
             ));
         }
+        if multiplicity > MAX_KNOT_MULTIPLICITY {
+            return Err(ThreeDmError::invalid(
+                "nurbs.knot-count",
+                format!("{path}[{index}]"),
+                format!(
+                    "结点重数 {multiplicity} 超过上限 {MAX_KNOT_MULTIPLICITY}（NURBS 重数不应超过次数+1）"
+                ),
+            ));
+        }
+        total = total
+            .checked_add(multiplicity)
+            .ok_or_else(|| {
+                ThreeDmError::invalid("nurbs.knot-count", path, "结点重数之和溢出 usize")
+            })?;
+    }
+    if total > MAX_EXPANDED_KNOTS {
+        return Err(ThreeDmError::invalid(
+            "nurbs.knot-count",
+            path,
+            format!("展开后结点数 {total} 超过上限 {MAX_EXPANDED_KNOTS}"),
+        ));
+    }
+    let mut expanded = Vec::with_capacity(total);
+    for (&knot, &multiplicity) in knots.iter().zip(multiplicities.iter()) {
         for _ in 0..multiplicity {
             expanded.push(knot);
         }
@@ -3564,6 +3596,28 @@ mod tests {
         assert!(matches!(validation, ThreeDmError::Validation(_)));
         assert!(validation.to_string().contains("几何校验失败"));
         assert!(validation.source().is_some());
+    }
+
+    #[test]
+    fn expand_knots_rejects_hostile_multiplicities_before_allocating() {
+        // 攻击载荷：单个重数 40 亿。修复前 `Vec::with_capacity(4e9)` 会先申请 32 GB
+        // 再走到校验分支；修复后必须在校验阶段直接报错，内存零增长。
+        let hostile = expand_knots(&[0.0], &[4_000_000_000], "curves[0].knots").unwrap_err();
+        assert!(hostile.to_string().contains("nurbs.knot-count"));
+        assert!(
+            hostile.to_string().contains("超过上限"),
+            "应因重数超上限拒绝，实际：{hostile}"
+        );
+
+        // 重数之和超总量上限（20_000 × 64 = 1.28M > 1M）。
+        let knots: Vec<f64> = (0..20_000).map(|index| index as f64).collect();
+        let multiplicities = vec![MAX_KNOT_MULTIPLICITY; 20_000];
+        let too_many = expand_knots(&knots, &multiplicities, "surfaces[0].knotsU").unwrap_err();
+        assert!(too_many.to_string().contains("超过上限"), "实际：{too_many}");
+
+        // 边界值仍然合法：单个重数正好等于上限。
+        let edge = expand_knots(&[0.0, 1.0], &[MAX_KNOT_MULTIPLICITY, 1], "ok").unwrap();
+        assert_eq!(edge.len(), MAX_KNOT_MULTIPLICITY + 1);
     }
 
     #[test]
