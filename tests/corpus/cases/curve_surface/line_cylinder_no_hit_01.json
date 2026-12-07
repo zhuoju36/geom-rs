@@ -41,7 +41,8 @@
   "kind": "analytic",
   "values": {
    "hit_count": 0,
-   "points": []
+   "points": [],
+   "warnings_nonempty": false
   }
  },
  "tolerance": {

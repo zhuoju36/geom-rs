@@ -109,16 +109,20 @@
   "kind": "analytic",
   "values": {
    "volume": 14.804406601634037,
+   "area": 59.21762640653615,
    "naked_edges": 0,
    "closed": true,
-   "solid": true
+   "solid": true,
+   "valid": true,
+   "non_manifold_edges": 0,
+   "face_count@min": 1
   }
  },
  "tolerance": {
-  "relative": 0.005,
+  "relative": 0.0045,
   "absolute": 0.0
  },
  "tags": [],
- "notes": "NURBS（有理二次）闭合圆轨道 + 圆截面 → 环面体积解析。",
+ "notes": "NURBS（有理二次）闭合圆轨道 + 圆截面 → 环面：V=2π²Rr²、A=4π²Rr（48 站直纹近似，实测 ~3e-3）。",
  "repro": "cargo run -p geom-adv --example corpus_runner -- --case sweep.sweep1_nurbs_rail_01"
 }

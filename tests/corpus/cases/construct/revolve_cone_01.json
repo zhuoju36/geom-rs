@@ -44,7 +44,10 @@
    "area": 35.22071741263713,
    "naked_edges": 0,
    "closed": true,
-   "solid": true
+   "solid": true,
+   "valid": true,
+   "non_manifold_edges": 0,
+   "face_count@min": 1
   }
  },
  "tolerance": {

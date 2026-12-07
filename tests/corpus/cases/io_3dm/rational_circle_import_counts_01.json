@@ -1,0 +1,32 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "io_3dm.rational_circle_import_counts_01",
+ "feature": "io_3dm",
+ "op": "import_counts",
+ "params": {
+  "fixture": "three_dm/rational-circle-faces-only.json"
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "faces": 1,
+   "loops": 1,
+   "trims": 1,
+   "edges": 1,
+   "vertices": 1,
+   "shells": 1,
+   "topology_complete": true,
+   "gaps_empty": true,
+   "valid": true
+  }
+ },
+ "tolerance": {
+  "relative": 0.0,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "有理二次整圆盘 sidecar 行的完整拓扑计数（1 面/1 环/1 裁剪/1 边/1 顶点/1 壳），替代与 writeback_roundtrip_01 重复的用例。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case io_3dm.rational_circle_import_counts_01"
+}

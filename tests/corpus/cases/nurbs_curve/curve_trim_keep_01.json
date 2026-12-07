@@ -1,0 +1,50 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "nurbs_curve.curve_trim_keep_01",
+ "feature": "nurbs_curve",
+ "op": "curve_trim",
+ "params": {
+  "curve": {
+   "kind": "line",
+   "start": [
+    0,
+    0,
+    0
+   ],
+   "end": [
+    4,
+    0,
+    0
+   ]
+  },
+  "start": 0.2,
+  "end": 0.6,
+  "mode": "keep"
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "piece_count": 1,
+   "total_length": 1.6,
+   "first_start": [
+    0.8,
+    0,
+    0
+   ],
+   "last_end": [
+    2.4,
+    0,
+    0
+   ]
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "长度 4 直线（参数域 [0,1]）保留 [0.2,0.6]：1 段、长 1.6，端点 (0.8,0)/(2.4,0)。覆盖 trim_curve Keep。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case nurbs_curve.curve_trim_keep_01"
+}

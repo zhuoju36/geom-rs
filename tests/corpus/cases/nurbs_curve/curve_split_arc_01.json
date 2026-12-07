@@ -1,0 +1,56 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "nurbs_curve.curve_split_arc_01",
+ "feature": "nurbs_curve",
+ "op": "curve_split",
+ "params": {
+  "curve": {
+   "kind": "arc",
+   "center": [
+    0,
+    0,
+    0
+   ],
+   "radius": 2.0,
+   "normal": [
+    0,
+    0,
+    1
+   ],
+   "x_axis": [
+    1,
+    0,
+    0
+   ],
+   "start_angle": 0.0,
+   "end_angle": 1.5707963267948966
+  },
+  "parameter": 0.7853981633974483
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "left_length": 1.5707963267948966,
+   "right_length": 1.5707963267948966,
+   "left_end": [
+    1.4142135623730951,
+    1.414213562373095,
+    0
+   ],
+   "right_start": [
+    1.4142135623730951,
+    1.414213562373095,
+    0
+   ]
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "r=2 四分之一圆弧在 π/4 分裂：两段弧长各 π/2，分裂点 (√2,√2,0)。覆盖 Arc 分裂。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case nurbs_curve.curve_split_arc_01"
+}

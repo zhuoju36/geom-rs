@@ -54,14 +54,17 @@
    "area": 59.21762640653615,
    "naked_edges": 0,
    "closed": true,
-   "solid": true
+   "solid": true,
+   "valid": true,
+   "non_manifold_edges": 0,
+   "face_count@min": 1
   }
  },
  "tolerance": {
-  "relative": 0.02,
+  "relative": 0.0045,
   "absolute": 0.0
  },
  "tags": [],
- "notes": "截面圆 r=0.5 沿 R=3 闭合圆轨道：环面 V=2π²Rr²、A=4π²Rr（48 站直纹近似，2% 容差）。",
+ "notes": "截面圆 r=0.5 沿 R=3 闭合圆轨道：环面 V=2π²Rr²、A=4π²Rr（48 站直纹近似，实测 ~3e-3，4.5e-3 容差）。",
  "repro": "cargo run -p geom-adv --example corpus_runner -- --case sweep.sweep1_circle_closed_rail_01"
 }

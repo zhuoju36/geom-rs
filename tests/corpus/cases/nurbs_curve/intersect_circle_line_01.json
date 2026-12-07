@@ -1,0 +1,71 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "nurbs_curve.intersect_circle_line_01",
+ "feature": "nurbs_curve",
+ "op": "intersect_curves",
+ "params": {
+  "curve": {
+   "kind": "arc",
+   "center": [
+    0,
+    0,
+    0
+   ],
+   "radius": 2.0,
+   "normal": [
+    0,
+    0,
+    1
+   ],
+   "x_axis": [
+    1,
+    0,
+    0
+   ],
+   "start_angle": 0.3,
+   "end_angle": 6.583185307179586
+  },
+  "second": {
+   "kind": "line",
+   "start": [
+    -3,
+    0,
+    0
+   ],
+   "end": [
+    3,
+    0,
+    0
+   ]
+  }
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "hit_count": 2,
+   "points": [
+    [
+     -2,
+     0,
+     0
+    ],
+    [
+     2,
+     0,
+     0
+    ]
+   ],
+   "residual": 0.0,
+   "all_converged": true
+  }
+ },
+ "tolerance": {
+  "relative": 1e-05,
+  "absolute": 1e-06
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "整圆 r=2（角度域 0.3..0.3+2π，避免交点在接缝上）× x 轴直线：两个横截交 (±2,0,0)；覆盖有理曲线 NURBS 化的曲线-曲线求交。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case nurbs_curve.intersect_circle_line_01"
+}

@@ -47,7 +47,9 @@
    "area": 52.0,
    "complete": true,
    "non_manifold_edges": 0,
-   "boundary_edges": 0
+   "boundary_edges": 0,
+   "degenerate_triangles": 0,
+   "flipped_triangles": 0
   }
  },
  "tolerance": {

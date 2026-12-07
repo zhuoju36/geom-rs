@@ -41,9 +41,11 @@
   "kind": "analytic",
   "values": {
    "area": 12.566370614359172,
-   "boundary_edges@min": 1,
+   "boundary_edges": 256,
    "non_manifold_edges": 0,
-   "complete": true
+   "complete": true,
+   "degenerate_triangles": 0,
+   "flipped_triangles": 0
   }
  },
  "tolerance": {
@@ -53,6 +55,6 @@
  "tags": [
   "fast"
  ],
- "notes": "圆柱侧面（r=1,h=2）三角化：侧面积 2πrh=4π，接缝焊接后无内部裸边。",
+ "notes": "圆柱侧面（r=1,h=2）三角化：侧面积 2πrh=4π，接缝焊接后无内部裸边；两条开放边界的离散边数 256（u 封闭、v 两端开放）。",
  "repro": "cargo run -p geom-adv --example corpus_runner -- --case tessellation.cylinder_01"
 }

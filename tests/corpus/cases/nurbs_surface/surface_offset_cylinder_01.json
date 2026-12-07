@@ -41,6 +41,11 @@
    "is_approximate": false,
    "max_error": 0.0,
    "radius": 2.5,
+   "point": [
+    -2.5,
+    0.0,
+    2.0
+   ],
    "warnings_nonempty": false
   }
  },
@@ -51,6 +56,6 @@
  "tags": [
   "fast"
  ],
- "notes": "M6.1 曲面 offset：圆柱 r=2 外偏 0.5 -> r=2.5，域 [0,2π]×[0,4] 面积 2π·2.5·4=20π。",
+ "notes": "M6.1 曲面 offset：圆柱 r=2 外偏 0.5 -> r=2.5，域 [0,2π]×[0,4] 面积 2π·2.5·4=20π；域中心 (π,2) 求值 (-2.5,0,2) 验证半径/位置。",
  "repro": "cargo run -p geom-adv --example corpus_runner -- --case nurbs_surface.surface_offset_cylinder_01"
 }

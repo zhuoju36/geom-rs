@@ -38,7 +38,9 @@
    "complete": true,
    "same_mesh": true,
    "same_triangle_count": true,
-   "same_vertex_count": true
+   "same_vertex_count": true,
+   "degenerate_triangles": 0,
+   "flipped_triangles": 0
   }
  },
  "tolerance": {
@@ -49,6 +51,6 @@
   "fast",
   "parallel"
  ],
- "notes": "单张整球面（>4096 三角形）分别强制串行/并行三角化：positions/normals/indices 逐位相同、面积对 4π；覆盖 M6.2 并行确定性。",
+ "notes": "单张整球面（>4096 三角形）分别强制串行/并行三角化：positions/normals/indices 逐位相同、面积对 4π；覆盖 M6.2 并行确定性；水密、无退化/翻转三角形。",
  "repro": "cargo run -p geom-adv --example corpus_runner -- --case tessellation.single_face_parallel_determinism_01"
 }

@@ -66,16 +66,19 @@
    "area": 37.69911184307752,
    "naked_edges": 2,
    "closed": false,
-   "solid": false
+   "solid": false,
+   "valid": true,
+   "non_manifold_edges": 0,
+   "face_count@min": 1
   }
  },
  "tolerance": {
-  "relative": 0.02,
+  "relative": 0.0045,
   "absolute": 0.0
  },
  "tags": [
   "fast"
  ],
- "notes": "开放截面沿两条闭合同心轨：平面环带 A=π(R²−r²)。",
+ "notes": "开放截面沿两条闭合同心轨：平面环带 A=π(R²−r²)（48 站直纹近似，实测 ~3e-3）。",
  "repro": "cargo run -p geom-adv --example corpus_runner -- --case sweep.sweep2_annulus_01"
 }

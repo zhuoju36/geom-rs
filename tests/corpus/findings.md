@@ -112,10 +112,12 @@ debug 约 10.8s，是语料里最慢的算例（已移出 fast，只进 full）�
 
 ## F5. loft 对 Arc 截面按站重采样成多边形（表示差异，非 bug）
 
-`loft_solid` 对非 Polyline 截面“参数均匀重采样”（默认约 33 站），圆 →
-圆放样实际是 33 边形直纹面：体积比解析圆台小
-`(33/2π)·sin(2π/33) ≈ 0.6%`。语料 `construct.loft_circles_01` 因此用 1e-2
-容差并在 `notes` 说明；解析参考仍是理想圆台 `14π/3`。
+`loft_solid` 对非 Polyline 截面“参数均匀重采样”（默认 33 站），圆 →
+圆放样实际是 33 边形直纹面。语料 `construct.loft_circles_01` 的参考已改成
+**33 边形圆台**：体积按 `V=h/3(A1+A2+√(A1A2))`，面积按 33 个双线性直纹扇区
+`∫|S_u×S_v|`（mpmath 独立积分）+ 两个 33 边形端盖；与 33 边形表示逐项一致
+（1e-9 容差），不再用 1e-2 容差把 `(33/2π)·sin(2π/33)≈0.6%` 的表示差当成
+算法精度。
 
 ## F6. `offset_curve` 的开放折线在缺省平面法向时可能落到另一侧
 
@@ -171,20 +173,24 @@ trim.polycurve: 复合曲线投影到参数域后无法重建（段参数域非�
 语料移除该通过算例，保留此限制；替代覆盖用 `cap_extruded_ellipse_01` /
 `cap_extruded_trapezoid_01`。
 
-## F11. `cap_boundaries` 曲面盖只接受手工 2 边月牙（M6.1 工作树，未修）
+## F11. `cap_boundaries` 曲面盖对公开 `revolve_surface` 的 4 边月牙（已修复）
 
-M6.1 的球面补片测试用**手工构造**的 `spherical_lune_patch`（两条经线、
-2 条裸边）可以通过；但语料用公开的
-`revolve_surface(半圆母线, z, π/2)` 得到的月牙是 4 条边界边（seam 与极点
-被拆开），`cap_boundaries` 返回：
+> **M6.1 更新（已修复）**：`cap_boundaries` 现在能消费公开
+> `revolve_surface(半圆母线, z, π/2)` 生成的 1/4 球面月牙（4 条边界边，
+> seam/极点被拆开），用球面补片补成完整球。语料新增通过算例
+> `sew_cap.cap_spherical_surface_01`（R=2：V=32π/3、A=16π、2 面、水密）。
+> 下文保留修复前记录。
+
+修复前的行为：手工构造的 `spherical_lune_patch`（两条经线、2 条裸边）可以
+通过；但公开 `revolve_surface` 得到的月牙是 4 条边界边（seam 与极点被拆开），
+`cap_boundaries` 返回：
 
 ```
 cap.boundary: 边界顶点 2 关联 1 条边界边使用（开放边界应恰好 2，非流形/断链）
 ```
 
-输入本身 `validate` 通过、`naked_edges=4`，说明是 cap 对 seam/pole 拆分的
-边界串接限制，不是输入非法。语料 `cap_spherical_surface_pending_01` 保持
-pending；M6.1 稳定后应支持公开构造出的月牙。
+输入本身 `validate` 通过、`naked_edges=4`，属 cap 对 seam/pole 拆分的边界
+串接限制，不是输入非法。
 
 ## F12. M6.0 极点正规化要求 u=2π 极点球冠；语料球表示改为两半球（已适配）
 
@@ -199,17 +205,42 @@ M6.0 的 `boolean_curved` 在面域分析前把“u 跨度 = 2π、v 到达极�
 intersection}_01` 恢复通过。这不是改源码，也不改参考值，只是把测试几何
 换成 M6.0 接受的等价表示。
 
-## M6 API 状态（算例侧，2026-12-06）
+## F13. `closest_point` 对闭合折线/NURBS 在斜接拐角返回局部极小（未修）
 
-以下 M6 能力在本分支尚未稳定/可用，算例用 `status:"pending"` + `reference.kind:"na"`
-显式记录，报告按 N/A 计，不伪造通过：
+`offset_curve.rectangle_outward_01` 的偏移曲线是**闭合折线**（4 段）。
+把偏移折线先 `to_nurbs` 再 `geom_nurbs::closest_point` 时，外凸斜接拐角
+`(-0.5,-0.5)` 到原矩形 `[0,3]×[0,2]` 的真实最近距离是 `0.5√2=0.7071`，
+但 `closest_point` 返回 `0.9718`（局部解，非全局最小），使“9 点采样距离
+误差”达到 0.4718。这不是斜接几何错，而是折线 NURBS 化后的最近点反解问题。
 
-| 算例 | 期望 API | 当前行为 |
+语料侧不掩盖：偏移自检对 **Line/Polyline 用解析线段距离**；逐段中点断言
+`distance_error_max=0`，斜接拐角单独断言解析值 `corner_distance_max`
+（外凸 `d√2`，内缩 `d`）。建议 `geom-nurbs` 属主复核 degree-1 NURBS 的
+closest_point（尤其 `closed=true`）的初值/区间定位。
+
+## F14. `intersect_curves` 对闭合曲线接缝不去重（未修）
+
+`geom_nurbs::intersect_curves` 按参数去重，但闭合圆在接缝 `u=0` 与
+`u=2π` 是同一个点；当交点正好落在接缝上时会返回 3 个命中（[−2,0,0]、
+[2,0,0]、[2,0,0]），其中后两个是同一几何点。语料
+`nurbs_curve.intersect_circle_line_01` 改用角度域 `0.3..0.3+2π` 的整圆
+把接缝移开交点，断言 2 个横截交；这是测试几何选择，不是放宽断言。
+建议按 **几何点** 去重（或把接缝参数视为同一点）。
+
+## M6 API 状态（算例侧，2026-12-07）
+
+M6.1 的 miter pipe 与非平面曲面盖 API 已可用，两个 pending 算例已改为
+解析参考的通过算例，当前 200 例中**没有 `status:"pending"`**：
+
+| 原 pending 算例 | 现算例 | 覆盖 |
 |---|---|---|
-| `sew_cap.cap_spherical_surface_pending_01` | 非平面曲面盖 | 手工 2 边月牙测试通过；公开 `revolve_surface` 的 4 边月牙报 `cap.boundary`（见 F11） |
-| `pipe.miter_pipe_pending_01` | miter pipe | 折线尖角显式 `pipe.sharp-corner` |
+| `pipe.miter_pipe_pending_01` | `pipe.miter_pipe_01` | `pipe_curve_mitered`：直角斜接 V=π/2、A=5π/2、4 面水密 |
+| `sew_cap.cap_spherical_surface_pending_01` | `sew_cap.cap_spherical_surface_01` | `revolve_surface` 球面月牙 → cap 补成完整球 V=4πR³/3、A=4πR² |
 
-已可用的 M6 相关覆盖（均已改为 pass，不用 pending 充数）：
+runner 仍支持 `status:"pending"`（按 N/A 计，且要求 `reference.kind:"na"`、
+校验几何参数可解析），但不应再用来掩盖已实现的 API。
+
+已可用的 M6 相关覆盖（均为 pass，不用 pending 充数）：
 
 - 曲面 offset 3 例（`nurbs_surface.surface_offset_{plane,cylinder,nurbs_plane}_01`）：
   平面/圆柱保持解析类型，NURBS 平面走采样+拟合（`is_approximate=true`，
@@ -223,5 +254,6 @@ intersection}_01` 恢复通过。这不是改源码，也不改参考值，只�
 - 单面三角化串行/并行逐位一致 1 例
   （`tessellation.single_face_parallel_determinism_01`）。
 
-OCCT sidecar 没有方向投影 / 非平面 cap / miter API，因此剩余 pending 参考
-只能等 geom API 合并后另用解析或 OCCT 生成。
+OCCT sidecar 没有方向投影 / 非平面 cap / miter API；这些能力已用解析参考
+（方向投影端点/残差、曲面 offset 位置、球面月牙 V/A、miter V/A）覆盖，
+不再依赖 pending 占位。

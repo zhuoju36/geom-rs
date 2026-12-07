@@ -51,7 +51,8 @@
      0
     ]
    ],
-   "all_converged": true
+   "all_converged": true,
+   "warnings_nonempty": true
   }
  },
  "tolerance": {

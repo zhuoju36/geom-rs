@@ -41,7 +41,9 @@
    "area_before": 6.0,
    "area_after": 2.0,
    "curve_kind": "polyline",
-   "is_approximate": false
+   "is_approximate": false,
+   "distance_error_max": 0.0,
+   "corner_distance_max": 0.5
   }
  },
  "tolerance": {
@@ -51,6 +53,6 @@
  "tags": [
   "fast"
  ],
- "notes": "3×2 矩形内缩 0.5 → 2×1：周长 6、面积 2（拐角是斜接，不把拐角点纳入点到曲线距离断言）。",
+ "notes": "3×2 矩形内缩 0.5 → 2×1：周长 6、面积 2。斜接拐角点到原曲线距离 = d = 0.5（内缩拐角不放大）；逐段中点距离误差 0。",
  "repro": "cargo run -p geom-adv --example corpus_runner -- --case offset_curve.rectangle_inward_01"
 }

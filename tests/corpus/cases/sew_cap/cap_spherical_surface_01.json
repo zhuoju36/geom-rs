@@ -1,0 +1,66 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "sew_cap.cap_spherical_surface_01",
+ "feature": "sew_cap",
+ "op": "cap_boundaries",
+ "params": {
+  "solid": {
+   "kind": "revolve_surface",
+   "profile": {
+    "kind": "arc",
+    "center": [
+     0,
+     0,
+     0
+    ],
+    "radius": 2.0,
+    "normal": [
+     0,
+     -1,
+     0
+    ],
+    "x_axis": [
+     1,
+     0,
+     0
+    ],
+    "start_angle": -1.5707963267948966,
+    "end_angle": 1.5707963267948966
+   },
+   "axis_origin": [
+    0,
+    0,
+    0
+   ],
+   "axis": [
+    0,
+    0,
+    1
+   ],
+   "angle": 1.5707963267948966
+  }
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "volume": 33.510321638291124,
+   "area": 50.26548245743669,
+   "naked_edges": 0,
+   "face_count": 2,
+   "closed": true,
+   "solid": true,
+   "valid": true,
+   "non_manifold_edges": 0,
+   "face_count@min": 1
+  }
+ },
+ "tolerance": {
+  "relative": 1e-06,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "M6.1 曲面盖：半圆母线绕 z 转 90° 的球面月牙（revolve_surface），cap_boundaries 用球面补片补成完整球。解析 V=4πR³/3=32π/3、A=4πR²=16π；2 面（月牙 + 球面补片）、水密。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case sew_cap.cap_spherical_surface_01"
+}

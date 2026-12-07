@@ -46,16 +46,19 @@
    "area": 25.132741228718345,
    "naked_edges": 0,
    "closed": true,
-   "solid": true
+   "solid": true,
+   "valid": true,
+   "non_manifold_edges": 0,
+   "face_count@min": 1
   }
  },
  "tolerance": {
-  "relative": 1e-06,
+  "relative": 1e-09,
   "absolute": 0.0
  },
  "tags": [
   "fast"
  ],
- "notes": "圆 r=1 沿直线扫掠 3：圆柱 V=3π、A=8π。",
+ "notes": "圆 r=1 沿直线扫掠 3：圆柱 V=3π、A=8π（直纹精确，1e-9 容差）。",
  "repro": "cargo run -p geom-adv --example corpus_runner -- --case sweep.sweep1_circle_line_01"
 }

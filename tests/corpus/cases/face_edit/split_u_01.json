@@ -18,7 +18,10 @@
    "area_a": 0.4,
    "area_b": 0.6,
    "face_count": 2,
-   "shares_edge": true
+   "shares_edge": true,
+   "valid": true,
+   "non_manifold_edges": 0,
+   "face_count@min": 1
   }
  },
  "tolerance": {

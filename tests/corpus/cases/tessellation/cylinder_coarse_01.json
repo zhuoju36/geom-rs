@@ -40,17 +40,20 @@
   "kind": "analytic",
   "values": {
    "area": 12.566370614359172,
+   "boundary_edges": 128,
    "non_manifold_edges": 0,
-   "complete": true
+   "complete": true,
+   "degenerate_triangles": 0,
+   "flipped_triangles": 0
   }
  },
  "tolerance": {
-  "relative": 0.01,
+  "relative": 0.004,
   "absolute": 0.0
  },
  "tags": [
   "fast"
  ],
- "notes": "圆柱侧面粗档（deflection=0.05）：面积对解析 4π，1% 容差；与细档对照验证 deflection 对误差的影响。",
+ "notes": "圆柱侧面粗档（deflection=0.05）：面积对解析 4π（实测 ~4e-4），4e-3 容差；与细档对照验证 deflection 对误差的影响（边界离散边数 128）。",
  "repro": "cargo run -p geom-adv --example corpus_runner -- --case tessellation.cylinder_coarse_01"
 }

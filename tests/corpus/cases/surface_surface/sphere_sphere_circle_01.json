@@ -31,7 +31,8 @@
    "kind_first": "circle",
    "closed_first": true,
    "length": 12.167336027920836,
-   "max_distance": 0.0
+   "max_distance": 0.0,
+   "warnings_nonempty": false
   }
  },
  "tolerance": {

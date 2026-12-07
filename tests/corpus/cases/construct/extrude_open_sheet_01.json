@@ -41,7 +41,10 @@
   "values": {
    "area": 40,
    "closed": false,
-   "solid": false
+   "solid": false,
+   "valid": true,
+   "non_manifold_edges": 0,
+   "face_count@min": 1
   }
  },
  "tolerance": {

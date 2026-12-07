@@ -135,7 +135,7 @@ for (const [key, ids] of paramsSeen) {
   }
 }
 
-const FAST_CLAIM = 172
+const FAST_CLAIM = 188
 const fast = cases.filter((doc) => Array.isArray(doc.tags) && doc.tags.includes('fast'))
 if (fast.length !== FAST_CLAIM) warn(`fast 标签数 ${fast.length}，README 声称 ${FAST_CLAIM}`)
 
@@ -330,6 +330,76 @@ function simpson(f, a, b, n = 20000) {
   assertClose('io_3dm.typed_line_brep_counts_01', 'trims', typed.topology.trims.length)
   assertClose('io_3dm.typed_line_brep_counts_01', 'vertices', typed.topology.vertices.length)
   assertClose('io_3dm.typed_line_brep_counts_01', 'shells', typed.topology.shells.length)
+}
+
+/* ───────────────────────── P1 回归检查 ───────────────────────── */
+
+// 这些检查对应审查报告 P1-1..P1-6：一旦回退会直接 FAIL，而不是只留一条
+// 人工解读的 NOTE。
+{
+  const refValues = (doc) => doc.reference?.values ?? {}
+
+  // P1-1：miter pipe 必须有一个解析参考的通过算例（不是 pending/N/A）。
+  const miterCases = cases.filter((doc) => doc.params?.miter === true)
+  if (!miterCases.some((doc) => doc.reference?.kind === 'analytic')) {
+    fail('P1-1: 没有 params.miter=true 的解析参考 miter pipe 算例')
+  }
+
+  // P1-2：曲面盖必须用公开 revolve_surface 输入建通过算例。
+  if (!cases.some((doc) => doc.params?.solid?.kind === 'revolve_surface')) {
+    fail('P1-2: 没有 revolve_surface 输入的曲面盖算例')
+  }
+
+  // P1-3：重参数化/归一化必须在映射结果上求值并断言残差。
+  for (const doc of cases.filter(
+    (doc) =>
+      ['normalize_curve', 'reparameterize_curve', 'reparameterize_surface'].includes(doc.op) &&
+      doc.reference?.kind !== 'error',
+  )) {
+    const values = refValues(doc)
+    for (const key of ['map_residual', 'sample_residual_max']) {
+      if (!(key in values)) fail(`P1-3: ${doc.id} 缺少映射断言 ${key}`)
+    }
+  }
+
+  // P1-4：曲面布尔补拓扑/水密断言；tess 全部补退化/翻转断言。
+  for (const doc of cases.filter(
+    (doc) => doc.op === 'curved_boolean' && doc.reference?.kind === 'occt',
+  )) {
+    const values = refValues(doc)
+    for (const key of ['naked_edges', 'face_count@min', 'valid', 'non_manifold_edges']) {
+      if (!(key in values)) fail(`P1-4: ${doc.id} 缺少曲面布尔拓扑断言 ${key}`)
+    }
+  }
+  for (const doc of cases.filter((doc) => doc.feature === 'tessellation')) {
+    const values = refValues(doc)
+    for (const key of ['degenerate_triangles', 'flipped_triangles']) {
+      if (!(key in values)) fail(`P1-4: ${doc.id} 缺少三角化质量断言 ${key}`)
+    }
+  }
+
+  // P1-5：tess 的 OCCT 参考必须是 B-rep 精确面积，不得再标成“三角化”。
+  for (const doc of cases.filter(
+    (doc) => doc.feature === 'tessellation' && doc.reference?.kind === 'occt',
+  )) {
+    if (doc.reference?.source?.operation !== 'brep-area') {
+      fail(`P1-5: ${doc.id} 的 OCCT source.operation 应为 brep-area`)
+    }
+    if (!/B-rep/.test(doc.notes ?? '')) {
+      fail(`P1-5: ${doc.id} 的 notes 未说明是 OCCT B-rep 面积（不是网格面积）`)
+    }
+  }
+
+  // P1-6 / P2：OCCT 参考要可移植、可刷新（不写机器绝对路径；保留查询 spec）。
+  for (const doc of cases.filter((doc) => doc.reference?.kind === 'occt')) {
+    const source = doc.reference?.source ?? {}
+    if (typeof source.sidecar !== 'string' || source.sidecar.startsWith('/')) {
+      fail(`P1-6: ${doc.id} 的 source.sidecar 不是可移植逻辑名`)
+    }
+    if (!doc.reference?.occt) {
+      warn(`${doc.id}: OCCT 参考缺少 reference.occt 查询 spec（无法 occt-refs --refresh）`)
+    }
+  }
 }
 
 /* ───────────────────────── 可选：报告一致性 ───────────────────────── */

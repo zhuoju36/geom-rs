@@ -1,0 +1,58 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "nurbs_curve.intersect_lines_01",
+ "feature": "nurbs_curve",
+ "op": "intersect_curves",
+ "params": {
+  "curve": {
+   "kind": "line",
+   "start": [
+    0,
+    0,
+    0
+   ],
+   "end": [
+    2,
+    2,
+    0
+   ]
+  },
+  "second": {
+   "kind": "line",
+   "start": [
+    0,
+    2,
+    0
+   ],
+   "end": [
+    2,
+    0,
+    0
+   ]
+  }
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "hit_count": 1,
+   "points": [
+    [
+     1,
+     1,
+     0
+    ]
+   ],
+   "residual": 0.0,
+   "all_converged": true
+  }
+ },
+ "tolerance": {
+  "relative": 1e-06,
+  "absolute": 1e-07
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "两条对角线 (0,0)→(2,2) 与 (0,2)→(2,0) 横截交于 (1,1,0)：覆盖 geom_nurbs::intersect_curves（NURBS 化 + Newton 精化）。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case nurbs_curve.intersect_lines_01"
+}

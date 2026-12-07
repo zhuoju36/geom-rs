@@ -41,7 +41,9 @@
    "area_before": 6.0,
    "area_after": 12.0,
    "curve_kind": "polyline",
-   "is_approximate": false
+   "is_approximate": false,
+   "distance_error_max": 0.0,
+   "corner_distance_max": 0.7071067811865476
   }
  },
  "tolerance": {
@@ -51,6 +53,6 @@
  "tags": [
   "fast"
  ],
- "notes": "3×2 矩形外扩 0.5 → 4×3：周长 14、面积 12（拐角斜接）。",
+ "notes": "3×2 矩形外扩 0.5 → 4×3：周长 14、面积 12。外凸斜接拐角点到原曲线距离 = d√2 (=0.7071…)，所以逐段中点断言距离误差 0，拐角单独用解析 d√2 断言（旧 9 点采样在拐角处得到 0.9718 是 NURBS closest_point 的局部解，不是几何距离）。",
  "repro": "cargo run -p geom-adv --example corpus_runner -- --case offset_curve.rectangle_outward_01"
 }

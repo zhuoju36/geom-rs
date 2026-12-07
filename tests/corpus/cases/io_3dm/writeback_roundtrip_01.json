@@ -12,7 +12,9 @@
    "faces": 10,
    "edges": 24,
    "trims": 48,
-   "same_counts": true
+   "vertices": 16,
+   "same_counts": true,
+   "same_geometry": true
   }
  },
  "tolerance": {
@@ -22,6 +24,6 @@
  "tags": [
   "fast"
  ],
- "notes": "to_three_dm_json 回写后再 import_line：计数不变（sidecar 行格式往返）。",
+ "notes": "to_three_dm_json 回写后再 import_line：计数与几何指纹都不变（sidecar 行格式往返；不只看计数）。",
  "repro": "cargo run -p geom-adv --example corpus_runner -- --case io_3dm.writeback_roundtrip_01"
 }

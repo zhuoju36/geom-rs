@@ -65,6 +65,11 @@
    "surface_kind": "nurbs",
    "is_approximate": true,
    "max_error@max": 0.0001,
+   "point": [
+    0.5,
+    0.5,
+    -0.5
+   ],
    "warnings_nonempty": true
   }
  },
@@ -75,6 +80,6 @@
  "tags": [
   "fast"
  ],
- "notes": "M6.1 曲面 offset：双线性 NURBS 平面沿 -Z 偏 0.5，采样+3 次张量积拟合输出 NURBS（is_approximate=true），面积仍为 1，拟合最大偏差 ≤1e-4（表示差异，1e-3 容差）。",
+ "notes": "M6.1 曲面 offset：双线性 NURBS 平面沿 -Z 偏 0.5，采样+3 次张量积拟合输出 NURBS（is_approximate=true），面积仍为 1；域中心求值 (0.5,0.5,-0.5) 验证偏移位置，拟合最大偏差 ≤1e-4。",
  "repro": "cargo run -p geom-adv --example corpus_runner -- --case nurbs_surface.surface_offset_nurbs_plane_01"
 }

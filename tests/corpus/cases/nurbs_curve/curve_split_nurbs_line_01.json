@@ -1,0 +1,60 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "nurbs_curve.curve_split_nurbs_line_01",
+ "feature": "nurbs_curve",
+ "op": "curve_split",
+ "params": {
+  "curve": {
+   "kind": "nurbs",
+   "degree": 1,
+   "knots": [
+    0,
+    0,
+    4,
+    4
+   ],
+   "control_points": [
+    [
+     0,
+     0,
+     0
+    ],
+    [
+     4,
+     0,
+     0
+    ]
+   ],
+   "rational": false,
+   "closed": false,
+   "periodic": false
+  },
+  "parameter": 1.5
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "left_length": 1.5,
+   "right_length": 2.5,
+   "left_end": [
+    1.5,
+    0,
+    0
+   ],
+   "right_start": [
+    1.5,
+    0,
+    0
+   ]
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "NURBS 直线域 [0,4] 在 t=1.5 分裂：两段长 1.5/2.5，分裂点 (1.5,0,0)。覆盖 geom_ops::curve::split_curve。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case nurbs_curve.curve_split_nurbs_line_01"
+}

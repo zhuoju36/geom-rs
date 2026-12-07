@@ -1,0 +1,52 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "tessellation.check_mesh_sphere_01",
+ "feature": "tessellation",
+ "op": "mesh_check",
+ "params": {
+  "solid": {
+   "kind": "uv_face",
+   "surface": {
+    "kind": "sphere",
+    "center": [
+     0,
+     0,
+     0
+    ],
+    "radius": 1.0
+   },
+   "u_range": [
+    0.0,
+    6.283185307179586
+   ],
+   "v_range": [
+    -1.5707963267948966,
+    1.5707963267948966
+   ]
+  },
+  "deflection": 0.5,
+  "angle": 0.35
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "boundary_edges": 0,
+   "non_manifold_edges": 0,
+   "degenerate_triangles": 0,
+   "flipped_triangles": 0,
+   "self_intersections": 0,
+   "self_intersection_checked": true,
+   "complete": true,
+   "triangles@min": 1
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "geom_mesh::check_mesh 对整球面网格：水密、无退化/翻转三角形；粗档（deflection=0.5）三角形数在 check_mesh 配对上限内，自交检查完成（self_intersection_checked=true）。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case tessellation.check_mesh_sphere_01"
+}

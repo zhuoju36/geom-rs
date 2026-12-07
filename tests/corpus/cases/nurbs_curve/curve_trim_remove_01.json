@@ -1,0 +1,50 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "nurbs_curve.curve_trim_remove_01",
+ "feature": "nurbs_curve",
+ "op": "curve_trim",
+ "params": {
+  "curve": {
+   "kind": "line",
+   "start": [
+    0,
+    0,
+    0
+   ],
+   "end": [
+    4,
+    0,
+    0
+   ]
+  },
+  "start": 0.2,
+  "end": 0.6,
+  "mode": "remove"
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "piece_count": 2,
+   "total_length": 2.4,
+   "first_start": [
+    0,
+    0,
+    0
+   ],
+   "last_end": [
+    4,
+    0,
+    0
+   ]
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "同一线段删除 [0.2,0.6]：剩 2 段、总长 2.4（0.8+1.6），首尾仍是 (0,0)/(4,0)。覆盖 trim_curve Remove（多段结果）。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case nurbs_curve.curve_trim_remove_01"
+}

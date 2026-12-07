@@ -36,11 +36,18 @@
   "values": {
    "u0": 0.0,
    "u1": 1.0,
+   "original_point": [
+    0.5,
+    0,
+    0
+   ],
    "point": [
     0.5,
     0,
     0
    ],
+   "map_residual": 0.0,
+   "sample_residual_max": 0.0,
    "domain_is_natural": false
   }
  },
@@ -51,6 +58,6 @@
  "tags": [
   "fast"
  ],
- "notes": "NURBS [2,5] 规整到 [0,1]；t=0.5 对应原域 3.5，点 (0.5,0,0)。",
+ "notes": "NURBS [2,5] 规整到 [0,1]；t=0.5 在**新对象** t=0.5 与**原对象** t=3.5 求值都是 (0.5,0,0)；另断言 5 个采样点的映射残差为 0（不只是域端点）。",
  "repro": "cargo run -p geom-adv --example corpus_runner -- --case parameterization.normalize_curve_01"
 }

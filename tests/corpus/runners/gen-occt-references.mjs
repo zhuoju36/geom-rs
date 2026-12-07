@@ -2,7 +2,8 @@
 /**
  * 用 OCCT（bio `NativeOcctSidecar`）为算例预计算参考值并写回 cases JSON。
  *
- * 只处理 `reference.kind === "pending-occt"` 的算例：
+ * 默认只处理 `reference.kind === "pending-occt"` 的算例；`--refresh` 时也
+ * 重算已入库的 `kind === "occt"` 参考（保留 `reference.occt` 查询 spec）：
  *   - `reference.occt.op === "mass"`：bodyCreate → bodyQuery(mass)；
  *   - `reference.occt.op ∈ {union,intersection,difference}`：
  *     bodyCreate×2 → bodyBoolean → bodyQuery(mass)。
@@ -10,18 +11,20 @@
  *   { "kind": "occt", "values": {"volume": …, "area": …}, "source": {…} }
  *
  * 用法：
- *   node tests/corpus/runners/gen-occt-references.mjs [--only <substr>]
+ *   node tests/corpus/runners/gen-occt-references.mjs [--only <substr>] [--refresh]
  *
  * 环境变量（与 tests/bench 同口径）：
  *   BIO_OCCT_SIDECAR_BIN  默认 /tmp/bio-occt-sidecar-build/bio-occt-sidecar
  *   BIO_OCCT_CLIENT       默认 ../bio/packages/bio-occt-native/src/index.ts
  *
  * 不联网；参考值算一次后随算例入库，runner 运行时不依赖 OCCT。
+ * `gen_cases.py` 会保留已有 kind=="occt" 参考，因此没有 sidecar 的开发机
+ * 重跑 `gen` 不会丢掉 OCCT 值。
  *
  * 覆盖范围：布尔（box/cylinder/sphere，含任意轴圆柱、NURBS 输出拟合）、
- * 三角化 mass。sidecar 没有方向投影 / 非平面 cap / miter pipe API；
- * 这三类 M6.1 算例以 `status:"pending"` 入库并写明原因，不用 OCCT 伪造参考。
- * 曲面 offset 已有解析参考（geom API 已可用），不依赖 sidecar。
+ * 三角化（OCCT B-rep 精确面积 brep-area，不是网格面积）。sidecar 没有
+ * 方向投影 / 非平面 cap / miter pipe API；这三类已由解析参考覆盖，不再
+ * 使用 pending。
  */
 import { access, readFile, writeFile } from 'node:fs/promises'
 import { constants } from 'node:fs'
@@ -42,6 +45,7 @@ const occtClientPath =
 
 const onlyIndex = process.argv.indexOf('--only')
 const only = onlyIndex >= 0 ? process.argv[onlyIndex + 1] : null
+const refresh = process.argv.includes('--refresh')
 
 async function walk(directory, output = []) {
   const { readdir } = await import('node:fs/promises')
@@ -135,7 +139,13 @@ async function main() {
   try {
     for (const file of files) {
       const payload = JSON.parse(await readFile(file, 'utf8'))
-      if (payload.reference?.kind !== 'pending-occt') continue
+      // 默认只填 pending-occt（首次生成）；--refresh 时也重算已入库的 occt
+      // 参考（reference.occt 保留查询 spec，gen 合并时不会丢）。
+      const refreshable =
+        refresh &&
+        payload.reference?.kind === 'occt' &&
+        payload.reference?.occt
+      if (payload.reference?.kind !== 'pending-occt' && !refreshable) continue
       if (only && !payload.id.includes(only)) {
         skipped.push(payload.id)
         continue
@@ -166,16 +176,26 @@ async function main() {
       const fields = spec.fields ?? ['volume', 'area']
       // 保留 occt_case(..., extra_values=...) 的额外断言指标；它们不是
       // OCCT mass 查询结果，但需要和体积/面积一起入库。
-      const values = { ...(payload.reference.extra_values ?? {}) }
+      // --refresh 时从已有 values 出发（volume/area 等会被重新查询覆盖），
+      // 避免丢掉 non-volume/area 的拓扑断言。
+      const baseValues =
+        payload.reference?.kind === 'occt'
+          ? (payload.reference.values ?? {})
+          : (payload.reference.extra_values ?? {})
+      const values = { ...baseValues }
       for (const field of fields) values[field] = mass.mass[field]
       payload.reference = {
         kind: 'occt',
         values,
+        // 保留查询 spec，支持后续 --refresh 重算。
+        occt: spec,
         source: {
           library: 'OCCT',
           version: handshake.occtVersion,
-          sidecar: sidecarBin,
-          operation: spec.op,
+          // 只记录逻辑名，不写机器特定绝对路径（P2 元数据可移植性）。
+          sidecar: 'bio-occt-sidecar',
+          operation: spec.operation ?? spec.op,
+          query: 'mass',
           queriedBy: 'tests/corpus/runners/gen-occt-references.mjs',
         },
       }

@@ -23,24 +23,49 @@
  "reference": {
   "kind": "occt",
   "values": {
-   "area": 6
+   "area": 6,
+   "degenerate_triangles": 0,
+   "flipped_triangles": 0,
+   "complete": true,
+   "boundary_edges": 0,
+   "non_manifold_edges": 0
   },
   "source": {
    "library": "OCCT",
    "version": "7.9.1",
-   "sidecar": "/tmp/bio-occt-sidecar-build/bio-occt-sidecar",
-   "operation": "mass",
-   "queriedBy": "tests/corpus/runners/gen-occt-references.mjs"
+   "sidecar": "bio-occt-sidecar",
+   "operation": "brep-area",
+   "queriedBy": "tests/corpus/runners/gen-occt-references.mjs",
+   "query": "mass"
+  },
+  "occt": {
+   "op": "mass",
+   "a": {
+    "kind": "box",
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     1,
+     1,
+     1
+    ]
+   },
+   "fields": [
+    "area"
+   ],
+   "operation": "brep-area"
   }
  },
  "tolerance": {
   "relative": 0.001,
-  "absolute": 0
+  "absolute": 0.0
  },
  "tags": [
-  "fast",
   "occt"
  ],
- "notes": "单位盒三角化：网格面积对 OCCT B-rep 面积（6），水密、无退化三角形。",
+ "notes": "单位盒三角化：网格面积对 OCCT B-rep 精确面积（GProp 6，不是网格面积），水密（无边界/非流形边）、无退化/翻转三角形。",
  "repro": "cargo run -p geom-adv --example corpus_runner -- --case tessellation.box_01"
 }

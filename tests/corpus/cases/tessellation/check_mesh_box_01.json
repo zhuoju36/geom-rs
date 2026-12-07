@@ -1,0 +1,45 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "tessellation.check_mesh_box_01",
+ "feature": "tessellation",
+ "op": "mesh_check",
+ "params": {
+  "solid": {
+   "kind": "box",
+   "min": [
+    0,
+    0,
+    0
+   ],
+   "max": [
+    1,
+    1,
+    1
+   ]
+  },
+  "deflection": 0.01,
+  "angle": 0.35
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "boundary_edges": 0,
+   "non_manifold_edges": 0,
+   "degenerate_triangles": 0,
+   "flipped_triangles": 0,
+   "self_intersections": 0,
+   "self_intersection_checked": true,
+   "complete": true,
+   "triangles@min": 1
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "geom_mesh::check_mesh 对单位盒网格：0 边界/非流形/退化/翻转/自交。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case tessellation.check_mesh_box_01"
+}

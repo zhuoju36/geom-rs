@@ -12,7 +12,7 @@
     0,
     0
    ],
-   "radius": 1,
+   "radius": 1.0,
    "phase": 0.14711199234250705
   },
   "second": {
@@ -33,19 +33,51 @@
   "kind": "occt",
   "values": {
    "volume": 12.084485548609788,
-   "area": 33.9817477042468
+   "area": 33.9817477042468,
+   "naked_edges": 0,
+   "face_count@min": 1,
+   "valid": true,
+   "non_manifold_edges": 0,
+   "closed": true,
+   "solid": true
   },
   "source": {
    "library": "OCCT",
    "version": "7.9.1",
-   "sidecar": "/tmp/bio-occt-sidecar-build/bio-occt-sidecar",
+   "sidecar": "bio-occt-sidecar",
    "operation": "union",
-   "queriedBy": "tests/corpus/runners/gen-occt-references.mjs"
+   "queriedBy": "tests/corpus/runners/gen-occt-references.mjs",
+   "query": "mass"
+  },
+  "occt": {
+   "op": "union",
+   "a": {
+    "kind": "sphere",
+    "center": [
+     0.2,
+     0,
+     0
+    ],
+    "radius": 1.0
+   },
+   "b": {
+    "kind": "box",
+    "min": [
+     -1.5,
+     -1.5,
+     -0.75
+    ],
+    "max": [
+     1.5,
+     1.5,
+     0.5
+    ]
+   }
   }
  },
  "tolerance": {
   "relative": 0.0005,
-  "absolute": 0
+  "absolute": 0.0
  },
  "tags": [],
  "notes": "球(r1) 与盒子 union：参考 = OCCT。球切片经线 phase 取 0.14711199234250705（m5 已知表示敏感点：phase=0/0.27 时 geom 曲面布尔报非流形，几何本身相同）。",

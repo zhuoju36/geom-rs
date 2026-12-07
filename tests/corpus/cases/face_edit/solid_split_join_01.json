@@ -32,7 +32,8 @@
    "shells_closed": false,
    "naked_edges@min": 1,
    "valid": true,
-   "flags_match_shells": true
+   "flags_match_shells": true,
+   "non_manifold_edges": 0
   }
  },
  "tolerance": {

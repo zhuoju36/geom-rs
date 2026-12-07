@@ -52,19 +52,23 @@
  "reference": {
   "kind": "analytic",
   "values": {
-   "volume": 14.660765716752367,
+   "volume": 14.572345815751584,
+   "area": 36.636831354631326,
    "naked_edges": 0,
    "closed": true,
-   "solid": true
+   "solid": true,
+   "valid": true,
+   "non_manifold_edges": 0,
+   "face_count@min": 1
   }
  },
  "tolerance": {
-  "relative": 0.01,
+  "relative": 1e-09,
   "absolute": 0.0
  },
  "tags": [
   "fast"
  ],
- "notes": "圆 r=1→2、间距 2 的直纹放样：解析圆台V=14π/3。loft 把 Arc 截面按 33 站均匀重采样成多边形再直纹，体积比解析圆台小 0.6%（(33/2π)·sin(2π/33) 的多边形面积比），属表示差异，1e-2 容差。",
+ "notes": "圆 r=1→2、间距 2 的直纹放样。loft 把 Arc 截面按 33 站参数均匀重采样成 33 边形：参考按**33 边形圆台**独立计算——体积 V=h/3(A1+A2+√(A1A2))，面积=33 个双线性直纹扇区（mpmath 积分）+2 个 33 边形端盖；与 33 边形表示逐项一致，而不是把 6e-3 当算法精度。",
  "repro": "cargo run -p geom-adv --example corpus_runner -- --case construct.loft_circles_01"
 }

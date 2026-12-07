@@ -1,0 +1,38 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "nurbs_curve.curve_reverse_line_01",
+ "feature": "nurbs_curve",
+ "op": "curve_reverse",
+ "params": {
+  "curve": {
+   "kind": "line",
+   "start": [
+    1,
+    2,
+    3
+   ],
+   "end": [
+    4,
+    6,
+    3
+   ]
+  }
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "reversed": true,
+   "kind": "line",
+   "length": 5.0
+  }
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "直线 reverse：使用方向翻转（reversed=true），几何长度仍 5。覆盖 reverse_curve。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case nurbs_curve.curve_reverse_line_01"
+}

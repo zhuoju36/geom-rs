@@ -58,7 +58,7 @@
    "length_after": 3.0,
    "curve_kind": "nurbs",
    "is_approximate": true,
-   "distance_error_max": 0.002
+   "distance_error_max@max": 0.002
   }
  },
  "tolerance": {
@@ -68,6 +68,6 @@
  "tags": [
   "fast"
  ],
- "notes": "共线三次 NURBS 左偏 0.5：拟合 NURBS 近似（is_approximate），长度 3、采样点到原曲线距离误差 ≤2e-3。",
+ "notes": "共线三次 NURBS 左偏 0.5：拟合 NURBS 近似（is_approximate），长度 3、采样点到原曲线距离误差 ≤2e-3（上界断言 @max，不是等式）。",
  "repro": "cargo run -p geom-adv --example corpus_runner -- --case offset_curve.nurbs_line_01"
 }

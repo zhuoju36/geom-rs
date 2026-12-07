@@ -39,9 +39,12 @@
   "kind": "analytic",
   "values": {
    "area": 1.0,
-   "boundary_edges@min": 1,
+   "boundary_edges": 4,
    "complete": true,
-   "skipped_faces": 0
+   "skipped_faces": 0,
+   "degenerate_triangles": 0,
+   "flipped_triangles": 0,
+   "non_manifold_edges": 0
   }
  },
  "tolerance": {
@@ -51,6 +54,6 @@
  "tags": [
   "fast"
  ],
- "notes": "单张平面面片三角化：面积 1，存在边界边（开放面）。",
+ "notes": "单张平面面片三角化：面积 1，矩形 4 条边界边（开放面）。",
  "repro": "cargo run -p geom-adv --example corpus_runner -- --case tessellation.plane_face_01"
 }

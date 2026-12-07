@@ -29,7 +29,10 @@
   "values": {
    "area_before": 0.5,
    "area_after": 1.0,
-   "restored_from_history": true
+   "restored_from_history": true,
+   "valid": true,
+   "non_manifold_edges": 0,
+   "face_count@min": 1
   }
  },
  "tolerance": {

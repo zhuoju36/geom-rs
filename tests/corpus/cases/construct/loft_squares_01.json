@@ -66,16 +66,19 @@
    "area": 11.70820393249937,
    "naked_edges": 0,
    "closed": true,
-   "solid": true
+   "solid": true,
+   "valid": true,
+   "non_manifold_edges": 0,
+   "face_count@min": 1
   }
  },
  "tolerance": {
-  "relative": 1e-06,
+  "relative": 1e-09,
   "absolute": 0.0
  },
  "tags": [
   "fast"
  ],
- "notes": "边长 1→2 的两正方形放样（棱台）：V=h/6(A1+4Am+A2)=14/6，面积=4 个梯形 + 两个端盖。",
+ "notes": "边长 1→2 的两正方形放样（棱台）：V=h/6(A1+4Am+A2)=14/6，面积=4 个梯形 + 两个端盖（直纹精确）。",
  "repro": "cargo run -p geom-adv --example corpus_runner -- --case construct.loft_squares_01"
 }

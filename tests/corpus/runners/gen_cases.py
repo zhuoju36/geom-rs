@@ -75,7 +75,134 @@ MANUAL_IDS = {
 }
 
 
+def read_existing_occt_references():
+    """读取已入库的 OCCT 参考（`kind=="occt"`），供 `gen` 合并保留。
+
+    没有 OCCT sidecar 的开发机上，`gen` 重建解析算例时不能把 12 个 OCCT
+    参考丢掉（P1-6）。这里只缓存 reference，不动 params/notes。
+    """
+    refs = {}
+    if not os.path.isdir(CASES):
+        return refs
+    for root, dirs, files in os.walk(CASES):
+        dirs[:] = [name for name in dirs if not name.startswith("_")]
+        for name in files:
+            if not name.endswith(".json"):
+                continue
+            path = os.path.join(root, name)
+            try:
+                with open(path, encoding="utf-8") as handle:
+                    document = json.load(handle)
+            except (OSError, json.JSONDecodeError):
+                continue
+            reference = document.get("reference") or {}
+            if reference.get("kind") == "occt" and "id" in document:
+                refs[document["id"]] = reference
+    return refs
+
+
+def merge_preserved_occt(existing):
+    """把旧 OCCT 参考合并进本次生成的算例（新 extra_values 优先）。"""
+    merged = 0
+    for value in FEATURES.values():
+        reference = value.get("reference") or {}
+        if reference.get("kind") not in ("occt", "pending-occt"):
+            continue
+        previous = existing.get(value["id"])
+        if not previous:
+            continue
+        extra = reference.get("extra_values") or {}
+        values = dict(previous.get("values") or {})
+        values.update(extra)
+        source = dict(previous.get("source") or {})
+        # 可移植性：不把生成机的 sidecar 绝对路径写进入库 JSON。
+        source["query"] = "mass"
+        source["sidecar"] = "bio-occt-sidecar"
+        requested_operation = (reference.get("occt") or {}).get("operation")
+        if requested_operation:
+            source["operation"] = requested_operation
+        value["reference"] = {
+            "kind": "occt",
+            "values": values,
+            "source": source,
+        }
+        # 保留 OCCT 查询 spec，便于以后 `occt-refs --refresh` 重新生成。
+        if reference.get("occt"):
+            value["reference"]["occt"] = reference["occt"]
+        merged += 1
+    return merged
+
+
+# op -> 是否走 runner 的 solid_metrics/surface_metrics（都会产出 valid/
+# non_manifold_edges）。这些是拓扑契约，统一补断言，避免“只比体积/面积”。
+TOPOLOGY_OPS = {
+    "extrude_solid", "extrude_surface", "revolve_solid", "loft_solid", "loft_surface",
+    "sweep1", "sweep2", "rail_revolve", "pipe_curve",
+    "cap_boundaries", "sew_exploded", "sew_solids", "sew_cap_open_shell",
+    "fillet", "fillet_variable", "fillet_corner", "fillet_concave", "chamfer", "shell",
+    "curved_boolean", "planar_boolean",
+}
+
+
+WARNINGS_FALSE_IDS = {
+    "curve_surface.bezier_plane_one_hit_01",
+    "curve_surface.line_cylinder_no_hit_01",
+    "curve_surface.line_cylinder_tangent_01",
+    "curve_surface.line_cylinder_two_hits_01",
+    "curve_surface.line_plane_parallel_01",
+    "curve_surface.line_plane_transversal_01",
+    "curve_surface.line_sphere_tangent_01",
+    "curve_surface.line_sphere_two_hits_01",
+    "curve_surface.rational_circle_cylinder_01",
+    "surface_surface.cylinder_plane_circle_01",
+    "surface_surface.plane_plane_line_01",
+    "surface_surface.sphere_plane_circle_01",
+    "surface_surface.sphere_sphere_circle_01",
+}
+WARNINGS_TRUE_IDS = {
+    "curve_surface.arc_sphere_two_hits_01",
+    "curve_surface.line_plane_coincident_01",
+    "surface_surface.nurbs_cylinder_plane_01",
+    "surface_surface.plane_plane_coincident_01",
+    "surface_surface.plane_plane_parallel_01",
+    "surface_surface.sphere_plane_no_hit_01",
+    "surface_surface.sphere_plane_tangent_01",
+    "surface_surface.sphere_sphere_tangent_01",
+}
+
+
+def augment_topology_assertions():
+    """给走 solid/surface metrics 的算例补 valid / non_manifold_edges 断言。"""
+    for value in FEATURES.values():
+        reference = value.get("reference") or {}
+        if reference.get("kind") not in ("analytic", "occt"):
+            continue
+        values = reference.get("values")
+        if values is None:
+            continue
+        if value["op"] in TOPOLOGY_OPS:
+            values.setdefault("valid", True)
+            values.setdefault("non_manifold_edges", 0)
+            # “face_count” 已由 runner 产出；至少断言 faces>0，避免多出/丢失
+            # 面或空结果不被发现（P1-4）。
+            values.setdefault("face_count@min", 1)
+        if value["feature"] == "face_edit" and value["op"] != "explode":
+            values.setdefault("valid", True)
+            values.setdefault("non_manifold_edges", 0)
+            values.setdefault("face_count@min", 1)
+        # happy path 也要断言没有 warning（否则任何 warning 都能通过）。
+        if value["id"] in WARNINGS_FALSE_IDS:
+            values["warnings_nonempty"] = False
+        elif value["id"] in WARNINGS_TRUE_IDS:
+            values["warnings_nonempty"] = True
+
+
 def write_all():
+    augment_topology_assertions()
+    existing_occt = read_existing_occt_references()
+    if existing_occt:
+        merged = merge_preserved_occt(existing_occt)
+        print(f"preserved {merged} existing OCCT references from {len(existing_occt)} cached")
     # 先清掉旧生成物，避免重命名/删除算例后残留过期 JSON。
     if os.path.isdir(CASES):
         for root, dirs, files in os.walk(CASES):
@@ -359,6 +486,100 @@ def gen_nurbs_curve():
          notes="固定 seed=7 的 8 个参数（SplitMix64）在四分之一圆弧上的"
                "解析点校验和；参数域 [0,π/2]。")
 
+    # ── P2 覆盖缺口：geom_nurbs::intersect_curves / geom_ops::curve 编辑 ──
+    case(f, "intersect_lines_01", "intersect_curves",
+         {"curve": line(p(0, 0, 0), p(2, 2, 0)),
+          "second": line(p(0, 2, 0), p(2, 0, 0))},
+         {"hit_count": 1, "points": [p(1, 1, 0)], "residual": 0.0,
+          "all_converged": True}, rel=1e-6, absolute=1e-7,
+         notes="两条对角线 (0,0)→(2,2) 与 (0,2)→(2,0) 横截交于 (1,1,0)："
+               "覆盖 geom_nurbs::intersect_curves（NURBS 化 + Newton 精化）。")
+
+    case(f, "intersect_circle_line_01", "intersect_curves",
+         {"curve": arc(p(0, 0, 0), 2.0, p(0, 0, 1), p(1, 0, 0), 0.3, 0.3 + 2 * math.pi),
+          "second": line(p(-3, 0, 0), p(3, 0, 0))},
+         {"hit_count": 2, "points": [p(-2, 0, 0), p(2, 0, 0)],
+          "residual": 0.0, "all_converged": True},
+         rel=1e-5, absolute=1e-6,
+         notes="整圆 r=2（角度域 0.3..0.3+2π，避免交点在接缝上）× x 轴直线："
+               "两个横截交 (±2,0,0)；覆盖有理曲线 NURBS 化的曲线-曲线求交。")
+
+    nurbs_line = nurbs_curve(1, [0, 0, 4, 4], [p(0, 0, 0), p(4, 0, 0)])
+    case(f, "curve_split_nurbs_line_01", "curve_split",
+         {"curve": nurbs_line, "parameter": 1.5},
+         {"left_length": 1.5, "right_length": 2.5,
+          "left_end": p(1.5, 0, 0), "right_start": p(1.5, 0, 0)}, rel=1e-9,
+         notes="NURBS 直线域 [0,4] 在 t=1.5 分裂：两段长 1.5/2.5，分裂点 (1.5,0,0)。"
+               "覆盖 geom_ops::curve::split_curve。")
+
+    quarter = arc(p(0, 0, 0), 2.0, p(0, 0, 1), p(1, 0, 0), 0.0, math.pi / 2)
+    split_point = p(2 * math.cos(math.pi / 4), 2 * math.sin(math.pi / 4), 0)
+    case(f, "curve_split_arc_01", "curve_split",
+         {"curve": quarter, "parameter": math.pi / 4},
+         {"left_length": math.pi / 2, "right_length": math.pi / 2,
+          "left_end": split_point, "right_start": split_point}, rel=1e-9,
+         notes="r=2 四分之一圆弧在 π/4 分裂：两段弧长各 π/2，分裂点 "
+               "(√2,√2,0)。覆盖 Arc 分裂。")
+
+    case(f, "curve_trim_keep_01", "curve_trim",
+         {"curve": line(p(0, 0, 0), p(4, 0, 0)),
+          "start": 0.2, "end": 0.6, "mode": "keep"},
+         {"piece_count": 1, "total_length": 1.6,
+          "first_start": p(0.8, 0, 0), "last_end": p(2.4, 0, 0)}, rel=1e-9,
+         notes="长度 4 直线（参数域 [0,1]）保留 [0.2,0.6]：1 段、长 1.6，"
+               "端点 (0.8,0)/(2.4,0)。覆盖 trim_curve Keep。")
+
+    case(f, "curve_trim_remove_01", "curve_trim",
+         {"curve": line(p(0, 0, 0), p(4, 0, 0)),
+          "start": 0.2, "end": 0.6, "mode": "remove"},
+         {"piece_count": 2, "total_length": 2.4,
+          "first_start": p(0, 0, 0), "last_end": p(4, 0, 0)}, rel=1e-9,
+         notes="同一线段删除 [0.2,0.6]：剩 2 段、总长 2.4（0.8+1.6），首尾仍是 "
+               "(0,0)/(4,0)。覆盖 trim_curve Remove（多段结果）。")
+
+    case(f, "curve_extend_end_01", "curve_extend",
+         {"curve": line(p(0, 0, 0), p(4, 0, 0)), "length": 1.5,
+          "side": "end", "mode": "tangent"},
+         {"length_after": 5.5, "start_point": p(0, 0, 0),
+          "end_point": p(5.5, 0, 0), "kind": "nurbs"}, rel=1e-9,
+         notes="直线末端沿切向延伸 1.5：总长 5.5、端点 (5.5,0,0)（extend 输出 NURBS）。"
+               "覆盖 extend_curve End/Tangent。")
+
+    case(f, "curve_extend_start_01", "curve_extend",
+         {"curve": line(p(0, 0, 0), p(4, 0, 0)), "length": 1.5,
+          "side": "start", "mode": "tangent"},
+         {"length_after": 5.5, "start_point": p(-1.5, 0, 0),
+          "end_point": p(4, 0, 0), "kind": "nurbs"}, rel=1e-9,
+         notes="直线起点反向延伸 1.5：总长 5.5、起点 (-1.5,0,0)。"
+               "覆盖 extend_curve Start/Tangent。")
+
+    case(f, "curve_join_lines_01", "curve_join",
+         {"curve": line(p(0, 0, 0), p(1, 0, 0)),
+          "second": line(p(1, 0, 0), p(1, 2, 0)), "tolerance": 1e-9},
+         {"length": 3.0, "start_point": p(0, 0, 0),
+          "end_point": p(1, 2, 0), "closed": False}, rel=1e-9,
+         notes="首尾相接的 L 形两段直线 join：总长 3、端点 (0,0)→(1,2)、开放。"
+               "覆盖 join_curves。")
+
+    case(f, "curve_reverse_line_01", "curve_reverse",
+         {"curve": line(p(1, 2, 3), p(4, 6, 3))},
+         {"reversed": True, "kind": "line", "length": 5.0}, rel=1e-12,
+         notes="直线 reverse：使用方向翻转（reversed=true），几何长度仍 5。"
+               "覆盖 reverse_curve。")
+
+    case(f, "curve_tangent_line_01", "curve_tangent",
+         {"curve": line(p(1, 2, 3), p(4, 6, 3)), "t": 0.3},
+         {"tangent": p(3, 4, 0)}, rel=1e-12,
+         notes="3-4-5 直线在任意参数的切向量 (3,4,0)。覆盖 curve_tangent。")
+
+    case(f, "curve_tangent_arc_01", "curve_tangent",
+         {"curve": quarter, "t": math.pi / 4},
+         {"tangent": p(-math.sqrt(2), math.sqrt(2), 0.0)}, rel=1e-12,
+         notes="r=2 四分之一圆弧在 π/4 的切向量 (-√2,√2,0)（解析导数）。"
+               "覆盖 Arc 的 curve_tangent。")
+
+
+# ─────────────────────────── F2 NURBS 曲面 ───────────────────────────
 
 # ─────────────────────────── F2 NURBS 曲面 ───────────────────────────
 
@@ -459,15 +680,8 @@ def gen_nurbs_surface():
          rel=1e-12,
          notes="圆柱 v 方向无界（不比较数值域），u 周期、自然域。")
 
-    case(f, "nurbs_domain_01", "surface_domain",
-         {"surface": nurbs_surface(1, 1, [2, 2, 5, 5], [0, 0, 1, 1],
-                                   [[p(0, 0, 0), p(0, 1, 0)], [p(1, 0, 0), p(1, 1, 0)]])},
-         {"u0": 2.0, "u1": 5.0, "v0": 0.0, "v1": 1.0,
-          "periodic_u": False, "periodic_v": False,
-          "domain_is_natural": False},
-         rel=1e-12,
-         notes="NURBS 结点域 [U[p], U[n+1]]=[2,5] 不是规范自然域，非周期。")
-
+    # 注：同一 NURBS 域算例只在 parameterization.surface_domain_nurbs_01 保留
+    # 一份，避免重复用例虚高计数（审查 P2-11）。
     case(f, "plane_domain_01", "surface_domain",
          {"surface": plane(p(0, 0, 0), p(0, 0, 1), p(1, 0, 0))},
          {"periodic_u": False, "periodic_v": False, "domain_is_natural": True},
@@ -480,9 +694,11 @@ def gen_nurbs_surface():
           "distance": 0.5, "u_range": [0.0, 2.0], "v_range": [0.0, 3.0]},
          {"area": 6.0, "surface_kind": "plane", "is_approximate": False,
           "max_error": 0.0, "origin": p(0, 0, 0.5),
+          "point": p(1.0, 1.5, 0.5),
           "warnings_nonempty": False}, rel=1e-9,
          notes="M6.1 曲面 offset：平面 z=0 沿 +法向偏 0.5 -> z=0.5 平面，"
-               "域 [0,2]×[0,3] 面积不变 6（解析曲面保持类型，非拟合）。")
+               "域 [0,2]×[0,3] 面积不变 6；域中心 (1,1.5) 求值 (1,1.5,0.5) "
+               "验证真的偏移（不只是面积/类型）。")
 
     case(f, "surface_offset_cylinder_01", "surface_offset",
          {"surface": cylinder(p(0, 0, 0), p(0, 0, 1), p(1, 0, 0), 2.0),
@@ -490,18 +706,21 @@ def gen_nurbs_surface():
           "v_range": [0.0, 4.0]},
          {"area": 2 * math.pi * 2.5 * 4.0, "surface_kind": "cylinder",
           "is_approximate": False, "max_error": 0.0, "radius": 2.5,
+          "point": p(-2.5, 0.0, 2.0),
           "warnings_nonempty": False}, rel=1e-9,
          notes="M6.1 曲面 offset：圆柱 r=2 外偏 0.5 -> r=2.5，"
-               "域 [0,2π]×[0,4] 面积 2π·2.5·4=20π。")
+               "域 [0,2π]×[0,4] 面积 2π·2.5·4=20π；域中心 (π,2) 求值 "
+               "(-2.5,0,2) 验证半径/位置。")
 
     case(f, "surface_offset_nurbs_plane_01", "surface_offset",
          {"surface": bilinear_surface(), "distance": -0.5,
           "u_range": [0.0, 1.0], "v_range": [0.0, 1.0]},
          {"area": 1.0, "surface_kind": "nurbs", "is_approximate": True,
-          "max_error@max": 1e-4, "warnings_nonempty": True}, rel=1e-3,
+          "max_error@max": 1e-4, "point": p(0.5, 0.5, -0.5),
+          "warnings_nonempty": True}, rel=1e-3,
          notes="M6.1 曲面 offset：双线性 NURBS 平面沿 -Z 偏 0.5，采样+3 次"
-               "张量积拟合输出 NURBS（is_approximate=true），面积仍为 1，"
-               "拟合最大偏差 ≤1e-4（表示差异，1e-3 容差）。")
+               "张量积拟合输出 NURBS（is_approximate=true），面积仍为 1；"
+               "域中心求值 (0.5,0.5,-0.5) 验证偏移位置，拟合最大偏差 ≤1e-4。")
 
 
 # ─────────────────────────── F3 曲线-曲面求交 ───────────────────────────
@@ -608,6 +827,27 @@ def gen_curve_surface():
           "warnings_nonempty": False}, rel=1e-9, absolute=1e-12,
          notes="M6.1 方向投影：非法向方向 [1,0,-1] 投到 z=0，x 平移 +1；"
                "端点 (1,0,0)/(3,0,0)，覆盖非正交投影。")
+
+    # P2 覆盖缺口：surface_edit::project_curve_to_surface（正交投影）。
+    # 接口要求曲线真的在曲面上（require_on_surface），因此用平面内线段 /
+    # 圆柱面上的圆弧；残差 0，验证 UV 反解与端点几何。
+    case(f, "line_plane_orthogonal_01", "project_curve_to_surface",
+         {"curve": line(p(0.2, 0.3, 0), p(0.8, 0.3, 0)), "surface": plane_xy},
+         {"sample_count@min": 2, "first_point": p(0.2, 0.3, 0),
+          "last_point": p(0.8, 0.3, 0), "max_residual": 0.0,
+          "warnings_nonempty": False}, rel=1e-9, absolute=1e-12,
+         notes="z=0 平面内线段正交投影到同一平面：端点不变、残差 0；"
+               "覆盖 project_curve_to_surface（与 along_direction 区分）。")
+
+    orthogonal_cylinder = cylinder(p(0, 0, 0), p(0, 0, 1), p(1, 0, 0), 1.0)
+    projected_arc = arc(p(0, 0, 0), 1.0, p(0, 0, 1), p(1, 0, 0), 0.0, math.pi / 2)
+    case(f, "arc_cylinder_orthogonal_01", "project_curve_to_surface",
+         {"curve": projected_arc, "surface": orthogonal_cylinder},
+         {"sample_count@min": 2, "first_point": p(1, 0, 0),
+          "last_point": p(0, 1, 0), "max_residual": 0.0,
+          "warnings_nonempty": False}, rel=1e-9, absolute=1e-12,
+         notes="z=0 平面内 r=1 四分之一圆弧位于单位圆柱面上：正交投影端点 "
+               "(1,0,0)/(0,1,0)、残差 0；覆盖曲面（非平面）投影的 UV 反解。")
 
 
 # ─────────────────────────── F4 曲面-曲面求交 ───────────────────────────
@@ -797,6 +1037,41 @@ def circle_xy(radius, center=(0.0, 0.0, 0.0)):
     return arc(list(center), radius, p(0, 0, 1), p(1, 0, 0), 0.0, 2 * math.pi)
 
 
+def loft_ring_area(count, r0, r1, height):
+    """圆→圆 loft 的**直纹双线性曲面**侧面积（mpmath 独立积分）+ 两个正 n 边形端盖。
+
+    不是“斜高×周长”的梯形近似：放样面是双线性直纹面（四角不共面），
+    面积积分 ∫|P_u×P_v| du dv 略大于梯形近似。几何按 rotation 对称，
+    只需积一个扇区再乘 count。
+    """
+    theta = 2 * math.pi / count
+    a = [r0, 0.0, 0.0]
+    b = [r0 * math.cos(theta), r0 * math.sin(theta), 0.0]
+    d = [r1, 0.0, height]
+    c = [r1 * math.cos(theta), r1 * math.sin(theta), height]
+
+    def sub(x, y):
+        return [x[i] - y[i] for i in range(3)]
+
+    def cross(x, y):
+        return [x[1] * y[2] - x[2] * y[1],
+                x[2] * y[0] - x[0] * y[2],
+                x[0] * y[1] - x[1] * y[0]]
+
+    def norm(x):
+        return mp.sqrt(x[0] ** 2 + x[1] ** 2 + x[2] ** 2)
+
+    def integrand(u, v):
+        su = [(1 - v) * (b[i] - a[i]) + v * (c[i] - d[i]) for i in range(3)]
+        sv = [(1 - u) * (d[i] - a[i]) + u * (c[i] - b[i]) for i in range(3)]
+        return norm(cross(su, sv))
+
+    side = mp.quad(lambda u: mp.quad(lambda v: integrand(u, v), [0, 1]), [0, 1])
+    cap0 = count / 2.0 * r0 ** 2 * math.sin(2 * math.pi / count)
+    cap1 = count / 2.0 * r1 ** 2 * math.sin(2 * math.pi / count)
+    return float(count * side), float(cap0), float(cap1)
+
+
 def gen_construct():
     f = "construct"
     case(f, "extrude_box_01", "extrude_solid",
@@ -848,17 +1123,62 @@ def gen_construct():
          ]},
          {"volume": 14.0 / 6.0,
           "area": 4 * 1.5 * math.sqrt(1.25) + 1 + 4,
-          "naked_edges": 0, "closed": True, "solid": True}, rel=1e-6,
+          "naked_edges": 0, "closed": True, "solid": True}, rel=1e-9,
          notes="边长 1→2 的两正方形放样（棱台）：V=h/6(A1+4Am+A2)=14/6，"
-               "面积=4 个梯形 + 两个端盖。")
+               "面积=4 个梯形 + 两个端盖（直纹精确）。")
 
+    # 33 站 33 边形表示的直纹圆台：体积/面积都用独立公式（不是把 6e-3
+    # 当成算法精度）。面积 = 33 个双线性扇区（mpmath 积分）+ 两个 33 边形端盖。
+    loft_stations = 33
+    loft_r0, loft_r1, loft_h = 1.0, 2.0, 2.0
+    loft_side, loft_cap0, loft_cap1 = loft_ring_area(
+        loft_stations, loft_r0, loft_r1, loft_h)
+    loft_cap_area0 = loft_stations / 2.0 * loft_r0 ** 2 * math.sin(2 * math.pi / loft_stations)
+    loft_cap_area1 = loft_stations / 2.0 * loft_r1 ** 2 * math.sin(2 * math.pi / loft_stations)
+    loft_volume = loft_h / 3.0 * (
+        loft_cap_area0 + loft_cap_area1
+        + math.sqrt(loft_cap_area0 * loft_cap_area1))
     case(f, "loft_circles_01", "loft_solid",
          {"sections": [circle_xy(1.0), circle_xy(2.0, center=(0, 0, 2))]},
-         {"volume": 14 * math.pi / 3,
-          "naked_edges": 0, "closed": True, "solid": True}, rel=1e-2,
-         notes="圆 r=1→2、间距 2 的直纹放样：解析圆台V=14π/3。loft 把 Arc 截面"
-               "按 33 站均匀重采样成多边形再直纹，体积比解析圆台小 0.6%"
-               "（(33/2π)·sin(2π/33) 的多边形面积比），属表示差异，1e-2 容差。")
+         {"volume": loft_volume,
+          "area": loft_side + loft_cap_area0 + loft_cap_area1,
+          "naked_edges": 0, "closed": True, "solid": True}, rel=1e-9,
+         notes="圆 r=1→2、间距 2 的直纹放样。loft 把 Arc 截面按 33 站参数均匀"
+               "重采样成 33 边形：参考按**33 边形圆台**独立计算——体积 "
+               "V=h/3(A1+A2+√(A1A2))，面积=33 个双线性直纹扇区（mpmath 积分）"
+               "+2 个 33 边形端盖；与 33 边形表示逐项一致，而不是把 6e-3 当算法精度。")
+
+    # 覆盖 geom_ops::construct::loft_surface（开放曲面，不封盖）。
+    case(f, "loft_surface_rect_01", "loft_surface",
+         {"sections": [
+             line(p(0, 0, 0), p(1, 0, 0)),
+             line(p(0, 0, 2), p(1, 0, 2)),
+         ]},
+         {"area": 2.0, "naked_edges": 4, "face_count": 1,
+          "closed": False, "solid": False}, rel=1e-9,
+         notes="两条平行线段的 loft 曲面：平面矩形 1×2，面积 2；开放曲面"
+               "（4 条边界边、1 面、非闭合）。")
+
+    # 两条正交线段：双线性直纹曲面 S(u,v)=(u(1-v), uv, 2v)，面积用 mpmath
+    # 独立 2D 积分（不是解析圆的特例）。
+    def _loft_cross_integrand(u, v):
+        su = [1 - v, v, 0.0]
+        sv = [-u, u, 2.0]
+        cross = [su[1] * sv[2] - su[2] * sv[1],
+                 su[2] * sv[0] - su[0] * sv[2],
+                 su[0] * sv[1] - su[1] * sv[0]]
+        return mp.sqrt(sum(component ** 2 for component in cross))
+    cross_area = float(mp.quad(
+        lambda u: mp.quad(lambda v: _loft_cross_integrand(u, v), [0, 1]), [0, 1]))
+    case(f, "loft_surface_cross_01", "loft_surface",
+         {"sections": [
+             line(p(0, 0, 0), p(1, 0, 0)),
+             line(p(0, 0, 2), p(0, 1, 2)),
+         ]},
+         {"area": cross_area, "naked_edges": 4, "face_count": 1,
+          "closed": False, "solid": False}, rel=1e-9,
+         notes="两条正交线段的 loft 曲面（双线性直纹面，非平面）：面积由 mpmath "
+               "对 S(u,v)=(u(1−v), uv, 2v) 的 |S_u×S_v| 独立积分；开放曲面。")
 
     case(f, "extrude_zero_vector_rejected_01", "extrude_solid",
          {"profile": rect_profile(0, 0, 1, 1), "vector": p(0, 0, 0)},
@@ -893,24 +1213,26 @@ def gen_sweep():
     case(f, "sweep1_circle_line_01", "sweep1",
          {"profile": circle_xy(1.0), "rail": line(p(0, 0, 0), p(0, 0, 3))},
          {"volume": 3 * math.pi, "area": 2 * math.pi * 3 + 2 * math.pi,
-          "naked_edges": 0, "closed": True, "solid": True}, rel=1e-6,
-         notes="圆 r=1 沿直线扫掠 3：圆柱 V=3π、A=8π。")
+          "naked_edges": 0, "closed": True, "solid": True}, rel=1e-9,
+         notes="圆 r=1 沿直线扫掠 3：圆柱 V=3π、A=8π（直纹精确，1e-9 容差）。")
 
     case(f, "sweep1_circle_closed_rail_01", "sweep1",
          {"profile": arc(p(3, 0, 0), 0.5, p(0, 1, 0), p(1, 0, 0), 0.0, 2 * math.pi),
           "rail": circle_xy(3.0)},
          {"volume": 2 * math.pi ** 2 * 3 * 0.25,
           "area": 4 * math.pi ** 2 * 3 * 0.5,
-          "naked_edges": 0, "closed": True, "solid": True}, rel=2e-2,
+          "naked_edges": 0, "closed": True, "solid": True}, rel=4.5e-3,
          notes="截面圆 r=0.5 沿 R=3 闭合圆轨道：环面 V=2π²Rr²、A=4π²Rr"
-               "（48 站直纹近似，2% 容差）。")
+               "（48 站直纹近似，实测 ~3e-3，4.5e-3 容差）。")
 
     case(f, "sweep1_nurbs_rail_01", "sweep1",
          {"profile": arc(p(3, 0, 0), 0.5, p(0, 1, 0), p(1, 0, 0), 0.0, 2 * math.pi),
           "rail": rational_circle(3.0)},
          {"volume": 2 * math.pi ** 2 * 3 * 0.25,
-          "naked_edges": 0, "closed": True, "solid": True}, rel=5e-3,
-         notes="NURBS（有理二次）闭合圆轨道 + 圆截面 → 环面体积解析。")
+          "area": 4 * math.pi ** 2 * 3 * 0.5,
+          "naked_edges": 0, "closed": True, "solid": True}, rel=4.5e-3,
+         notes="NURBS（有理二次）闭合圆轨道 + 圆截面 → 环面：V=2π²Rr²、"
+               "A=4π²Rr（48 站直纹近似，实测 ~3e-3）。")
 
     cylinder_profile = arc(p(1, 0, 0), 1.0, p(0, 0, 1), p(1, 0, 0), 0.0, 2 * math.pi)
     case(f, "sweep2_cylinder_01", "sweep2",
@@ -919,33 +1241,43 @@ def gen_sweep():
           "rail2": line(p(2, 0, 0), p(2, 0, 4))},
          {"volume": 4 * math.pi,
           "area": 2 * math.pi * 4 + 2 * math.pi,
-          "naked_edges": 0, "closed": True, "solid": True}, rel=5e-3,
-         notes="直径贴合两条平行轨的闭合圆截面：双轨圆柱 V=πr²L、A=2πrL+2πr²。")
+          "naked_edges": 0, "closed": True, "solid": True}, rel=1e-9,
+         notes="直径贴合两条平行轨的闭合圆截面：双轨圆柱 V=πr²L、A=2πrL+2πr²"
+               "（直纹精确，1e-9 容差）。")
 
     case(f, "sweep2_annulus_01", "sweep2",
          {"profile": line(p(2, 0, 0), p(4, 0, 0)),
           "rail1": circle_xy(2.0), "rail2": circle_xy(4.0)},
          {"area": math.pi * (16 - 4), "naked_edges": 2, "closed": False,
-          "solid": False}, rel=2e-2,
-         notes="开放截面沿两条闭合同心轨：平面环带 A=π(R²−r²)。")
+          "solid": False}, rel=4.5e-3,
+         notes="开放截面沿两条闭合同心轨：平面环带 A=π(R²−r²)"
+               "（48 站直纹近似，实测 ~3e-3）。")
 
     case(f, "rail_revolve_quarter_01", "rail_revolve",
          {"profile": rect_xz(1.0, 1.0),
           "rail": line(p(2, 0, 1), p(4, 0, 1)),
           "axis_origin": p(0, 0, 0), "axis": p(0, 0, 1),
           "angle": math.pi / 2, "radial_scale": False},
-         {"volume": math.pi / 4, "naked_edges": 0, "closed": True,
-          "solid": True}, rel=1e-3,
-         notes="轨道只控轴向缩放：1/4 圆柱 V=π/4（48 站近似，1e-3 容差）。")
+         {"volume": math.pi / 4, "area": math.pi + 2,
+          "naked_edges": 0, "closed": True, "solid": True}, rel=5e-4,
+         notes="轨道只控轴向缩放：1/4 圆柱 V=π/4、A=2 个矩形端面 2 + "
+               "1/2 圆盘×2 (π/2) + 柱侧 π/2 = π+2（48 站近似，5e-4 容差）。")
 
+    # A = 7π/6（上下两个缩放扇形）+ 3（两个径向矩形端面）+ 柱侧
+    # ∫√(k²+k'²)dθ；k=1+2θ/π，独立 mpmath 积分。
+    radial_side = float(mp.quad(
+        lambda theta: mp.sqrt((1 + 2 * theta / mp.pi) ** 2 + (2 / mp.pi) ** 2),
+        [0, mp.pi / 2]))
     case(f, "rail_revolve_radial_scale_01", "rail_revolve",
          {"profile": rect_xz(1.0, 1.0),
           "rail": line(p(2, 0, 1), p(4, 0, 1)),
           "axis_origin": p(0, 0, 0), "axis": p(0, 0, 1),
           "angle": math.pi / 2, "radial_scale": True},
-         {"volume": 7 * math.pi / 12, "naked_edges": 0, "closed": True,
-          "solid": True}, rel=1e-3,
-         notes="径向缩放 k_r: 1→2，V=∫½k_r²dθ=7π/12（解析积分）。")
+         {"volume": 7 * math.pi / 12,
+          "area": 7 * math.pi / 6 + 3 + radial_side,
+          "naked_edges": 0, "closed": True, "solid": True}, rel=5e-4,
+         notes="径向缩放 k_r: 1→2，V=∫½k_r²dθ=7π/12；A=7π/6（上下缩放扇形）"
+               "+3（两个径向端面）+∫√(k²+k'²)dθ（柱侧，mpmath 独立积分）。")
 
     case(f, "sweep1_circle_scale_line_01", "sweep1",
          {"profile": circle_xy(1.0),
@@ -953,10 +1285,10 @@ def gen_sweep():
           "scale": 2.0, "stations": 48},
          {"volume": 28 * math.pi / 3,
           "area": 3 * math.pi * math.sqrt(17) + 5 * math.pi,
-          "naked_edges": 0, "closed": True, "solid": True}, rel=5e-3,
+          "naked_edges": 0, "closed": True, "solid": True}, rel=1e-9,
          notes="圆 r=1 沿直线 4 扫掠、终端 scale=2：解析圆台 "
                "V=πh/3(r0²+r0r1+r1²)=28π/3，A=π(r0+r1)L+πr0²+πr1²，"
-               "L=√(4²+1²)=√17（48 站直纹近似，5e-3 容差）。")
+               "L=√(4²+1²)=√17（直纹精确，1e-9 容差）。")
 
     arc_rail = arc(p(0, 0, 0), 2.0, p(0, 0, 1), p(1, 0, 0), 0.0, math.pi / 2)
     profile_xz = polyline([
@@ -965,9 +1297,9 @@ def gen_sweep():
     case(f, "sweep1_square_arc_rail_01", "sweep1",
          {"profile": profile_xz, "rail": arc_rail, "stations": 64},
          {"volume": math.pi, "area": 4 * math.pi + 2,
-          "naked_edges": 0, "closed": True, "solid": True}, rel=5e-3,
+          "naked_edges": 0, "closed": True, "solid": True}, rel=1e-3,
          notes="1×1 正方形截面沿 R=2 的四分之一圆弧轨道（L=π）扫掠："
-               "V=π、A=4π+2（两端盖 + 侧面积；64 站近似，5e-3 容差）。")
+               "V=π、A=4π+2（两端盖 + 侧面积；64 站近似，实测 ~1e-4）。")
 
 
 # ─────────────────────────── F8 pipe_curve ───────────────────────────
@@ -1055,13 +1387,16 @@ def gen_pipe():
          tags=("fast", "known-limitation"),
          notes="零半径显式拒绝：稳定错误码 pipe.radius（失败码覆盖）。")
 
-    pending_case(
-        f, "miter_pipe_pending_01", "pipe_curve",
-        {"rail": polyline([p(0, 0, 0), p(1, 0, 0), p(1, 1, 0)]),
-         "radius": 0.5, "caps": True, "miter": True},
-        "M6.1 miter pipe 未合并：当前 pipe_curve 对折线尖角显式拒绝"
-        "（pipe.sharp-corner），不伪造斜接结果；本算例保持 pending。",
-        notes="M6.1 交付后改为解析/OCCT 参考：两段圆管斜接体积/面积。")
+    # M6.1 miter：直角折线（两段各长 1、r=0.5）。斜接平面过折点，理论上
+    # 每段体积仍是 πr²L，总面积 = 2πrΣL + 2πr² = 2π + π/2 = 5π/2。
+    case(f, "miter_pipe_01", "pipe_curve",
+         {"rail": polyline([p(0, 0, 0), p(1, 0, 0), p(1, 1, 0)]),
+          "radius": 0.5, "caps": True, "miter": True},
+         {"volume": math.pi / 2, "area": 5 * math.pi / 2,
+          "naked_edges": 0, "face_count": 4, "closed": True, "solid": True},
+         rel=1e-9,
+         notes="M6.1 miter 管道：两段长 1、r=0.5 的直角斜接。解析 "
+               "V=πr²ΣL=π/2、A=2πrΣL+2πr²=5π/2；4 面（2 侧片 + 2 端盖）、水密。")
 
 
 # ─────────────────────────── F9 sew_faces / cap_boundaries ───────────────────────────
@@ -1193,15 +1528,23 @@ def gen_sew_cap():
         "正确，但 solid_area/solid_volume 对侧面的自然域积分少了 1/3 高度"
         "（实测 V≈13.333π、A≈18π，期望 20π/28π）；不伪造通过，标 N/A。")
 
-    pending_case(
-        f, "cap_spherical_surface_pending_01", "cap_boundaries",
-        {"solid": {"kind": "uv_face",
-                   "surface": {"kind": "sphere", "center": [0, 0, 0],
-                               "radius": 1.0},
-                   "u_range": [0.0, math.pi], "v_range": [0.0, math.pi]}},
-        "M6.1 曲面盖对 revolve_surface 输出的 4 条边界月牙返回 cap.boundary"
-        "（当前实现只接受手工 2 边月牙）；不伪造通过，保持 pending。",
-        notes="M6.1 稳定后改为解析参考：球面月牙的互补球面补片体积面积。")
+    # M6.1 曲面盖：公开 revolve_surface 生成的 1/4 球面月牙，cap 用球面补片
+    # 补成完整球。解析 V=4πR³/3、A=4πR²（R=2）。
+    sphere_radius = 2.0
+    lune_profile = arc(p(0, 0, 0), sphere_radius, p(0, -1, 0), p(1, 0, 0),
+                       -math.pi / 2, math.pi / 2)
+    lune = {"kind": "revolve_surface", "profile": lune_profile,
+            "axis_origin": p(0, 0, 0), "axis": p(0, 0, 1),
+            "angle": math.pi / 2}
+    case(f, "cap_spherical_surface_01", "cap_boundaries",
+         {"solid": lune},
+         {"volume": 4.0 / 3.0 * math.pi * sphere_radius ** 3,
+          "area": 4.0 * math.pi * sphere_radius ** 2,
+          "naked_edges": 0, "face_count": 2, "closed": True, "solid": True},
+         rel=1e-6,
+         notes="M6.1 曲面盖：半圆母线绕 z 转 90° 的球面月牙（revolve_surface），"
+               "cap_boundaries 用球面补片补成完整球。解析 V=4πR³/3=32π/3、"
+               "A=4πR²=16π；2 面（月牙 + 球面补片）、水密。")
 
 
 def na_case(feature, cid, op, params, reason):
@@ -1277,21 +1620,32 @@ def occt_case(feature, cid, op, params, occt, rel=5e-4, tags=("fast",), notes=""
 
 def gen_boolean():
     f = "boolean"
+    # 曲面布尔的拓扑/水密断言（P1-4）：体积/面积之外，必须无裸边、有面、
+    # validate 通过、无 >2 条 trim 的非流形边、闭合实体。
+    curved_extra = {
+        "naked_edges": 0, "face_count@min": 1, "valid": True,
+        "non_manifold_edges": 0, "closed": True, "solid": True,
+    }
+    planar_extra = {"valid": True, "non_manifold_edges": 0,
+                    "closed": True, "solid": True}
     a = {"kind": "box", "min": [0, 0, 0], "max": [2, 2, 1]}
     b = {"kind": "box", "min": [1, 0, 0], "max": [3, 2, 1]}
     case(f, "planar_union_01", "planar_boolean",
          {"op": "union", "first": a, "second": b},
-         {"volume": 6.0, "area": 22.0, "naked_edges": 0, "empty": False},
+         {"volume": 6.0, "area": 22.0, "naked_edges": 0, "empty": False,
+          **planar_extra},
          rel=1e-9,
          notes="两个 2×2×1 盒子沿 x 错开 1 并集 = 3×2×1 长方体：V=6、A=22。")
     case(f, "planar_intersection_01", "planar_boolean",
          {"op": "intersection", "first": a, "second": b},
-         {"volume": 2.0, "area": 10.0, "naked_edges": 0, "empty": False},
+         {"volume": 2.0, "area": 10.0, "naked_edges": 0, "empty": False,
+          **planar_extra},
          rel=1e-9,
          notes="交集 = 1×2×1 长方体：V=2、A=2(2+1+2)=10。")
     case(f, "planar_difference_01", "planar_boolean",
          {"op": "difference", "first": a, "second": b},
-         {"volume": 2.0, "area": 10.0, "naked_edges": 0, "empty": False},
+         {"volume": 2.0, "area": 10.0, "naked_edges": 0, "empty": False,
+          **planar_extra},
          rel=1e-9,
          notes="差集 A−B = [0,1]×[0,2]×[0,1]：V=2、A=10。")
 
@@ -1304,6 +1658,7 @@ def gen_boolean():
         occt_case(f, f"box_cylinder_{op_name}_01", "curved_boolean",
                   {"op": op_name, "first": box, "second": cyl},
                   {"op": op_name, "a": box, "b": cyl_occt},
+                  extra_values=curved_extra,
                   notes=f"box(r1.2,h1) 与圆柱 {op_name}：体积/面积参考 = OCCT "
                         "BRepGProp（bodyCreate→bodyBoolean→bodyQuery mass）。")
 
@@ -1315,6 +1670,7 @@ def gen_boolean():
         occt_case(f, f"sphere_box_{op_name}_01", "curved_boolean",
                   {"op": op_name, "first": sphere, "second": box2},
                   {"op": op_name, "a": sphere_occt, "b": box2},
+                  extra_values=curved_extra,
                   notes=f"球(r1) 与盒子 {op_name}：参考 = OCCT。球切片经线 phase 取 "
                         "0.14711199234250705（m5 已知表示敏感点：phase=0/0.27 时 "
                         "geom 曲面布尔报非流形，几何本身相同）。")
@@ -1330,6 +1686,7 @@ def gen_boolean():
                      "radius": 0.5, "height": 2.0},
                "b": {"kind": "cylinder", "origin": [-1, 0, 0], "axis": "x",
                      "radius": 0.5, "height": 2.0}},
+              extra_values=curved_extra,
               notes="两垂直等半径圆柱（Steinmetz 体）求交：参考 = OCCT。")
 
     # 任意轴圆柱 × 盒：M6.0 的“任意轴圆柱”边界，参考由 OCCT 生成。
@@ -1342,6 +1699,7 @@ def gen_boolean():
         occt_case(f, f"box_oblique_cylinder_{op_name}_01", "curved_boolean",
                   {"op": op_name, "first": oblique_box, "second": oblique_cyl},
                   {"op": op_name, "a": oblique_box, "b": oblique_occt},
+                  extra_values=curved_extra,
                   notes=f"盒 [-1,1]³ 与轴 [1,1,0] 的圆柱（r0.6,h8）{op_name}："
                         "参考 = OCCT；覆盖任意轴圆柱布尔（M6.0）。")
 
@@ -1355,6 +1713,7 @@ def gen_boolean():
                "b": {"kind": "cylinder", "origin": [0, 0, 0], "axis": "z",
                      "radius": 1.2, "height": 1.0}},
               extra_values={
+                  **curved_extra,
                   "nurbs_edges@min": 1, "nurbs_trims@min": 1,
                   "fit_failures": 0, "fit_max_error@max": 2e-5,
               },
@@ -1523,23 +1882,33 @@ def gen_offset_curve():
          {"curve": rect_profile(0, 0, 3, 2), "side": "left", "distance": 0.5},
          {"length_before": 10.0, "length_after": 6.0,
           "area_before": 6.0, "area_after": 2.0,
-          "curve_kind": "polyline", "is_approximate": False}, rel=1e-9,
-         notes="3×2 矩形内缩 0.5 → 2×1：周长 6、面积 2（拐角是斜接，"
-               "不把拐角点纳入点到曲线距离断言）。")
+          "curve_kind": "polyline", "is_approximate": False,
+          "distance_error_max": 0.0,
+          "corner_distance_max": 0.5}, rel=1e-9,
+         notes="3×2 矩形内缩 0.5 → 2×1：周长 6、面积 2。斜接拐角点到原曲线"
+               "距离 = d = 0.5（内缩拐角不放大）；逐段中点距离误差 0。")
 
     case(f, "rectangle_outward_01", "offset_curve",
          {"curve": rect_profile(0, 0, 3, 2), "side": "right", "distance": 0.5},
          {"length_before": 10.0, "length_after": 14.0,
           "area_before": 6.0, "area_after": 12.0,
-          "curve_kind": "polyline", "is_approximate": False}, rel=1e-9,
-         notes="3×2 矩形外扩 0.5 → 4×3：周长 14、面积 12（拐角斜接）。")
+          "curve_kind": "polyline", "is_approximate": False,
+          "distance_error_max": 0.0,
+          "corner_distance_max": 0.5 * math.sqrt(2)}, rel=1e-9,
+         notes="3×2 矩形外扩 0.5 → 4×3：周长 14、面积 12。外凸斜接拐角点到原"
+               "曲线距离 = d√2 (=0.7071…)，所以逐段中点断言距离误差 0，拐角"
+               "单独用解析 d√2 断言（旧 9 点采样在拐角处得到 0.9718 是 NURBS "
+               "closest_point 的局部解，不是几何距离）。")
 
     case(f, "open_polyline_01", "offset_curve",
          {"curve": polyline([p(0, 0, 0), p(4, 0, 0), p(4, 3, 0)]),
           "side": "left", "distance": 1.0, "plane_normal": [0, 0, 1]},
          {"length_before": 7.0, "length_after": 5.0,
-          "curve_kind": "polyline", "is_approximate": False}, rel=1e-9,
-         notes="L 形开放折线 (0,0)→(4,0)→(4,3) 左偏 1：内角斜接后 3+2=5。")
+          "curve_kind": "polyline", "is_approximate": False,
+          "distance_error_max": 0.0,
+          "corner_distance_max": 1.0}, rel=1e-9,
+         notes="L 形开放折线 (0,0)→(4,0)→(4,3) 左偏 1：内角斜接后 3+2=5；"
+               "拐角点到原曲线距离 1，逐段中点误差 0。")
 
     case(f, "nurbs_line_01", "offset_curve",
          {"curve": nurbs_curve(3, [0, 0, 0, 0, 1, 1, 1, 1],
@@ -1547,9 +1916,9 @@ def gen_offset_curve():
           "side": "left", "distance": 0.5, "plane_normal": [0, 0, 1]},
          {"length_before": 3.0, "length_after": 3.0,
           "curve_kind": "nurbs", "is_approximate": True,
-          "distance_error_max": 2e-3}, rel=1e-3, absolute=2e-3,
+          "distance_error_max@max": 2e-3}, rel=1e-3, absolute=2e-3,
          notes="共线三次 NURBS 左偏 0.5：拟合 NURBS 近似（is_approximate），"
-               "长度 3、采样点到原曲线距离误差 ≤2e-3。")
+               "长度 3、采样点到原曲线距离误差 ≤2e-3（上界断言 @max，不是等式）。")
 
     case(f, "zero_distance_rejected_01", "offset_curve",
          {"curve": line(p(0, 0, 0), p(4, 0, 0)), "side": "left",
@@ -1570,18 +1939,29 @@ def gen_offset_curve():
 
 def gen_tessellation():
     f = "tessellation"
-    # OCCT B-rep 面积参考（fields=["area"]），由 gen-occt-references.mjs 填充。
-    occt_area_case = lambda cid, op, params, occt_solid, note: occt_case(
-        f, cid, op, params,
-        {"op": "mass", "a": occt_solid, "fields": ["area"]},
-        rel=1e-3, tags=("fast", "occt"),
-        notes=note)
+    # 每个 tess 算例都断言退化/朝向翻转三角形为 0（mesh_metrics 产出）。
+    MESH_EXTRA = {"degenerate_triangles": 0, "flipped_triangles": 0,
+                  "non_manifold_edges": 0}
+
+    def occt_area_case(cid, op, params, occt_solid, note, extra):
+        # P1-5：OCCT 这里取的是 B-rep 精确面积（GProp，fields=["area"]），
+        # 不是三角化后的网格面积。source.operation 显式标成 "brep-area"，
+        # 避免继续被误读为“OCCT 三角化参考”。
+        return occt_case(
+            f, cid, op, params,
+            {"op": "mass", "a": occt_solid, "fields": ["area"],
+             "operation": "brep-area"},
+            rel=1e-3, tags=("occt",),
+            extra_values={**MESH_EXTRA, **extra},
+            notes=note)
 
     occt_area_case(
         "box_01", "tessellation",
         {"solid": UNIT_BOX, "deflection": 0.01, "angle": 0.35},
         {"kind": "box", "min": [0, 0, 0], "max": [1, 1, 1]},
-        "单位盒三角化：网格面积对 OCCT B-rep 面积（6），水密、无退化三角形。")
+        "单位盒三角化：网格面积对 OCCT B-rep 精确面积（GProp 6，不是网格面积），"
+        "水密（无边界/非流形边）、无退化/翻转三角形。",
+        {"complete": True, "boundary_edges": 0, "non_manifold_edges": 0})
 
     occt_area_case(
         "sphere_01", "tessellation",
@@ -1591,7 +1971,9 @@ def gen_tessellation():
                    "v_range": [-math.pi / 2, math.pi / 2]},
          "deflection": 0.01, "angle": 0.35},
         {"kind": "sphere", "center": [0, 0, 0], "radius": 1.0},
-        "整球面（参数矩形面）三角化：面积对 OCCT（4π）；极点退化三角形被剔除。")
+        "整球面（参数矩形面）三角化：面积对 OCCT B-rep 精确面积 4π（GProp，"
+        "不是网格面积；网格内接略小），水密、极点退化三角形被剔除。",
+        {"complete": True, "boundary_edges": 0, "non_manifold_edges": 0})
 
     case(f, "cylinder_01", "tessellation",
          {"solid": {"kind": "uv_face",
@@ -1599,9 +1981,10 @@ def gen_tessellation():
                                 "axis": [0, 0, 1], "x_axis": [1, 0, 0], "radius": 1.0},
                     "u_range": [0.0, 2 * math.pi], "v_range": [0.0, 2.0]},
           "deflection": 0.01, "angle": 0.35},
-         {"area": 4 * math.pi, "boundary_edges@min": 1,
-          "non_manifold_edges": 0, "complete": True}, rel=1e-3,
-         notes="圆柱侧面（r=1,h=2）三角化：侧面积 2πrh=4π，接缝焊接后无内部裸边。")
+         {"area": 4 * math.pi, "boundary_edges": 256,
+          "non_manifold_edges": 0, "complete": True, **MESH_EXTRA}, rel=1e-3,
+         notes="圆柱侧面（r=1,h=2）三角化：侧面积 2πrh=4π，接缝焊接后无内部裸边；"
+               "两条开放边界的离散边数 256（u 封闭、v 两端开放）。")
 
     case(f, "torus_01", "tessellation",
          {"solid": {"kind": "uv_face",
@@ -1612,7 +1995,7 @@ def gen_tessellation():
                     "v_range": [0.0, 2 * math.pi]},
           "deflection": 0.01, "angle": 0.35},
          {"area": 4 * math.pi ** 2 * 3.0, "boundary_edges": 0,
-          "non_manifold_edges": 0, "complete": True}, rel=1e-3,
+          "non_manifold_edges": 0, "complete": True, **MESH_EXTRA}, rel=1e-3,
          notes="整环面（R=3,r=1）三角化：面积 4π²Rr，双周期方向都需焊接。")
 
     case(f, "plane_face_01", "tessellation",
@@ -1621,9 +2004,9 @@ def gen_tessellation():
                                 "normal": [0, 0, 1], "x_axis": [1, 0, 0]},
                     "u_range": [0.0, 1.0], "v_range": [0.0, 1.0]},
           "deflection": 0.01},
-         {"area": 1.0, "boundary_edges@min": 1, "complete": True,
-          "skipped_faces": 0}, rel=1e-9,
-         notes="单张平面面片三角化：面积 1，存在边界边（开放面）。")
+         {"area": 1.0, "boundary_edges": 4, "complete": True,
+          "skipped_faces": 0, **MESH_EXTRA}, rel=1e-9,
+         notes="单张平面面片三角化：面积 1，矩形 4 条边界边（开放面）。")
 
     case(f, "cylinder_coarse_01", "tessellation",
          {"solid": {"kind": "uv_face",
@@ -1631,10 +2014,11 @@ def gen_tessellation():
                                 "axis": [0, 0, 1], "x_axis": [1, 0, 0], "radius": 1.0},
                     "u_range": [0.0, 2 * math.pi], "v_range": [0.0, 2.0]},
           "deflection": 0.05},
-         {"area": 4 * math.pi, "non_manifold_edges": 0,
-          "complete": True}, rel=1e-2,
-         notes="圆柱侧面粗档（deflection=0.05）：面积对解析 4π，1% 容差；"
-               "与细档对照验证 deflection 对误差的影响。")
+         {"area": 4 * math.pi, "boundary_edges": 128, "non_manifold_edges": 0,
+          "complete": True, **MESH_EXTRA}, rel=4e-3,
+         notes="圆柱侧面粗档（deflection=0.05）：面积对解析 4π（实测 ~4e-4），"
+               "4e-3 容差；与细档对照验证 deflection 对误差的影响"
+               "（边界离散边数 128）。")
 
     # M6.2/P4 并行确定性：同一单面模型分别用 GEOM_TESS_THREADS=1（串行）
     # 和 =8（并行）三角化，要求网格逐位相同；面积仍对解析 4π。
@@ -1648,11 +2032,36 @@ def gen_tessellation():
          {"area": 4 * math.pi, "triangles@min": 4096, "vertices@min": 512,
           "boundary_edges": 0, "non_manifold_edges": 0,
           "complete": True, "same_mesh": True,
-          "same_triangle_count": True, "same_vertex_count": True},
+          "same_triangle_count": True, "same_vertex_count": True,
+          **MESH_EXTRA},
          rel=1e-3, tags=("fast", "parallel"),
          notes="单张整球面（>4096 三角形）分别强制串行/并行三角化："
                "positions/normals/indices 逐位相同、面积对 4π；"
-               "覆盖 M6.2 并行确定性。")
+               "覆盖 M6.2 并行确定性；水密、无退化/翻转三角形。")
+
+    # P2 覆盖缺口：直接调用 geom_mesh::check_mesh 的质量检查算例。
+    for cid, solid, note in [
+        ("check_mesh_box_01", UNIT_BOX,
+         "geom_mesh::check_mesh 对单位盒网格：0 边界/非流形/退化/翻转/自交。"),
+        ("check_mesh_sphere_01", {"kind": "uv_face",
+                                  "surface": {"kind": "sphere", "center": [0, 0, 0],
+                                              "radius": 1.0},
+                                  "u_range": [0.0, 2 * math.pi],
+                                  "v_range": [-math.pi / 2, math.pi / 2]},
+         "geom_mesh::check_mesh 对整球面网格：水密、无退化/翻转三角形；"
+         "粗档（deflection=0.5）三角形数在 check_mesh 配对上限内，"
+         "自交检查完成（self_intersection_checked=true）。"),
+    ]:
+        case(f, cid, "mesh_check",
+             {"solid": solid,
+              "deflection": 0.5 if cid.endswith("sphere_01") else 0.01,
+              "angle": 0.35},
+             {"boundary_edges": 0, "non_manifold_edges": 0,
+              "degenerate_triangles": 0, "flipped_triangles": 0,
+              "self_intersections": 0, "self_intersection_checked": True,
+              "complete": True, "triangles@min": 1},
+             rel=1e-9,
+             notes=note)
 
 
 # ─────────────────────────── F14 参数化 ───────────────────────────
@@ -1687,16 +2096,23 @@ def gen_parameterization():
     case(f, "normalize_curve_01", "normalize_curve",
          {"curve": nurbs_curve(1, [2, 2, 5, 5], [p(0, 0, 0), p(1, 0, 0)]),
           "t": 0.5},
-         {"u0": 0.0, "u1": 1.0, "point": p(0.5, 0, 0),
+         {"u0": 0.0, "u1": 1.0,
+          "original_point": p(0.5, 0, 0), "point": p(0.5, 0, 0),
+          "map_residual": 0.0, "sample_residual_max": 0.0,
           "domain_is_natural": False}, rel=1e-12,
-         notes="NURBS [2,5] 规整到 [0,1]；t=0.5 对应原域 3.5，点 (0.5,0,0)。")
+         notes="NURBS [2,5] 规整到 [0,1]；t=0.5 在**新对象** t=0.5 与**原对象** "
+               "t=3.5 求值都是 (0.5,0,0)；另断言 5 个采样点的映射残差为 0"
+               "（不只是域端点）。")
 
     case(f, "reparameterize_curve_01", "reparameterize_curve",
          {"curve": nurbs_curve(1, [0, 0, 4, 4], [p(0, 0, 0), p(2, 0, 0)]),
           "new_domain": [-1.0, 3.0], "fraction": 0.5},
-         {"u0": -1.0, "u1": 3.0, "point": p(1.0, 0, 0)},
+         {"u0": -1.0, "u1": 3.0,
+          "original_point": p(1.0, 0, 0), "point": p(1.0, 0, 0),
+          "map_residual": 0.0, "sample_residual_max": 0.0},
          rel=1e-12,
-         notes="NURBS 直线 [0,4] 重参数化到 [−1,3]；域中点对应原 t=2，点 (1,0,0)。"
+         notes="NURBS 直线 [0,4] 重参数化到 [−1,3]；域中点对应原 t=2。"
+               "point 在**映射后对象** t=1 求值，且 5 个采样点与原对象残差为 0。"
                "（Arc 的角度参数化不支持仿射换域，是内核文档化限制。）")
 
     case(f, "reparameterize_surface_01", "reparameterize_surface",
@@ -1704,8 +2120,10 @@ def gen_parameterization():
                                    [[p(0, 0, 0), p(0, 1, 0)], [p(1, 0, 0), p(1, 1, 0)]]),
           "new_u": [0.0, 1.0], "new_v": [0.0, 2.0], "u": 3.5, "v": 0.5},
          {"u0": 0.0, "u1": 1.0, "v0": 0.0, "v1": 2.0,
-          "point": p(0.5, 0.5, 0)}, rel=1e-12,
-         notes="NURBS 曲面 u:[2,5]→[0,1]、v:[0,1]→[0,2]；原 (3.5,0.5) 点 (0.5,0.5,0)。")
+          "original_point": p(0.5, 0.5, 0), "point": p(0.5, 0.5, 0),
+          "map_residual": 0.0, "sample_residual_max": 0.0}, rel=1e-12,
+         notes="NURBS 曲面 u:[2,5]→[0,1]、v:[0,1]→[0,2]；原 (3.5,0.5) 映射到 "
+               "(0.5,1.0)，point 在**映射后曲面**求值；3×3 采样点残差为 0。")
 
     case(f, "trimmed_face_domain_01", "trimmed_face_domain",
          {"solid": {"kind": "plane_rect", "u": 1.0, "v": 1.0},
@@ -1751,13 +2169,17 @@ def gen_io_3dm():
 
     case(f, "document_roundtrip_01", "document_roundtrip",
          {"fixture": typed},
-         {"faces": 10, "edges": 24, "trims": 48, "same_counts": True}, rel=0.0,
-         notes="BrepDocument 版本化 JSON round-trip：面/边/裁剪计数不变。")
+         {"faces": 10, "edges": 24, "trims": 48, "vertices": 16,
+          "same_counts": True, "same_geometry": True}, rel=0.0,
+         notes="BrepDocument 版本化 JSON round-trip：面/边/裁剪/顶点计数不变，"
+               "且面曲面类型/面环数/采样点几何指纹一致（不只看计数）。")
 
     case(f, "writeback_roundtrip_01", "writeback_roundtrip",
          {"fixture": typed},
-         {"faces": 10, "edges": 24, "trims": 48, "same_counts": True}, rel=0.0,
-         notes="to_three_dm_json 回写后再 import_line：计数不变（sidecar 行格式往返）。")
+         {"faces": 10, "edges": 24, "trims": 48, "vertices": 16,
+          "same_counts": True, "same_geometry": True}, rel=0.0,
+         notes="to_three_dm_json 回写后再 import_line：计数与几何指纹都不变"
+               "（sidecar 行格式往返；不只看计数）。")
 
     case(f, "rational_circle_brep_01", "faces_only_import",
          {"fixture": "three_dm/rational-circle-faces-only.json"},
@@ -1773,22 +2195,27 @@ def gen_io_3dm():
          notes="无 topology 的旧 sidecar 行（faces-only 回退路径）：10 面、"
                "无共享 edges/vertices，保留 3 条已知缺口说明。")
 
-    case(f, "typed_brep_writeback_roundtrip_01", "writeback_roundtrip",
-         {"fixture": typed},
-         {"faces": 10, "edges": 24, "trims": 48, "same_counts": True}, rel=0.0,
-         notes="真实 3dm typed Brep 写出再导入：面/边/裁剪计数不变"
-               "（与 document_roundtrip 分开覆盖 sidecar 行格式）。")
+    case(f, "rational_circle_import_counts_01", "import_counts",
+         {"fixture": "three_dm/rational-circle-faces-only.json"},
+         {"faces": 1, "loops": 1, "trims": 1, "edges": 1, "vertices": 1,
+          "shells": 1, "topology_complete": True, "gaps_empty": True,
+          "valid": True},
+         rel=0.0,
+         notes="有理二次整圆盘 sidecar 行的完整拓扑计数（1 面/1 环/1 裁剪/"
+               "1 边/1 顶点/1 壳），替代与 writeback_roundtrip_01 重复的用例。")
 
     case(f, "rational_circle_document_roundtrip_01", "document_roundtrip",
          {"fixture": "three_dm/rational-circle-faces-only.json"},
-         {"faces": 1, "edges": 1, "trims": 1, "same_counts": True}, rel=0.0,
+         {"faces": 1, "edges": 1, "trims": 1, "vertices": 1,
+          "same_counts": True, "same_geometry": True}, rel=0.0,
          notes="有理二次整圆盘 Brep 的版本化 BrepDocument JSON round-trip："
-               "1 面 / 1 边 / 1 裁剪不变。")
+               "1 面 / 1 边 / 1 裁剪 / 1 顶点，几何指纹一致。")
 
     case(f, "rational_circle_writeback_roundtrip_01", "writeback_roundtrip",
          {"fixture": "three_dm/rational-circle-faces-only.json"},
-         {"faces": 1, "edges": 1, "trims": 1, "same_counts": True}, rel=0.0,
-         notes="有理整圆盘 Brep 的 sidecar 行写出/再导入：计数不变。")
+         {"faces": 1, "edges": 1, "trims": 1, "vertices": 1,
+          "same_counts": True, "same_geometry": True}, rel=0.0,
+         notes="有理整圆盘 Brep 的 sidecar 行写出/再导入：计数与几何指纹一致。")
 
     na_case(f, "block_group_userdata_na_01", "import_counts",
             {"fixture": typed},

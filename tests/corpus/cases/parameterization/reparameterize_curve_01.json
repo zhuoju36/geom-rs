@@ -40,11 +40,18 @@
   "values": {
    "u0": -1.0,
    "u1": 3.0,
+   "original_point": [
+    1.0,
+    0,
+    0
+   ],
    "point": [
     1.0,
     0,
     0
-   ]
+   ],
+   "map_residual": 0.0,
+   "sample_residual_max": 0.0
   }
  },
  "tolerance": {
@@ -54,6 +61,6 @@
  "tags": [
   "fast"
  ],
- "notes": "NURBS 直线 [0,4] 重参数化到 [−1,3]；域中点对应原 t=2，点 (1,0,0)。（Arc 的角度参数化不支持仿射换域，是内核文档化限制。）",
+ "notes": "NURBS 直线 [0,4] 重参数化到 [−1,3]；域中点对应原 t=2。point 在**映射后对象** t=1 求值，且 5 个采样点与原对象残差为 0。（Arc 的角度参数化不支持仿射换域，是内核文档化限制。）",
  "repro": "cargo run -p geom-adv --example corpus_runner -- --case parameterization.reparameterize_curve_01"
 }

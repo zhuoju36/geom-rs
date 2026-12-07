@@ -1,0 +1,75 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "curve_surface.arc_cylinder_orthogonal_01",
+ "feature": "curve_surface",
+ "op": "project_curve_to_surface",
+ "params": {
+  "curve": {
+   "kind": "arc",
+   "center": [
+    0,
+    0,
+    0
+   ],
+   "radius": 1.0,
+   "normal": [
+    0,
+    0,
+    1
+   ],
+   "x_axis": [
+    1,
+    0,
+    0
+   ],
+   "start_angle": 0.0,
+   "end_angle": 1.5707963267948966
+  },
+  "surface": {
+   "kind": "cylinder",
+   "origin": [
+    0,
+    0,
+    0
+   ],
+   "axis": [
+    0,
+    0,
+    1
+   ],
+   "x_axis": [
+    1,
+    0,
+    0
+   ],
+   "radius": 1.0
+  }
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "sample_count@min": 2,
+   "first_point": [
+    1,
+    0,
+    0
+   ],
+   "last_point": [
+    0,
+    1,
+    0
+   ],
+   "max_residual": 0.0,
+   "warnings_nonempty": false
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 1e-12
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "z=0 平面内 r=1 四分之一圆弧位于单位圆柱面上：正交投影端点 (1,0,0)/(0,1,0)、残差 0；覆盖曲面（非平面）投影的 UV 反解。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case curve_surface.arc_cylinder_orthogonal_01"
+}

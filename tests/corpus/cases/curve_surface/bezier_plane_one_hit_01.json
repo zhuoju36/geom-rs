@@ -66,7 +66,8 @@
      0
     ]
    ],
-   "transverse_first": true
+   "transverse_first": true,
+   "warnings_nonempty": false
   }
  },
  "tolerance": {

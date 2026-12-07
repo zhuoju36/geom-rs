@@ -39,7 +39,9 @@
    "length_before": 7.0,
    "length_after": 5.0,
    "curve_kind": "polyline",
-   "is_approximate": false
+   "is_approximate": false,
+   "distance_error_max": 0.0,
+   "corner_distance_max": 1.0
   }
  },
  "tolerance": {
@@ -49,6 +51,6 @@
  "tags": [
   "fast"
  ],
- "notes": "L 形开放折线 (0,0)→(4,0)→(4,3) 左偏 1：内角斜接后 3+2=5。",
+ "notes": "L 形开放折线 (0,0)→(4,0)→(4,3) 左偏 1：内角斜接后 3+2=5；拐角点到原曲线距离 1，逐段中点误差 0。",
  "repro": "cargo run -p geom-adv --example corpus_runner -- --case offset_curve.open_polyline_01"
 }

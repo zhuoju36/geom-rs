@@ -42,7 +42,9 @@
    "area": 6.283185307179586,
    "boundary_edges@min": 1,
    "complete": true,
-   "non_manifold_edges": 0
+   "non_manifold_edges": 0,
+   "degenerate_triangles": 0,
+   "flipped_triangles": 0
   }
  },
  "tolerance": {

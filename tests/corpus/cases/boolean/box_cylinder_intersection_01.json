@@ -31,26 +31,60 @@
     1
    ],
    "radius": 1.2,
-   "height": 1
+   "height": 1.0
   }
  },
  "reference": {
   "kind": "occt",
   "values": {
    "volume": 3.803644523140433,
-   "area": 14.831129862276361
+   "area": 14.831129862276361,
+   "naked_edges": 0,
+   "face_count@min": 1,
+   "valid": true,
+   "non_manifold_edges": 0,
+   "closed": true,
+   "solid": true
   },
   "source": {
    "library": "OCCT",
    "version": "7.9.1",
-   "sidecar": "/tmp/bio-occt-sidecar-build/bio-occt-sidecar",
+   "sidecar": "bio-occt-sidecar",
    "operation": "intersection",
-   "queriedBy": "tests/corpus/runners/gen-occt-references.mjs"
+   "queriedBy": "tests/corpus/runners/gen-occt-references.mjs",
+   "query": "mass"
+  },
+  "occt": {
+   "op": "intersection",
+   "a": {
+    "kind": "box",
+    "min": [
+     -1,
+     -1,
+     -1
+    ],
+    "max": [
+     1,
+     1,
+     2
+    ]
+   },
+   "b": {
+    "kind": "cylinder",
+    "origin": [
+     0,
+     0,
+     0
+    ],
+    "axis": "z",
+    "radius": 1.2,
+    "height": 1.0
+   }
   }
  },
  "tolerance": {
   "relative": 0.0005,
-  "absolute": 0
+  "absolute": 0.0
  },
  "tags": [
   "fast"

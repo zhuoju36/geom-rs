@@ -48,16 +48,19 @@
    "area": 54.567318298194536,
    "naked_edges": 0,
    "closed": true,
-   "solid": true
+   "solid": true,
+   "valid": true,
+   "non_manifold_edges": 0,
+   "face_count@min": 1
   }
  },
  "tolerance": {
-  "relative": 0.005,
+  "relative": 1e-09,
   "absolute": 0.0
  },
  "tags": [
   "fast"
  ],
- "notes": "圆 r=1 沿直线 4 扫掠、终端 scale=2：解析圆台 V=πh/3(r0²+r0r1+r1²)=28π/3，A=π(r0+r1)L+πr0²+πr1²，L=√(4²+1²)=√17（48 站直纹近似，5e-3 容差）。",
+ "notes": "圆 r=1 沿直线 4 扫掠、终端 scale=2：解析圆台 V=πh/3(r0²+r0r1+r1²)=28π/3，A=π(r0+r1)L+πr0²+πr1²，L=√(4²+1²)=√17（直纹精确，1e-9 容差）。",
  "repro": "cargo run -p geom-adv --example corpus_runner -- --case sweep.sweep1_circle_scale_line_01"
 }

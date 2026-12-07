@@ -37,21 +37,26 @@ use geom_core::{Point3, Vec3};
 
 use geom_nurbs::{
     arc_length_any, area as surface_area, derivatives_any, evaluate_any, evaluate_surface,
-    intersect_curve_surface_report, intersect_surface_surface, reparameterize_curve,
-    reparameterize_surface, surface_derivatives, surface_domain, surface_domain_is_natural,
-    surface_normal, typed_from_nurbs, IntersectOptions, ProjectionOptions, SsOptions, SsResult,
+    intersect_curve_surface_report, intersect_curves, intersect_surface_surface,
+    reparameterize_curve, reparameterize_surface, surface_derivatives, surface_domain,
+    surface_domain_is_natural, surface_normal, typed_from_nurbs, IntersectOptions,
+    IntersectionOptions, ProjectionOptions, SsOptions, SsResult,
 };
 
-use geom_mesh::{tessellate, TessellationOptions};
+use geom_mesh::{check_mesh, tessellate, TessellationOptions};
 
 use geom_ops::{
-    add_circle_hole, add_hole, cap_boundaries, extrude_solid, extrude_surface, face_area,
-    face_natural_domain, face_outer_uv_loop, join_faces, loft_solid, naked_edges,
-    offset_surface_report, pipe_curve, project_curve_to_surface_along, rail_revolve, revolve_solid,
-    sew_faces, solid_area, solid_volume, split_face, sweep1, sweep2, trim_face, untrim_face,
-    AlongProjectionOptions, CapOptions, ClosedMode, HoleOptions, OffsetOptions, OffsetSide,
-    PipeOptions, RailRevolveOptions, SplitDirection, SplitOptions, SplitSpec, SurfaceOffsetOptions,
-    SweepOptions, TrimCurve, TrimOptions, TrimSide,
+    add_circle_hole, add_hole, cap_boundaries, curve_is_closed, curve_tangent, edge_trim_counts,
+    extend_curve, extrude_solid, extrude_surface, face_area, face_natural_domain,
+    face_outer_uv_loop, join_curves, join_faces, loft_solid, loft_surface, naked_edges,
+    offset_surface_report, pipe_curve, pipe_curve_mitered, project_curve_to_surface,
+    project_curve_to_surface_along, rail_revolve, reverse_curve, revolve_solid, revolve_surface,
+    sew_faces, solid_area, solid_volume, split_curve, split_face, sweep1, sweep2, trim_curve,
+    trim_face, untrim_face, AlongProjectionOptions, CapOptions, ClosedMode, CurveEnd, ExtendMode,
+    HoleOptions, OffsetOptions, OffsetSide, PipeOptions,
+    ProjectionOptions as SurfaceProjectionOptions, RailRevolveOptions, SplitDirection,
+    SplitOptions, SplitSpec, SurfaceOffsetOptions, SweepOptions, TrimCurve, TrimMode, TrimOptions,
+    TrimSide,
 };
 
 use geom_adv::{
@@ -289,6 +294,8 @@ pub struct Case {
     pub tolerance: Tolerance,
     pub tags: Vec<String>,
     pub notes: String,
+    /// 顶层 `status`（`"pending"` 表示等待 API 的算例，按 N/A 判定）。
+    pub status: Option<String>,
     pub path: PathBuf,
 }
 
@@ -341,6 +348,10 @@ impl Case {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
+        let status = value
+            .get("status")
+            .and_then(Value::as_str)
+            .map(str::to_string);
         Ok(Self {
             id,
             feature,
@@ -350,6 +361,7 @@ impl Case {
             tolerance,
             tags,
             notes,
+            status,
             path: path.to_path_buf(),
         })
     }
@@ -885,6 +897,17 @@ fn parse_solid(value: &Value) -> Result<Brep, String> {
             revolve_solid(&profile, axis_origin, axis, angle)
                 .map_err(|error| format!("{}: {}", error.code, error.message))
         }
+        "revolve_surface" => {
+            let profile = parse_curve(value.get("profile").ok_or("solid.profile 缺失")?)?;
+            let axis_origin = point3(
+                value.get("axis_origin").ok_or("solid.axis_origin 缺失")?,
+                "solid.axis_origin",
+            )?;
+            let axis = vec3(value.get("axis").ok_or("solid.axis 缺失")?, "solid.axis")?;
+            let angle = number(value, "angle", "solid")?;
+            revolve_surface(&profile, axis_origin, axis, angle)
+                .map_err(|error| format!("{}: {}", error.code, error.message))
+        }
         other => Err(format!("未知实体类型 {other}")),
     }
 }
@@ -910,7 +933,13 @@ fn mesh_metrics(
         .ok_or_else(|| CaseFailure::new("mesh.empty", "网格为空"))?;
     metric_num(map, "bounds_diagonal", bounds.min.distance_to(bounds.max));
     let mut edges: std::collections::HashMap<(u32, u32), usize> = std::collections::HashMap::new();
-    for triangle in &mesh.indices {
+    // 共享边两侧绕向：+1 表示 (a,b) 方向，-1 表示 (b,a) 方向。两个三角形
+    // 使用同一条无向边时绕向必须相反（和为 0），否则朝向翻转。
+    let mut orientation: std::collections::HashMap<(u32, u32), i32> =
+        std::collections::HashMap::new();
+    let mut edge_users: std::collections::HashMap<(u32, u32), Vec<usize>> =
+        std::collections::HashMap::new();
+    for (triangle_index, triangle) in mesh.indices.iter().enumerate() {
         for (a, b) in [
             (triangle[0], triangle[1]),
             (triangle[1], triangle[2]),
@@ -918,12 +947,27 @@ fn mesh_metrics(
         ] {
             let key = if a < b { (a, b) } else { (b, a) };
             *edges.entry(key).or_insert(0) += 1;
+            *orientation.entry(key).or_insert(0) += if a < b { 1 } else { -1 };
+            edge_users.entry(key).or_default().push(triangle_index);
         }
     }
     let boundary = edges.values().filter(|count| **count == 1).count();
     let non_manifold = edges.values().filter(|count| **count > 2).count();
     metric_int(map, "boundary_edges", boundary as i64);
     metric_int(map, "non_manifold_edges", non_manifold as i64);
+    let mut flipped = vec![false; mesh.indices.len()];
+    for (edge, sum) in &orientation {
+        if edges.get(edge) == Some(&2) && *sum != 0 {
+            for triangle in edge_users.get(edge).into_iter().flatten() {
+                flipped[*triangle] = true;
+            }
+        }
+    }
+    metric_int(
+        map,
+        "flipped_triangles",
+        flipped.iter().filter(|value| **value).count() as i64,
+    );
     metric_int(
         map,
         "degenerate_triangles",
@@ -1547,10 +1591,108 @@ fn compute_metrics(case: &Case) -> Result<Metrics, CaseFailure> {
     }
 }
 
+/// N/A / pending 算例不做几何计算，但至少验证声明的几何 spec 可解析：
+/// 否则“坏参数”会长期潜伏在 N/A 里（P1-2 的 uv_face 就是这样）。
+fn validate_declared_geometry(case: &Case) -> Result<(), CaseFailure> {
+    let params = &case.params;
+    let solid = |value: &Value, path: &str| {
+        parse_solid(value).map(|_| ()).map_err(|error| {
+            CaseFailure::new("na.geometry", format!("{path} 实体不可解析：{error}"))
+        })
+    };
+    let curve = |value: &Value, path: &str| {
+        parse_curve(value).map(|_| ()).map_err(|error| {
+            CaseFailure::new("na.geometry", format!("{path} 曲线不可解析：{error}"))
+        })
+    };
+    let surface = |value: &Value, path: &str| {
+        parse_surface(value).map(|_| ()).map_err(|error| {
+            CaseFailure::new("na.geometry", format!("{path} 曲面不可解析：{error}"))
+        })
+    };
+    if let Some(value) = params.get("solid") {
+        solid(value, "params.solid")?;
+    }
+    if let Some(values) = params.get("solids").and_then(Value::as_array) {
+        for (index, value) in values.iter().enumerate() {
+            solid(value, &format!("params.solids[{index}]"))?;
+        }
+    }
+    for key in ["curve", "profile", "rail", "rail1", "rail2"] {
+        if let Some(value) = params.get(key) {
+            curve(value, &format!("params.{key}"))?;
+        }
+    }
+    if let Some(values) = params.get("sections").and_then(Value::as_array) {
+        for (index, value) in values.iter().enumerate() {
+            curve(value, &format!("params.sections[{index}]"))?;
+        }
+    }
+    if let Some(value) = params.get("surface") {
+        surface(value, "params.surface")?;
+    }
+    // 求交/布尔算例的 first/second 语义随 feature 不同。
+    match case.feature.as_str() {
+        "curve_surface" => {
+            if let Some(value) = params.get("curve") {
+                curve(value, "params.curve")?;
+            }
+            if let Some(value) = params.get("surface") {
+                surface(value, "params.surface")?;
+            }
+        }
+        "surface_surface" => {
+            for key in ["first", "second"] {
+                if let Some(value) = params.get(key) {
+                    surface(value, &format!("params.{key}"))?;
+                }
+            }
+        }
+        "boolean" => {
+            for key in ["first", "second"] {
+                if let Some(value) = params.get(key) {
+                    solid(value, &format!("params.{key}"))?;
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn run_case(case: &Case) -> CaseResult {
     let started = Instant::now();
     let kind = case.reference_kind();
-    if kind == "na" {
+    let pending = case.status.as_deref() == Some("pending");
+    if pending && kind != "na" {
+        return CaseResult {
+            id: case.id.clone(),
+            feature: case.feature.clone(),
+            status: Status::Error,
+            actual: Metrics::new(),
+            mismatches: Vec::new(),
+            error: Some(format!(
+                "status:pending 的算例必须 reference.kind=na，实际 {kind:?}"
+            )),
+            reason: "pending 参考口径错误".into(),
+            elapsed: started.elapsed(),
+            max_error: 0.0,
+        };
+    }
+    if kind == "na" || pending {
+        if let Err(failure) = validate_declared_geometry(case) {
+            return CaseResult {
+                id: case.id.clone(),
+                feature: case.feature.clone(),
+                status: Status::Error,
+                actual: Metrics::new(),
+                mismatches: Vec::new(),
+                error: Some(format!("{}: {}", failure.code, failure.message)),
+                reason: "N/A/pending 算例的几何参数不可解析".into(),
+                elapsed: started.elapsed(),
+                max_error: 0.0,
+            };
+        }
         return CaseResult {
             id: case.id.clone(),
             feature: case.feature.clone(),
@@ -1780,6 +1922,199 @@ fn eval_nurbs_curve(case: &Case) -> Result<Metrics, CaseFailure> {
                 typed.as_ref().map_or("none", |curve| curve.kind()),
             );
         }
+        "intersect_curves" => {
+            let second = parse_curve(
+                require(params, "second")
+                    .map_err(|error| CaseFailure::new("case.second", error))?,
+            )
+            .map_err(|error| CaseFailure::new("case.second", error))?;
+            let first_nurbs = geom_nurbs::to_nurbs(&curve)
+                .map_err(|error| CaseFailure::new(error.code, error.message))?;
+            let second_nurbs = geom_nurbs::to_nurbs(&second)
+                .map_err(|error| CaseFailure::new(error.code, error.message))?;
+            let options = IntersectionOptions {
+                tolerance: optional_number(params, "tolerance").unwrap_or(1e-9),
+                polyline_chord_tolerance: optional_number(params, "chord_tolerance")
+                    .unwrap_or(1e-4),
+                ..IntersectionOptions::default()
+            };
+            let hits = intersect_curves(&first_nurbs, &second_nurbs, options)
+                .map_err(|error| CaseFailure::new(error.code, error.message))?;
+            metric_int(&mut metrics, "hit_count", hits.len() as i64);
+            let mut points: Vec<[f64; 3]> =
+                hits.iter().map(|hit| point_array(hit.point_a)).collect();
+            points.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+            metrics.insert("points".into(), Metric::Points(points));
+            metric_num(
+                &mut metrics,
+                "residual",
+                hits.iter().map(|hit| hit.distance).fold(0.0_f64, f64::max),
+            );
+            metric_bool(
+                &mut metrics,
+                "all_converged",
+                hits.iter().all(|hit| hit.distance <= options.tolerance),
+            );
+        }
+        "curve_split" => {
+            let parameter = curve_param(params, "parameter")?;
+            let (left, right) = split_curve(&curve, parameter)
+                .map_err(|error| CaseFailure::new(error.code, error.message))?;
+            let left_domain = geom_nurbs::any_domain(&left)
+                .ok_or_else(|| CaseFailure::new("param.domain", "左段没有有限域"))?;
+            let right_domain = geom_nurbs::any_domain(&right)
+                .ok_or_else(|| CaseFailure::new("param.domain", "右段没有有限域"))?;
+            metric_num(
+                &mut metrics,
+                "left_length",
+                arc_length_any(&left, 1e-13)
+                    .map_err(|error| CaseFailure::new(error.code, error.message))?,
+            );
+            metric_num(
+                &mut metrics,
+                "right_length",
+                arc_length_any(&right, 1e-13)
+                    .map_err(|error| CaseFailure::new(error.code, error.message))?,
+            );
+            metric_point(
+                &mut metrics,
+                "left_end",
+                evaluate_any(&left, left_domain[1])
+                    .map_err(|error| CaseFailure::new(error.code, error.message))?,
+            );
+            metric_point(
+                &mut metrics,
+                "right_start",
+                evaluate_any(&right, right_domain[0])
+                    .map_err(|error| CaseFailure::new(error.code, error.message))?,
+            );
+        }
+        "curve_trim" => {
+            let start = curve_param(params, "start")?;
+            let end = curve_param(params, "end")?;
+            let mode = match params.get("mode").and_then(Value::as_str) {
+                Some("remove") => TrimMode::Remove,
+                _ => TrimMode::Keep,
+            };
+            let pieces = trim_curve(&curve, start, end, mode)
+                .map_err(|error| CaseFailure::new(error.code, error.message))?;
+            metric_int(&mut metrics, "piece_count", pieces.len() as i64);
+            let mut total_length = 0.0;
+            for piece in &pieces {
+                total_length += arc_length_any(piece, 1e-13)
+                    .map_err(|error| CaseFailure::new(error.code, error.message))?;
+            }
+            metric_num(&mut metrics, "total_length", total_length);
+            if let Some(first) = pieces.first() {
+                let domain = geom_nurbs::any_domain(first)
+                    .ok_or_else(|| CaseFailure::new("param.domain", "trim 段没有有限域"))?;
+                metric_point(
+                    &mut metrics,
+                    "first_start",
+                    evaluate_any(first, domain[0])
+                        .map_err(|error| CaseFailure::new(error.code, error.message))?,
+                );
+            }
+            if let Some(last) = pieces.last() {
+                let domain = geom_nurbs::any_domain(last)
+                    .ok_or_else(|| CaseFailure::new("param.domain", "trim 段没有有限域"))?;
+                metric_point(
+                    &mut metrics,
+                    "last_end",
+                    evaluate_any(last, domain[1])
+                        .map_err(|error| CaseFailure::new(error.code, error.message))?,
+                );
+            }
+        }
+        "curve_extend" => {
+            let length = curve_param(params, "length")?;
+            let side = match params.get("side").and_then(Value::as_str) {
+                Some("start") => CurveEnd::Start,
+                _ => CurveEnd::End,
+            };
+            let mode = match params.get("mode").and_then(Value::as_str) {
+                Some("curvature") => ExtendMode::Curvature,
+                _ => ExtendMode::Tangent,
+            };
+            let extended = extend_curve(&curve, length, side, mode)
+                .map_err(|error| CaseFailure::new(error.code, error.message))?;
+            let domain = geom_nurbs::any_domain(&extended)
+                .ok_or_else(|| CaseFailure::new("param.domain", "延伸后没有有限域"))?;
+            metric_num(
+                &mut metrics,
+                "length_after",
+                arc_length_any(&extended, 1e-13)
+                    .map_err(|error| CaseFailure::new(error.code, error.message))?,
+            );
+            metric_point(
+                &mut metrics,
+                "start_point",
+                evaluate_any(&extended, domain[0])
+                    .map_err(|error| CaseFailure::new(error.code, error.message))?,
+            );
+            metric_point(
+                &mut metrics,
+                "end_point",
+                evaluate_any(&extended, domain[1])
+                    .map_err(|error| CaseFailure::new(error.code, error.message))?,
+            );
+            metric_str(&mut metrics, "kind", extended.kind());
+        }
+        "curve_join" => {
+            let second = parse_curve(
+                require(params, "second")
+                    .map_err(|error| CaseFailure::new("case.second", error))?,
+            )
+            .map_err(|error| CaseFailure::new("case.second", error))?;
+            let tolerance = optional_number(params, "tolerance").unwrap_or(1e-9);
+            let joined = join_curves(&curve, &second, tolerance)
+                .map_err(|error| CaseFailure::new(error.code, error.message))?;
+            let domain = geom_nurbs::any_domain(&joined)
+                .ok_or_else(|| CaseFailure::new("param.domain", "join 结果没有有限域"))?;
+            metric_num(
+                &mut metrics,
+                "length",
+                arc_length_any(&joined, 1e-13)
+                    .map_err(|error| CaseFailure::new(error.code, error.message))?,
+            );
+            metric_str(&mut metrics, "kind", joined.kind());
+            metric_bool(
+                &mut metrics,
+                "closed",
+                curve_is_closed(&joined, 1e-9)
+                    .map_err(|error| CaseFailure::new(error.code, error.message))?,
+            );
+            metric_point(
+                &mut metrics,
+                "start_point",
+                evaluate_any(&joined, domain[0])
+                    .map_err(|error| CaseFailure::new(error.code, error.message))?,
+            );
+            metric_point(
+                &mut metrics,
+                "end_point",
+                evaluate_any(&joined, domain[1])
+                    .map_err(|error| CaseFailure::new(error.code, error.message))?,
+            );
+        }
+        "curve_reverse" => {
+            let reversed_curve = reverse_curve(&curve)
+                .map_err(|error| CaseFailure::new(error.code, error.message))?;
+            metric_bool(&mut metrics, "reversed", reversed_curve.reversed());
+            metric_str(&mut metrics, "kind", reversed_curve.kind());
+            metric_num(
+                &mut metrics,
+                "length",
+                arc_length_any(&reversed_curve, 1e-13)
+                    .map_err(|error| CaseFailure::new(error.code, error.message))?,
+            );
+        }
+        "curve_tangent" => {
+            let t = curve_param(params, "t")?;
+            let tangent = curve_tangent(&curve, t)
+                .map_err(|error| CaseFailure::new(error.code, error.message))?;
+            metric_vec(&mut metrics, "tangent", tangent);
+        }
         other => {
             return Err(CaseFailure::new(
                 "corpus.unknown-op",
@@ -1904,6 +2239,15 @@ fn eval_nurbs_surface(case: &Case) -> Result<Metrics, CaseFailure> {
             if let Surface::Cylinder(cylinder) = &report.surface {
                 metric_num(&mut metrics, "radius", cylinder.radius);
             }
+            // 偏移位置自检：在参数域中心求值，断言偏移面真的移动了 distance
+            // （只看 area/kind 时，“返回原面拟合”也能通过）。
+            if let Some((u_range, v_range)) = domain {
+                let u = 0.5 * (u_range[0] + u_range[1]);
+                let v = 0.5 * (v_range[0] + v_range[1]);
+                let point = evaluate_surface(&report.surface, u, v)
+                    .map_err(|error| CaseFailure::new(error.code, error.message))?;
+                metric_point(&mut metrics, "point", point);
+            }
         }
         other => {
             return Err(CaseFailure::new(
@@ -1961,6 +2305,27 @@ fn eval_curve_surface(case: &Case) -> Result<Metrics, CaseFailure> {
                 metric_point(&mut metrics, "first_point", first.point);
             }
             if let Some(last) = selected.last() {
+                metric_point(&mut metrics, "last_point", last.point);
+            }
+            Ok(metrics)
+        }
+        "project_curve_to_surface" => {
+            let options = SurfaceProjectionOptions {
+                tolerance: optional_number(params, "tolerance").unwrap_or(1e-7),
+                ..SurfaceProjectionOptions::default()
+            };
+            let report = project_curve_to_surface(&curve, &surface, &options).map_err(ops_error)?;
+            metric_int(&mut metrics, "sample_count", report.samples.len() as i64);
+            metric_num(&mut metrics, "max_residual", report.max_residual);
+            metric_bool(
+                &mut metrics,
+                "warnings_nonempty",
+                !report.warnings.is_empty(),
+            );
+            if let Some(first) = report.samples.first() {
+                metric_point(&mut metrics, "first_point", first.point);
+            }
+            if let Some(last) = report.samples.last() {
                 metric_point(&mut metrics, "last_point", last.point);
             }
             Ok(metrics)
@@ -2137,6 +2502,14 @@ fn face_edit_topology_metrics(map: &mut Metrics, brep: &Brep) -> Result<(), Case
     );
     metric_int(map, "naked_edges", naked_edges(brep).len() as i64);
     metric_int(map, "face_count", brep.faces.len() as i64);
+    metric_int(
+        map,
+        "non_manifold_edges",
+        edge_trim_counts(brep)
+            .iter()
+            .filter(|count| **count > 2)
+            .count() as i64,
+    );
     Ok(())
 }
 
@@ -2372,6 +2745,22 @@ fn eval_face_edit(case: &Case) -> Result<Metrics, CaseFailure> {
 
 /* ───────────────────────── F6 extrude / revolve / loft ───────────────────────── */
 
+/// Brep 拓扑契约：`validate()` 是否通过 + 非流形边（被 >2 条 trim 使用）。
+///
+/// 对开放/闭合、实体/曲面都适用；失败时输出 `valid=false` 让参考断言失败，
+/// 而不是在 runner 里 panic（便于报告区分“拓扑坏”与“内核报错”）。
+fn brep_topology_metrics(map: &mut Metrics, brep: &Brep) {
+    metric_bool(map, "valid", brep.validate().is_ok());
+    metric_int(
+        map,
+        "non_manifold_edges",
+        edge_trim_counts(brep)
+            .iter()
+            .filter(|count| **count > 2)
+            .count() as i64,
+    );
+}
+
 fn solid_metrics(map: &mut Metrics, brep: &Brep, tolerance: f64) -> Result<(), CaseFailure> {
     metric_num(
         map,
@@ -2383,6 +2772,7 @@ fn solid_metrics(map: &mut Metrics, brep: &Brep, tolerance: f64) -> Result<(), C
     metric_int(map, "face_count", brep.faces.len() as i64);
     metric_bool(map, "closed", brep.flags.closed);
     metric_bool(map, "solid", brep.flags.solid);
+    brep_topology_metrics(map, brep);
     Ok(())
 }
 
@@ -2400,7 +2790,23 @@ fn surface_metrics(map: &mut Metrics, brep: &Brep, tolerance: f64) -> Result<(),
     metric_int(map, "face_count", brep.faces.len() as i64);
     metric_bool(map, "closed", brep.flags.closed);
     metric_bool(map, "solid", brep.flags.solid);
+    brep_topology_metrics(map, brep);
     Ok(())
+}
+
+fn parse_sections(params: &Value) -> Result<Vec<Curve>, CaseFailure> {
+    require(params, "sections")
+        .map_err(|error| CaseFailure::new("case.sections", error))?
+        .as_array()
+        .ok_or_else(|| CaseFailure::new("case.sections", "params.sections 必须是数组"))?
+        .iter()
+        .enumerate()
+        .map(|(index, section)| {
+            parse_curve(section).map_err(|error| {
+                CaseFailure::new("case.section", format!("sections[{index}]: {error}"))
+            })
+        })
+        .collect()
 }
 
 fn eval_construct(case: &Case) -> Result<Metrics, CaseFailure> {
@@ -2459,20 +2865,14 @@ fn eval_construct(case: &Case) -> Result<Metrics, CaseFailure> {
             solid_metrics(&mut metrics, &brep, 1e-9)?;
         }
         "loft_solid" => {
-            let sections = require(params, "sections")
-                .map_err(|error| CaseFailure::new("case.sections", error))?
-                .as_array()
-                .ok_or_else(|| CaseFailure::new("case.sections", "params.sections 必须是数组"))?
-                .iter()
-                .enumerate()
-                .map(|(index, section)| {
-                    parse_curve(section).map_err(|error| {
-                        CaseFailure::new("case.section", format!("sections[{index}]: {error}"))
-                    })
-                })
-                .collect::<Result<Vec<_>, _>>()?;
+            let sections = parse_sections(params)?;
             let brep = loft_solid(&sections).map_err(ops_error)?;
             solid_metrics(&mut metrics, &brep, 1e-7)?;
+        }
+        "loft_surface" => {
+            let sections = parse_sections(params)?;
+            let brep = loft_surface(&sections).map_err(ops_error)?;
+            surface_metrics(&mut metrics, &brep, 1e-7)?;
         }
         other => {
             return Err(CaseFailure::new(
@@ -2598,7 +2998,11 @@ fn eval_pipe(case: &Case) -> Result<Metrics, CaseFailure> {
                     _ => ClosedMode::Auto,
                 });
             }
-            let brep = pipe_curve(&rail, radius, &options).map_err(ops_error)?;
+            let brep = if optional_bool(params, "miter") {
+                pipe_curve_mitered(&rail, radius, &options).map_err(ops_error)?
+            } else {
+                pipe_curve(&rail, radius, &options).map_err(ops_error)?
+            };
             any_metrics(&mut metrics, &brep, 1e-8)?;
         }
         other => {
@@ -2725,6 +3129,10 @@ fn eval_boolean(case: &Case) -> Result<Metrics, CaseFailure> {
                 result.report.naked_edges as i64,
             );
             metric_bool(&mut metrics, "empty", result.report.empty);
+            metric_int(&mut metrics, "face_count", result.brep.faces.len() as i64);
+            metric_bool(&mut metrics, "closed", result.brep.flags.closed);
+            metric_bool(&mut metrics, "solid", result.brep.flags.solid);
+            brep_topology_metrics(&mut metrics, &result.brep);
         }
         "curved_boolean" => {
             let first = parse_solid(
@@ -2769,6 +3177,9 @@ fn eval_boolean(case: &Case) -> Result<Metrics, CaseFailure> {
                 result.report.fit_failures as i64,
             );
             metric_num(&mut metrics, "fit_max_error", result.report.fit_max_error);
+            metric_bool(&mut metrics, "closed", result.brep.flags.closed);
+            metric_bool(&mut metrics, "solid", result.brep.flags.solid);
+            brep_topology_metrics(&mut metrics, &result.brep);
         }
         other => {
             return Err(CaseFailure::new(
@@ -2899,6 +3310,55 @@ fn eval_blend(case: &Case) -> Result<Metrics, CaseFailure> {
 
 /* ───────────────────────── F12 offset_curve ───────────────────────── */
 
+/// 点到线段的最短距离（解析）。
+fn point_segment_distance(point: Point3, start: Point3, end: Point3) -> f64 {
+    let direction = end - start;
+    let length_squared = direction.length_squared();
+    if length_squared <= 0.0 {
+        return point.distance_to(start);
+    }
+    let fraction = ((point - start).dot(direction) / length_squared).clamp(0.0, 1.0);
+    point.distance_to(start + direction * fraction)
+}
+
+/// 点到曲线的最近距离（Line/Polyline 用解析线段距离；其它曲线走 closest_point）。
+///
+/// 折线的 `closest_point`（NURBS 反解）在斜接拐角附近会收敛到非全局极小的
+/// 局部解（实测闭合矩形外偏拐角返回 0.9718，解析应为 0.5√2），所以偏移自检
+/// 对折线必须用解析距离，不能拿 `closest_point` 当基准。
+fn point_curve_distance(curve: &Curve, point: Point3) -> Result<f64, CaseFailure> {
+    match curve {
+        Curve::Line(line) => Ok(point_segment_distance(point, line.start, line.end)),
+        Curve::Polyline(polyline) => {
+            let mut points = polyline.points.clone();
+            if polyline.closed {
+                if let (Some(first), Some(last)) = (points.first().copied(), points.last().copied())
+                {
+                    if first.distance_to(last) > 0.0 {
+                        points.push(first);
+                    }
+                }
+            }
+            if points.len() < 2 {
+                return Ok(points
+                    .first()
+                    .map_or(f64::INFINITY, |start| point.distance_to(*start)));
+            }
+            Ok(points
+                .windows(2)
+                .map(|segment| point_segment_distance(point, segment[0], segment[1]))
+                .fold(f64::INFINITY, f64::min))
+        }
+        _ => {
+            let nurbs = geom_nurbs::to_nurbs(curve)
+                .map_err(|error| CaseFailure::new(error.code, error.message))?;
+            let projection = geom_nurbs::closest_point(&nurbs, point, ProjectionOptions::default())
+                .map_err(|error| CaseFailure::new(error.code, error.message))?;
+            Ok(projection.distance)
+        }
+    }
+}
+
 fn eval_offset_curve(case: &Case) -> Result<Metrics, CaseFailure> {
     let params = &case.params;
     let curve = parse_curve(
@@ -2935,30 +3395,48 @@ fn eval_offset_curve(case: &Case) -> Result<Metrics, CaseFailure> {
     metric_num(&mut metrics, "max_error", report.max_error);
     metric_str(&mut metrics, "curve_kind", report.curve.kind());
     // 偏移几何自检：偏移曲线上 9 个采样点到原曲线的最近距离必须等于 distance。
+    // 偏移几何自检：
+    // - 折线：斜接拐角到原曲线的距离天然是 d/cos(半角)（外凸拐角 = d√2），
+    //   不能把拐角点纳入“距离 = d”的断言；改为逐段中点（解析最近距离）+
+    //   单独输出拐角距离上界 `corner_distance_max`；
+    // - 解析曲线（Line/Arc/Ellipse）：9 个均匀采样点，距离应恒为 d；
+    // - NURBS 拟合：仍采样，但容差由算例覆盖拟合偏差。
     let mut max_distance_error = 0.0_f64;
-    let domain = geom_nurbs::any_domain(&report.curve)
-        .ok_or_else(|| CaseFailure::new("offset.domain", "偏移曲线没有有限自然域"))?;
-    for step in 0..=8 {
-        let t = domain[0] + (domain[1] - domain[0]) * step as f64 / 8.0;
-        let point = evaluate_any(&report.curve, t)
-            .map_err(|error| CaseFailure::new(error.code, error.message))?;
-        let projection = match &curve {
-            Curve::Ellipse(ellipse) => {
-                geom_nurbs::ellipse::closest_point(ellipse, point, ProjectionOptions::default())
-            }
-            Curve::PolyCurve(polycurve) => {
-                geom_nurbs::polycurve::closest_point(polycurve, point, ProjectionOptions::default())
-            }
-            _ => {
-                let nurbs = geom_nurbs::to_nurbs(&curve)
-                    .map_err(|error| CaseFailure::new(error.code, error.message))?;
-                geom_nurbs::closest_point(&nurbs, point, ProjectionOptions::default())
+    let mut corner_distance_max = 0.0_f64;
+    let mut has_corner_metric = false;
+    if let Curve::Polyline(polyline) = &report.curve {
+        let mut points = polyline.points.clone();
+        if polyline.closed {
+            if let (Some(first), Some(last)) = (points.first().copied(), points.last().copied()) {
+                if first.distance_to(last) > 0.0 {
+                    points.push(first);
+                }
             }
         }
-        .map_err(|error| CaseFailure::new(error.code, error.message))?;
-        max_distance_error = max_distance_error.max((projection.distance - distance).abs());
+        has_corner_metric = true;
+        for point in &points {
+            corner_distance_max = corner_distance_max.max(point_curve_distance(&curve, *point)?);
+        }
+        for segment in points.windows(2) {
+            let midpoint = segment[0].lerp(segment[1], 0.5);
+            let distance_to_original = point_curve_distance(&curve, midpoint)?;
+            max_distance_error = max_distance_error.max((distance_to_original - distance).abs());
+        }
+    } else {
+        let domain = geom_nurbs::any_domain(&report.curve)
+            .ok_or_else(|| CaseFailure::new("offset.domain", "偏移曲线没有有限自然域"))?;
+        for step in 0..=8 {
+            let t = domain[0] + (domain[1] - domain[0]) * step as f64 / 8.0;
+            let point = evaluate_any(&report.curve, t)
+                .map_err(|error| CaseFailure::new(error.code, error.message))?;
+            let distance_to_original = point_curve_distance(&curve, point)?;
+            max_distance_error = max_distance_error.max((distance_to_original - distance).abs());
+        }
     }
     metric_num(&mut metrics, "distance_error_max", max_distance_error);
+    if has_corner_metric {
+        metric_num(&mut metrics, "corner_distance_max", corner_distance_max);
+    }
     Ok(metrics)
 }
 
@@ -3018,6 +3496,43 @@ fn eval_tessellation(case: &Case) -> Result<Metrics, CaseFailure> {
             "complete",
             serial.is_complete() && parallel.is_complete(),
         );
+        return Ok(metrics);
+    }
+    if case.op.as_str() == "mesh_check" {
+        // 直接调用 geom_mesh::check_mesh（P2 覆盖缺口），把质量检查的原始
+        // 输出逐项入库；`self_intersection_checked=false` 时不把“没检查”
+        // 当成“没问题”。
+        let result = tessellate(&brep, options);
+        let check = check_mesh(&result.mesh);
+        let mut metrics = Metrics::new();
+        metric_int(&mut metrics, "triangles", check.triangles as i64);
+        metric_int(&mut metrics, "boundary_edges", check.boundary_edges as i64);
+        metric_int(
+            &mut metrics,
+            "non_manifold_edges",
+            check.non_manifold_edges as i64,
+        );
+        metric_int(
+            &mut metrics,
+            "degenerate_triangles",
+            check.degenerate_triangles as i64,
+        );
+        metric_int(
+            &mut metrics,
+            "flipped_triangles",
+            check.flipped_triangles as i64,
+        );
+        metric_int(
+            &mut metrics,
+            "self_intersections",
+            check.self_intersections as i64,
+        );
+        metric_bool(
+            &mut metrics,
+            "self_intersection_checked",
+            check.self_intersection_checked,
+        );
+        metric_bool(&mut metrics, "complete", result.is_complete());
         return Ok(metrics);
     }
     let result = tessellate(&brep, options);
@@ -3107,13 +3622,36 @@ fn eval_parameterization(case: &Case) -> Result<Metrics, CaseFailure> {
             let domain = geom_nurbs::any_domain(&normalized)
                 .ok_or_else(|| CaseFailure::new("param.domain", "规整后没有有限域"))?;
             domain_metrics(&mut metrics, domain);
-            let t = optional_number(params, "t").unwrap_or(0.5);
             let original_domain = geom_nurbs::any_domain(&curve)
                 .ok_or_else(|| CaseFailure::new("param.domain", "原曲线没有有限域"))?;
+            let t = optional_number(params, "t").unwrap_or(0.5);
             let original_t = original_domain[0] + t * (original_domain[1] - original_domain[0]);
-            let point = evaluate_any(&curve, original_t)
+            let mapped_t = domain[0] + t * (domain[1] - domain[0]);
+            let original_point = evaluate_any(&curve, original_t)
                 .map_err(|error| CaseFailure::new(error.code, error.message))?;
+            let point = evaluate_any(&normalized, mapped_t)
+                .map_err(|error| CaseFailure::new(error.code, error.message))?;
+            metric_point(&mut metrics, "original_point", original_point);
             metric_point(&mut metrics, "point", point);
+            metric_num(
+                &mut metrics,
+                "map_residual",
+                original_point.distance_to(point),
+            );
+            // 参数映射自检：新对象在映射参数处必须与原对象在旧参数处几何一致。
+            let mut sample_residual_max = 0.0_f64;
+            for step in 0..=4 {
+                let fraction = step as f64 / 4.0;
+                let old_t =
+                    original_domain[0] + fraction * (original_domain[1] - original_domain[0]);
+                let new_t = domain[0] + fraction * (domain[1] - domain[0]);
+                let old_point = evaluate_any(&curve, old_t)
+                    .map_err(|error| CaseFailure::new(error.code, error.message))?;
+                let new_point = evaluate_any(&normalized, new_t)
+                    .map_err(|error| CaseFailure::new(error.code, error.message))?;
+                sample_residual_max = sample_residual_max.max(old_point.distance_to(new_point));
+            }
+            metric_num(&mut metrics, "sample_residual_max", sample_residual_max);
             metric_bool(
                 &mut metrics,
                 "domain_is_natural",
@@ -3142,9 +3680,31 @@ fn eval_parameterization(case: &Case) -> Result<Metrics, CaseFailure> {
             let fraction = optional_number(params, "fraction").unwrap_or(0.5);
             let original_t =
                 original_domain[0] + fraction * (original_domain[1] - original_domain[0]);
-            let point = evaluate_any(&curve, original_t)
+            let mapped_t = domain[0] + fraction * (domain[1] - domain[0]);
+            let original_point = evaluate_any(&curve, original_t)
                 .map_err(|error| CaseFailure::new(error.code, error.message))?;
+            let point = evaluate_any(&mapped, mapped_t)
+                .map_err(|error| CaseFailure::new(error.code, error.message))?;
+            metric_point(&mut metrics, "original_point", original_point);
             metric_point(&mut metrics, "point", point);
+            metric_num(
+                &mut metrics,
+                "map_residual",
+                original_point.distance_to(point),
+            );
+            let mut sample_residual_max = 0.0_f64;
+            for step in 0..=4 {
+                let sample_fraction = step as f64 / 4.0;
+                let old_t = original_domain[0]
+                    + sample_fraction * (original_domain[1] - original_domain[0]);
+                let new_t = domain[0] + sample_fraction * (domain[1] - domain[0]);
+                let old_point = evaluate_any(&curve, old_t)
+                    .map_err(|error| CaseFailure::new(error.code, error.message))?;
+                let new_point = evaluate_any(&mapped, new_t)
+                    .map_err(|error| CaseFailure::new(error.code, error.message))?;
+                sample_residual_max = sample_residual_max.max(old_point.distance_to(new_point));
+            }
+            metric_num(&mut metrics, "sample_residual_max", sample_residual_max);
         }
         "reparameterize_surface" => {
             let surface = parse_surface(
@@ -3171,10 +3731,45 @@ fn eval_parameterization(case: &Case) -> Result<Metrics, CaseFailure> {
             metric_num(&mut metrics, "u1", domain.0[1]);
             metric_num(&mut metrics, "v0", domain.1[0]);
             metric_num(&mut metrics, "v1", domain.1[1]);
+            let original_domain = surface_domain(&surface)
+                .ok_or_else(|| CaseFailure::new("param.domain", "原曲面没有域"))?;
             let (u, v) = surface_uv(params)?;
-            let point = evaluate_surface(&surface, u, v)
+            let u_fraction =
+                (u - original_domain.0[0]) / (original_domain.0[1] - original_domain.0[0]);
+            let v_fraction =
+                (v - original_domain.1[0]) / (original_domain.1[1] - original_domain.1[0]);
+            let mapped_u = domain.0[0] + u_fraction * (domain.0[1] - domain.0[0]);
+            let mapped_v = domain.1[0] + v_fraction * (domain.1[1] - domain.1[0]);
+            let original_point = evaluate_surface(&surface, u, v)
                 .map_err(|error| CaseFailure::new(error.code, error.message))?;
+            let point = evaluate_surface(&mapped, mapped_u, mapped_v)
+                .map_err(|error| CaseFailure::new(error.code, error.message))?;
+            metric_point(&mut metrics, "original_point", original_point);
             metric_point(&mut metrics, "point", point);
+            metric_num(
+                &mut metrics,
+                "map_residual",
+                original_point.distance_to(point),
+            );
+            let mut sample_residual_max = 0.0_f64;
+            for u_step in 0..=2 {
+                for v_step in 0..=2 {
+                    let u_fraction = u_step as f64 / 2.0;
+                    let v_fraction = v_step as f64 / 2.0;
+                    let old_u = original_domain.0[0]
+                        + u_fraction * (original_domain.0[1] - original_domain.0[0]);
+                    let old_v = original_domain.1[0]
+                        + v_fraction * (original_domain.1[1] - original_domain.1[0]);
+                    let new_u = domain.0[0] + u_fraction * (domain.0[1] - domain.0[0]);
+                    let new_v = domain.1[0] + v_fraction * (domain.1[1] - domain.1[0]);
+                    let old_point = evaluate_surface(&surface, old_u, old_v)
+                        .map_err(|error| CaseFailure::new(error.code, error.message))?;
+                    let new_point = evaluate_surface(&mapped, new_u, new_v)
+                        .map_err(|error| CaseFailure::new(error.code, error.message))?;
+                    sample_residual_max = sample_residual_max.max(old_point.distance_to(new_point));
+                }
+            }
+            metric_num(&mut metrics, "sample_residual_max", sample_residual_max);
         }
         "trimmed_face_domain" => {
             let brep = parse_solid(
@@ -3248,6 +3843,61 @@ fn import_fixture(name: &str) -> Result<geom_core::io::three_dm::ImportedBrep, C
     import_line(text.trim()).map_err(|error| CaseFailure::new("io.import", format!("{error:?}")))
 }
 
+/// 面参数域中心/固定点的曲面采样（序列化往返的几何指纹）。
+fn face_sample_point(brep: &Brep, face_index: usize) -> Option<Point3> {
+    let face = brep.faces.get(face_index)?;
+    let surface = brep.surfaces.get(face.surface)?;
+    let (u, v) = match surface_domain(surface) {
+        Some((u, v))
+            if u[0].is_finite() && u[1].is_finite() && v[0].is_finite() && v[1].is_finite() =>
+        {
+            (0.5 * (u[0] + u[1]), 0.5 * (v[0] + v[1]))
+        }
+        _ => (0.37, 0.61),
+    };
+    evaluate_surface(surface, u, v).ok()
+}
+
+/// 序列化/回写往返的几何一致性：计数、面曲面类型、面环数、面采样点。
+///
+/// 只比计数会让“几何被打乱但计数不变”的回写通过；这里补几何指纹。
+fn brep_geometry_matches(left: &Brep, right: &Brep, tolerance: f64) -> bool {
+    if left.faces.len() != right.faces.len()
+        || left.edges.len() != right.edges.len()
+        || left.trims.len() != right.trims.len()
+        || left.vertices.len() != right.vertices.len()
+        || left.shells.len() != right.shells.len()
+    {
+        return false;
+    }
+    for (index, (left_face, right_face)) in left.faces.iter().zip(right.faces.iter()).enumerate() {
+        let Some(left_surface) = left.surfaces.get(left_face.surface) else {
+            return false;
+        };
+        let Some(right_surface) = right.surfaces.get(right_face.surface) else {
+            return false;
+        };
+        if left_surface.kind() != right_surface.kind()
+            || left_face.loops.len() != right_face.loops.len()
+        {
+            return false;
+        }
+        match (
+            face_sample_point(left, index),
+            face_sample_point(right, index),
+        ) {
+            (Some(left_point), Some(right_point)) => {
+                if left_point.distance_to(right_point) > tolerance {
+                    return false;
+                }
+            }
+            (None, None) => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
 fn eval_io_3dm(case: &Case) -> Result<Metrics, CaseFailure> {
     let params = &case.params;
     let fixture = params
@@ -3315,12 +3965,19 @@ fn eval_io_3dm(case: &Case) -> Result<Metrics, CaseFailure> {
             metric_int(&mut metrics, "faces", reparsed.faces.len() as i64);
             metric_int(&mut metrics, "edges", reparsed.edges.len() as i64);
             metric_int(&mut metrics, "trims", reparsed.trims.len() as i64);
+            metric_int(&mut metrics, "vertices", reparsed.vertices.len() as i64);
             metric_bool(
                 &mut metrics,
                 "same_counts",
                 reparsed.faces.len() == brep.faces.len()
                     && reparsed.edges.len() == brep.edges.len()
-                    && reparsed.trims.len() == brep.trims.len(),
+                    && reparsed.trims.len() == brep.trims.len()
+                    && reparsed.vertices.len() == brep.vertices.len(),
+            );
+            metric_bool(
+                &mut metrics,
+                "same_geometry",
+                brep_geometry_matches(brep, reparsed, 1e-9),
             );
         }
         "writeback_roundtrip" => {
@@ -3332,10 +3989,19 @@ fn eval_io_3dm(case: &Case) -> Result<Metrics, CaseFailure> {
             metric_int(&mut metrics, "faces", again.faces.len() as i64);
             metric_int(&mut metrics, "edges", again.edges.len() as i64);
             metric_int(&mut metrics, "trims", again.trims.len() as i64);
+            metric_int(&mut metrics, "vertices", again.vertices.len() as i64);
             metric_bool(
                 &mut metrics,
                 "same_counts",
-                again.faces.len() == brep.faces.len(),
+                again.faces.len() == brep.faces.len()
+                    && again.edges.len() == brep.edges.len()
+                    && again.trims.len() == brep.trims.len()
+                    && again.vertices.len() == brep.vertices.len(),
+            );
+            metric_bool(
+                &mut metrics,
+                "same_geometry",
+                brep_geometry_matches(brep, again, 1e-9),
             );
         }
         "faces_only_import" => {
@@ -3684,6 +4350,12 @@ pub fn main() {
     }
     match run(&root, mode, feature.as_deref(), id.as_deref()) {
         Ok(summary) => {
+            if summary.results.is_empty() {
+                eprintln!(
+                    "没有匹配的算例（feature={feature:?}, case={id:?}）；过滤到 0 例视为失败"
+                );
+                std::process::exit(2);
+            }
             print_summary(&summary);
             if write {
                 match write_reports(&root, &summary) {
@@ -3707,14 +4379,19 @@ pub fn main() {
 
 /// CI 入口：只跑 `fast` 子集，不写文件，任何 fail/error 都让测试失败。
 pub fn run_fast_for_test() {
+    // 与 `tests/corpus/cases/**` 的 fast 标签数同步；新增/删除 fast 算例时
+    // 必须显式更新，避免“fast 标签大批丢失但 CI 仍绿”。
+    const FAST_CASE_COUNT: usize = 188;
     let root = default_root();
     match run(&root, RunMode::Fast, None, None) {
         Ok(summary) => {
             print_summary(&summary);
-            assert!(
-                summary.results.len() >= 40,
-                "fast 子集算例过少：{}",
-                summary.results.len()
+            assert_eq!(
+                summary.results.len(),
+                FAST_CASE_COUNT,
+                "fast 子集算例数变化（{} != {}）：请同步更新 FAST_CASE_COUNT",
+                summary.results.len(),
+                FAST_CASE_COUNT
             );
             assert_eq!(summary.count(Status::Fail), 0, "fast 子集有失败算例");
             assert_eq!(summary.count(Status::Error), 0, "fast 子集有执行错误算例");

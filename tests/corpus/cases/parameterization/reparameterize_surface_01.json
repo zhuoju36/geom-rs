@@ -66,11 +66,18 @@
    "u1": 1.0,
    "v0": 0.0,
    "v1": 2.0,
+   "original_point": [
+    0.5,
+    0.5,
+    0
+   ],
    "point": [
     0.5,
     0.5,
     0
-   ]
+   ],
+   "map_residual": 0.0,
+   "sample_residual_max": 0.0
   }
  },
  "tolerance": {
@@ -80,6 +87,6 @@
  "tags": [
   "fast"
  ],
- "notes": "NURBS 曲面 u:[2,5]→[0,1]、v:[0,1]→[0,2]；原 (3.5,0.5) 点 (0.5,0.5,0)。",
+ "notes": "NURBS 曲面 u:[2,5]→[0,1]、v:[0,1]→[0,2]；原 (3.5,0.5) 映射到 (0.5,1.0)，point 在**映射后曲面**求值；3×3 采样点残差为 0。",
  "repro": "cargo run -p geom-adv --example corpus_runner -- --case parameterization.reparameterize_surface_01"
 }

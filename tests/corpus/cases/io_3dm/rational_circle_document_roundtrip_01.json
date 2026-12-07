@@ -12,7 +12,9 @@
    "faces": 1,
    "edges": 1,
    "trims": 1,
-   "same_counts": true
+   "vertices": 1,
+   "same_counts": true,
+   "same_geometry": true
   }
  },
  "tolerance": {
@@ -22,6 +24,6 @@
  "tags": [
   "fast"
  ],
- "notes": "有理二次整圆盘 Brep 的版本化 BrepDocument JSON round-trip：1 面 / 1 边 / 1 裁剪不变。",
+ "notes": "有理二次整圆盘 Brep 的版本化 BrepDocument JSON round-trip：1 面 / 1 边 / 1 裁剪 / 1 顶点，几何指纹一致。",
  "repro": "cargo run -p geom-adv --example corpus_runner -- --case io_3dm.rational_circle_document_roundtrip_01"
 }

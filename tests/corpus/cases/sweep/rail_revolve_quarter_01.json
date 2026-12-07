@@ -60,16 +60,20 @@
   "kind": "analytic",
   "values": {
    "volume": 0.7853981633974483,
+   "area": 5.141592653589793,
    "naked_edges": 0,
    "closed": true,
-   "solid": true
+   "solid": true,
+   "valid": true,
+   "non_manifold_edges": 0,
+   "face_count@min": 1
   }
  },
  "tolerance": {
-  "relative": 0.001,
+  "relative": 0.0005,
   "absolute": 0.0
  },
  "tags": [],
- "notes": "轨道只控轴向缩放：1/4 圆柱 V=π/4（48 站近似，1e-3 容差）。",
+ "notes": "轨道只控轴向缩放：1/4 圆柱 V=π/4、A=2 个矩形端面 2 + 1/2 圆盘×2 (π/2) + 柱侧 π/2 = π+2（48 站近似，5e-4 容差）。",
  "repro": "cargo run -p geom-adv --example corpus_runner -- --case sweep.rail_revolve_quarter_01"
 }

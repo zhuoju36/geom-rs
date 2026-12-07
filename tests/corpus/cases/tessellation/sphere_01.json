@@ -13,10 +13,10 @@
      0,
      0
     ],
-    "radius": 1
+    "radius": 1.0
    },
    "u_range": [
-    0,
+    0.0,
     6.283185307179586
    ],
    "v_range": [
@@ -30,23 +30,45 @@
  "reference": {
   "kind": "occt",
   "values": {
-   "area": 12.566370614359172
+   "area": 12.566370614359172,
+   "degenerate_triangles": 0,
+   "flipped_triangles": 0,
+   "complete": true,
+   "boundary_edges": 0,
+   "non_manifold_edges": 0
   },
   "source": {
    "library": "OCCT",
    "version": "7.9.1",
-   "sidecar": "/tmp/bio-occt-sidecar-build/bio-occt-sidecar",
-   "operation": "mass",
-   "queriedBy": "tests/corpus/runners/gen-occt-references.mjs"
+   "sidecar": "bio-occt-sidecar",
+   "operation": "brep-area",
+   "queriedBy": "tests/corpus/runners/gen-occt-references.mjs",
+   "query": "mass"
+  },
+  "occt": {
+   "op": "mass",
+   "a": {
+    "kind": "sphere",
+    "center": [
+     0,
+     0,
+     0
+    ],
+    "radius": 1.0
+   },
+   "fields": [
+    "area"
+   ],
+   "operation": "brep-area"
   }
  },
  "tolerance": {
   "relative": 0.001,
-  "absolute": 0
+  "absolute": 0.0
  },
  "tags": [
   "occt"
  ],
- "notes": "整球面（参数矩形面）三角化：面积对 OCCT（4π）；极点退化三角形被剔除。",
+ "notes": "整球面（参数矩形面）三角化：面积对 OCCT B-rep 精确面积 4π（GProp，不是网格面积；网格内接略小），水密、极点退化三角形被剔除。",
  "repro": "cargo run -p geom-adv --example corpus_runner -- --case tessellation.sphere_01"
 }

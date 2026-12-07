@@ -59,16 +59,19 @@
    "area": 31.41592653589793,
    "naked_edges": 0,
    "closed": true,
-   "solid": true
+   "solid": true,
+   "valid": true,
+   "non_manifold_edges": 0,
+   "face_count@min": 1
   }
  },
  "tolerance": {
-  "relative": 0.005,
+  "relative": 1e-09,
   "absolute": 0.0
  },
  "tags": [
   "fast"
  ],
- "notes": "直径贴合两条平行轨的闭合圆截面：双轨圆柱 V=πr²L、A=2πrL+2πr²。",
+ "notes": "直径贴合两条平行轨的闭合圆截面：双轨圆柱 V=πr²L、A=2πrL+2πr²（直纹精确，1e-9 容差）。",
  "repro": "cargo run -p geom-adv --example corpus_runner -- --case sweep.sweep2_cylinder_01"
 }

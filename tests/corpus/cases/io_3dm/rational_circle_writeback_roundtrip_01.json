@@ -12,7 +12,9 @@
    "faces": 1,
    "edges": 1,
    "trims": 1,
-   "same_counts": true
+   "vertices": 1,
+   "same_counts": true,
+   "same_geometry": true
   }
  },
  "tolerance": {
@@ -22,6 +24,6 @@
  "tags": [
   "fast"
  ],
- "notes": "有理整圆盘 Brep 的 sidecar 行写出/再导入：计数不变。",
+ "notes": "有理整圆盘 Brep 的 sidecar 行写出/再导入：计数与几何指纹一致。",
  "repro": "cargo run -p geom-adv --example corpus_runner -- --case io_3dm.rational_circle_writeback_roundtrip_01"
 }

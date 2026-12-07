@@ -38,7 +38,12 @@
    "volume": 6.0,
    "area": 22.0,
    "naked_edges": 0,
-   "empty": false
+   "empty": false,
+   "valid": true,
+   "non_manifold_edges": 0,
+   "closed": true,
+   "solid": true,
+   "face_count@min": 1
   }
  },
  "tolerance": {

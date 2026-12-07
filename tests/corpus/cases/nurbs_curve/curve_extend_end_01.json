@@ -1,0 +1,50 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "nurbs_curve.curve_extend_end_01",
+ "feature": "nurbs_curve",
+ "op": "curve_extend",
+ "params": {
+  "curve": {
+   "kind": "line",
+   "start": [
+    0,
+    0,
+    0
+   ],
+   "end": [
+    4,
+    0,
+    0
+   ]
+  },
+  "length": 1.5,
+  "side": "end",
+  "mode": "tangent"
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "length_after": 5.5,
+   "start_point": [
+    0,
+    0,
+    0
+   ],
+   "end_point": [
+    5.5,
+    0,
+    0
+   ],
+   "kind": "nurbs"
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "直线末端沿切向延伸 1.5：总长 5.5、端点 (5.5,0,0)（extend 输出 NURBS）。覆盖 extend_curve End/Tangent。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case nurbs_curve.curve_extend_end_01"
+}

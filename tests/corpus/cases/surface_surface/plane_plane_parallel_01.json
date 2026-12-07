@@ -45,7 +45,8 @@
   "kind": "analytic",
   "values": {
    "supported": true,
-   "curve_count": 0
+   "curve_count": 0,
+   "warnings_nonempty": true
   }
  },
  "tolerance": {

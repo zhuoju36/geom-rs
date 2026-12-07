@@ -1,0 +1,61 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "nurbs_curve.curve_join_lines_01",
+ "feature": "nurbs_curve",
+ "op": "curve_join",
+ "params": {
+  "curve": {
+   "kind": "line",
+   "start": [
+    0,
+    0,
+    0
+   ],
+   "end": [
+    1,
+    0,
+    0
+   ]
+  },
+  "second": {
+   "kind": "line",
+   "start": [
+    1,
+    0,
+    0
+   ],
+   "end": [
+    1,
+    2,
+    0
+   ]
+  },
+  "tolerance": 1e-09
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "length": 3.0,
+   "start_point": [
+    0,
+    0,
+    0
+   ],
+   "end_point": [
+    1,
+    2,
+    0
+   ],
+   "closed": false
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "首尾相接的 L 形两段直线 join：总长 3、端点 (0,0)→(1,2)、开放。覆盖 join_curves。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case nurbs_curve.curve_join_lines_01"
+}

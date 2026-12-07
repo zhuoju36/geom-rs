@@ -28,7 +28,10 @@
   "kind": "analytic",
   "values": {
    "area": 0.25,
-   "face_count": 1
+   "face_count": 1,
+   "valid": true,
+   "non_manifold_edges": 0,
+   "face_count@min": 1
   }
  },
  "tolerance": {

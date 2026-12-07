@@ -1,0 +1,58 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "construct.loft_surface_cross_01",
+ "feature": "construct",
+ "op": "loft_surface",
+ "params": {
+  "sections": [
+   {
+    "kind": "line",
+    "start": [
+     0,
+     0,
+     0
+    ],
+    "end": [
+     1,
+     0,
+     0
+    ]
+   },
+   {
+    "kind": "line",
+    "start": [
+     0,
+     0,
+     2
+    ],
+    "end": [
+     0,
+     1,
+     2
+    ]
+   }
+  ]
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "area": 1.7216201361984573,
+   "naked_edges": 4,
+   "face_count": 1,
+   "closed": false,
+   "solid": false,
+   "valid": true,
+   "non_manifold_edges": 0,
+   "face_count@min": 1
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "两条正交线段的 loft 曲面（双线性直纹面，非平面）：面积由 mpmath 对 S(u,v)=(u(1−v), uv, 2v) 的 |S_u×S_v| 独立积分；开放曲面。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case construct.loft_surface_cross_01"
+}

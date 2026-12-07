@@ -205,7 +205,8 @@
    "kind_first": "sampled",
    "closed_first": true,
    "length": 6.283185307179586,
-   "max_distance": 0.0
+   "max_distance": 0.0,
+   "warnings_nonempty": true
   }
  },
  "tolerance": {

@@ -60,16 +60,19 @@
    "area": 14.566370614359172,
    "naked_edges": 0,
    "closed": true,
-   "solid": true
+   "solid": true,
+   "valid": true,
+   "non_manifold_edges": 0,
+   "face_count@min": 1
   }
  },
  "tolerance": {
-  "relative": 0.005,
+  "relative": 0.001,
   "absolute": 0.0
  },
  "tags": [
   "fast"
  ],
- "notes": "1×1 正方形截面沿 R=2 的四分之一圆弧轨道（L=π）扫掠：V=π、A=4π+2（两端盖 + 侧面积；64 站近似，5e-3 容差）。",
+ "notes": "1×1 正方形截面沿 R=2 的四分之一圆弧轨道（L=π）扫掠：V=π、A=4π+2（两端盖 + 侧面积；64 站近似，实测 ~1e-4）。",
  "repro": "cargo run -p geom-adv --example corpus_runner -- --case sweep.sweep1_square_arc_rail_01"
 }

@@ -48,7 +48,8 @@
    "curve_count": 1,
    "kind_first": "line",
    "closed_first": false,
-   "max_distance": 0.0
+   "max_distance": 0.0,
+   "warnings_nonempty": false
   }
  },
  "tolerance": {

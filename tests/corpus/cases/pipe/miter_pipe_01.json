@@ -1,0 +1,55 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "pipe.miter_pipe_01",
+ "feature": "pipe",
+ "op": "pipe_curve",
+ "params": {
+  "rail": {
+   "kind": "polyline",
+   "points": [
+    [
+     0,
+     0,
+     0
+    ],
+    [
+     1,
+     0,
+     0
+    ],
+    [
+     1,
+     1,
+     0
+    ]
+   ],
+   "closed": false
+  },
+  "radius": 0.5,
+  "caps": true,
+  "miter": true
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "volume": 1.5707963267948966,
+   "area": 7.853981633974483,
+   "naked_edges": 0,
+   "face_count": 4,
+   "closed": true,
+   "solid": true,
+   "valid": true,
+   "non_manifold_edges": 0,
+   "face_count@min": 1
+  }
+ },
+ "tolerance": {
+  "relative": 1e-09,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "M6.1 miter 管道：两段长 1、r=0.5 的直角斜接。解析 V=πr²ΣL=π/2、A=2πrΣL+2πr²=5π/2；4 面（2 侧片 + 2 端盖）、水密。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case pipe.miter_pipe_01"
+}

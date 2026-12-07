@@ -12,7 +12,9 @@
    "faces": 10,
    "edges": 24,
    "trims": 48,
-   "same_counts": true
+   "vertices": 16,
+   "same_counts": true,
+   "same_geometry": true
   }
  },
  "tolerance": {
@@ -22,6 +24,6 @@
  "tags": [
   "fast"
  ],
- "notes": "BrepDocument 版本化 JSON round-trip：面/边/裁剪计数不变。",
+ "notes": "BrepDocument 版本化 JSON round-trip：面/边/裁剪/顶点计数不变，且面曲面类型/面环数/采样点几何指纹一致（不只看计数）。",
  "repro": "cargo run -p geom-adv --example corpus_runner -- --case io_3dm.document_roundtrip_01"
 }

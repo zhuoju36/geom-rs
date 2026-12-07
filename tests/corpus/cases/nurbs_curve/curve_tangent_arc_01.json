@@ -1,0 +1,49 @@
+{
+ "schema": "geom-corpus/v1",
+ "id": "nurbs_curve.curve_tangent_arc_01",
+ "feature": "nurbs_curve",
+ "op": "curve_tangent",
+ "params": {
+  "curve": {
+   "kind": "arc",
+   "center": [
+    0,
+    0,
+    0
+   ],
+   "radius": 2.0,
+   "normal": [
+    0,
+    0,
+    1
+   ],
+   "x_axis": [
+    1,
+    0,
+    0
+   ],
+   "start_angle": 0.0,
+   "end_angle": 1.5707963267948966
+  },
+  "t": 0.7853981633974483
+ },
+ "reference": {
+  "kind": "analytic",
+  "values": {
+   "tangent": [
+    -1.4142135623730951,
+    1.4142135623730951,
+    0.0
+   ]
+  }
+ },
+ "tolerance": {
+  "relative": 1e-12,
+  "absolute": 0.0
+ },
+ "tags": [
+  "fast"
+ ],
+ "notes": "r=2 四分之一圆弧在 π/4 的切向量 (-√2,√2,0)（解析导数）。覆盖 Arc 的 curve_tangent。",
+ "repro": "cargo run -p geom-adv --example corpus_runner -- --case nurbs_curve.curve_tangent_arc_01"
+}

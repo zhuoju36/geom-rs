@@ -44,6 +44,11 @@
     0,
     0.5
    ],
+   "point": [
+    1.0,
+    1.5,
+    0.5
+   ],
    "warnings_nonempty": false
   }
  },
@@ -54,6 +59,6 @@
  "tags": [
   "fast"
  ],
- "notes": "M6.1 曲面 offset：平面 z=0 沿 +法向偏 0.5 -> z=0.5 平面，域 [0,2]×[0,3] 面积不变 6（解析曲面保持类型，非拟合）。",
+ "notes": "M6.1 曲面 offset：平面 z=0 沿 +法向偏 0.5 -> z=0.5 平面，域 [0,2]×[0,3] 面积不变 6；域中心 (1,1.5) 求值 (1,1.5,0.5) 验证真的偏移（不只是面积/类型）。",
  "repro": "cargo run -p geom-adv --example corpus_runner -- --case nurbs_surface.surface_offset_plane_01"
 }
