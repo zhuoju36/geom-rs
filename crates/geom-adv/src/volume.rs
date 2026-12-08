@@ -354,8 +354,8 @@ mod tests {
         for face in &mut inverted.faces {
             face.reversed = !face.reversed;
         }
-        let err = solid_volume_analytic(&inverted, 1e-9)
-            .expect_err("整体内外翻转实体不应返回正体积");
+        let err =
+            solid_volume_analytic(&inverted, 1e-9).expect_err("整体内外翻转实体不应返回正体积");
         assert_eq!(err.code, "volume.orientation");
     }
 }

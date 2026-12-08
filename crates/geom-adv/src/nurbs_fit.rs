@@ -159,7 +159,8 @@ fn fit_segment_with_fallback(
             let Some(split_index) = sharpest_turn_index(samples, SECONDARY_CORNER_ANGLE) else {
                 return Err(failure);
             };
-            let mut left = fit_segment_with_fallback(&samples[..=split_index], tolerance, depth + 1)?;
+            let mut left =
+                fit_segment_with_fallback(&samples[..=split_index], tolerance, depth + 1)?;
             let right = fit_segment_with_fallback(&samples[split_index..], tolerance, depth + 1)?;
             left.extend(right);
             Ok(left)

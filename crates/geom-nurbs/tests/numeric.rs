@@ -1123,7 +1123,10 @@ fn nan_inf_knots_and_non_positive_tolerances_are_rejected() {
         closed: false,
         periodic: false,
     };
-    assert_eq!(curve_domain(&nan_knot_curve).unwrap_err().code, "curve.knot-finite");
+    assert_eq!(
+        curve_domain(&nan_knot_curve).unwrap_err().code,
+        "curve.knot-finite"
+    );
 
     let inf_knot_curve = NurbsCurve {
         reversed: false,
@@ -1135,7 +1138,10 @@ fn nan_inf_knots_and_non_positive_tolerances_are_rejected() {
         closed: false,
         periodic: false,
     };
-    assert_eq!(curve_domain(&inf_knot_curve).unwrap_err().code, "curve.knot-finite");
+    assert_eq!(
+        curve_domain(&inf_knot_curve).unwrap_err().code,
+        "curve.knot-finite"
+    );
 
     // 2. validate_surface 校验 NURBS 结点有限性与单调性。
     let nan_surface = Surface::Nurbs(NurbsSurface {
@@ -1163,7 +1169,10 @@ fn nan_inf_knots_and_non_positive_tolerances_are_rejected() {
     let seg = line(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0));
     assert_eq!(arc_length(&seg, -1.0).unwrap_err().code, "curve.tolerance");
     assert_eq!(arc_length(&seg, 0.0).unwrap_err().code, "curve.tolerance");
-    assert_eq!(arc_length(&seg, f64::NAN).unwrap_err().code, "curve.tolerance");
+    assert_eq!(
+        arc_length(&seg, f64::NAN).unwrap_err().code,
+        "curve.tolerance"
+    );
 
     let patch = Surface::Nurbs(bilinear_surface());
     assert_eq!(
@@ -1182,7 +1191,10 @@ fn nan_inf_knots_and_non_positive_tolerances_are_rejected() {
     );
 
     assert_eq!(is_closed(&seg, -1.0).unwrap_err().code, "curve.tolerance");
-    assert_eq!(is_closed(&seg, f64::NAN).unwrap_err().code, "curve.tolerance");
+    assert_eq!(
+        is_closed(&seg, f64::NAN).unwrap_err().code,
+        "curve.tolerance"
+    );
 
     let bad_opts = IntersectionOptions {
         tolerance: -1.0,
