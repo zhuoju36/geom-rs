@@ -403,23 +403,62 @@ fn nurbs_newton(
     if let Some(period) = period_u {
         uv[0] = wrap_period(uv[0], u_origin, period);
     }
+    // 收敛判据只决定"可以接受"，不决定"停止迭代"：若一达到容差就返回，返回的
+    // 参数带着一个与容差同量级的系统偏差（实测质量属性路径残差 1e-5 时锥面
+    // 底圆点的 v 偏 1.9e-6，体积相对误差 1.6e-6，超过验收 1e-6）。接近收敛后
+    // 再补 2 步 Newton（二次收敛，2 步即到机器精度），不放大任何容差。
+    let mut polish_steps = 0usize;
     for _ in 0..48 {
         let partials = surface_derivatives(surface, uv[0], uv[1])?;
         let residual = partials.point - point;
         if residual.length() <= residual_tolerance {
-            return Ok(finalize_nurbs_uv(uv, period_u, u_origin));
+            if polish_steps >= 2 {
+                return Ok(finalize_nurbs_uv(uv, period_u, u_origin));
+            }
+            polish_steps += 1;
         }
         let a = partials.du.dot(partials.du);
         let b = partials.du.dot(partials.dv);
         let c = partials.dv.dot(partials.dv);
-        let determinant = a * c - b * b;
-        if determinant.abs() <= 1e-28 {
+        // 参数化在极点处**秩亏**（锥顶/球极点：整条参数线塌缩成一个点，
+        // 例如 `du = 0`），此时正规方程 `[a b; b c] δ = [d; e]` 的行列式为 0，
+        // 旧的 `det <= 1e-28 break` 直接放弃——但目标点可能严格在曲面上，
+        // 只是退化方向（这里是 v）之外的方向不可辨认。按对称正定矩阵的
+        // 特征分解取**截断伪逆**：只在可辨认的特征方向上走，退化方向的参数
+        // 保持 seed（与球面极点"沿用上一个采样点的 u"同一口径），不放大残差
+        // 判据、也不伪造参数。
+        let trace_value = a + c;
+        let discriminant = ((a - c) * (a - c) + 4.0 * b * b).sqrt();
+        let lambda_major = 0.5 * (trace_value + discriminant);
+        let lambda_minor = 0.5 * (trace_value - discriminant);
+        if !lambda_major.is_finite() || lambda_major <= 1e-28 {
             break;
         }
+        let (major_u, major_v) = if b.abs() > 0.0 {
+            let norm = (b * b + (lambda_major - a) * (lambda_major - a)).sqrt();
+            if norm > 0.0 {
+                (b / norm, (lambda_major - a) / norm)
+            } else {
+                (1.0, 0.0)
+            }
+        } else if a >= c {
+            (1.0, 0.0)
+        } else {
+            (0.0, 1.0)
+        };
+        let (minor_u, minor_v) = (-major_v, major_u);
         let d = -partials.du.dot(residual);
         let e = -partials.dv.dot(residual);
-        let delta_u = (d * c - b * e) / determinant;
-        let delta_v = (a * e - b * d) / determinant;
+        let major_rhs = major_u * d + major_v * e;
+        let minor_rhs = minor_u * d + minor_v * e;
+        let major_step = major_rhs / lambda_major;
+        let minor_step = if lambda_minor > lambda_major * 1e-12 {
+            minor_rhs / lambda_minor
+        } else {
+            0.0
+        };
+        let delta_u = major_step * major_u + minor_step * minor_u;
+        let delta_v = major_step * major_v + minor_step * minor_v;
         let mut next = [uv[0] + delta_u, uv[1] + delta_v];
         match period_u {
             // 周期方向每步都把 u 回绕进自然域再求值：曲面求值对域外参数是
