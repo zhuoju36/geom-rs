@@ -162,7 +162,12 @@ where
         return vec![f(0, count)];
     }
     let chunk = count.div_ceil(threads);
-    let slots: Mutex<Vec<Option<R>>> = Mutex::new((0..threads).map(|_| None).collect());
+    // 实际区间数是 `count.div_ceil(chunk)`，可能小于 `threads`（例如
+    // `count=5, threads=4` → `chunk=2` → 3 个区间）。槽位必须按**区间数**
+    // 分配：按 `threads` 分配会留下尾部空槽，让下面的 `expect` panic
+    // （M-1；回归测试见 `ranges_cover_every_index_without_panicking`）。
+    let slot_count = count.div_ceil(chunk);
+    let slots: Mutex<Vec<Option<R>>> = Mutex::new((0..slot_count).map(|_| None).collect());
     std::thread::scope(|scope| {
         let mut start = 0usize;
         let mut chunk_index = 0usize;
@@ -271,6 +276,45 @@ mod tests {
         let mapped = parallel_map_ref(&values, 7, |value| value * value);
         let expected: Vec<u64> = values.iter().map(|value| value * value).collect();
         assert_eq!(mapped, expected);
+    }
+
+    /// 回归（M-1）：`slots` 必须按**实际区间数**分配，不能按线程数。
+    ///
+    /// 基线 bug：`slots` 长度取 `threads`，而实际区间数 `count.div_ceil(chunk)`
+    /// 可能更小（例如 `count=5, threads=4` → `chunk=2`，只有 3 个区间），尾部
+    /// 空槽在 `expect("并行区间结果缺失")` 处 panic。审计报告在
+    /// `count ∈ 1..=64`、`threads ∈ 1..=64`（4096 个组合）上统计到约 46% 的
+    /// 组合 panic；修复后必须为 0。
+    ///
+    /// 表驱动遍历同一组合空间，同时断言每个下标恰好被覆盖一次。
+    #[test]
+    fn ranges_cover_every_index_without_panicking() {
+        let mut panics = 0usize;
+        let mut total = 0usize;
+        for count in 1..=64usize {
+            for threads in 1..=64usize {
+                total += 1;
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let ranges = parallel_ranges(count, threads, |start, end| {
+                        (start..end).collect::<Vec<usize>>()
+                    });
+                    let mut covered: Vec<usize> = ranges.into_iter().flatten().collect();
+                    covered.sort_unstable();
+                    assert_eq!(
+                        covered,
+                        (0..count).collect::<Vec<usize>>(),
+                        "count={count} threads={threads} 未恰好覆盖每个下标一次"
+                    );
+                }));
+                if outcome.is_err() {
+                    panics += 1;
+                }
+            }
+        }
+        assert_eq!(
+            panics, 0,
+            "parallel_ranges panic 组合数 {panics}/{total}（count 1..=64, threads 1..=64）"
+        );
     }
 
     #[test]
