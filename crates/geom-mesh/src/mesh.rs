@@ -386,12 +386,24 @@ impl Mesh {
                     insert_edge_triangle(&mut edge_tris, edge_key32(a, b), index);
                 }
             }
-            // 边界顶点空间网格：候选 T 顶点必然是某条边界边的端点。
-            let mut grid: FxHashMap<(i64, i64, i64), Vec<u32>> = FxHashMap::default();
+            // 边界边（只被一个三角形使用）是 T 接缝缝合的输入。这里先收集成
+            // `(边键, 相邻三角形)` 并按边键升序排序再遍历（M-2）：
+            // `FxHashMap` 的迭代顺序是 std 内部实现细节（随 hashbrown 版本、
+            // 平台与容量变化），而下面的“先到先得”插入与候选扫描顺序都会
+            // 决定哪个 T 顶点先被插入。排序键 `edge_key32` 只由输入顶点下标
+            // （无向对的 min/max）决定，与哈希值和插入顺序无关，因此遍历
+            // 顺序跨工具链/平台稳定。
+            let mut boundary_edges: Vec<(u64, u32)> = Vec::new();
             for (edge, tris) in &edge_tris {
-                if tris.len() != 1 {
-                    continue;
+                if tris.len() == 1 {
+                    boundary_edges.push((*edge, tris.first()));
                 }
+            }
+            boundary_edges.sort_unstable_by_key(|(edge, _)| *edge);
+            // 边界顶点空间网格：候选 T 顶点必然是某条边界边的端点。
+            // 桶内顶点顺序由上面的确定性边序决定（边键升序、每条边小下标在前）。
+            let mut grid: FxHashMap<(i64, i64, i64), Vec<u32>> = FxHashMap::default();
+            for (edge, _) in &boundary_edges {
                 for vertex in [(*edge >> 32) as u32, (*edge & 0xffff_ffff) as u32] {
                     let point = self.positions[vertex as usize];
                     let bucket = grid.entry(cell_of(point, cell)).or_default();
@@ -401,16 +413,13 @@ impl Mesh {
                 }
             }
             let mut insertions: FxHashMap<u32, (u32, u32, u32)> = FxHashMap::default();
-            for (edge, tris) in &edge_tris {
-                if tris.len() != 1 {
-                    continue;
-                }
-                let triangle_index = tris.first();
+            for (edge, triangle_index) in &boundary_edges {
+                let triangle_index = *triangle_index;
                 if insertions.contains_key(&triangle_index) {
                     continue;
                 }
                 // 键是无向顶点对（高 32 位是小者），还原成有向边两端。
-                let first = (edge >> 32) as u32;
+                let first = (*edge >> 32) as u32;
                 let second = (*edge & 0xffff_ffff) as u32;
                 let a = self.positions[first as usize];
                 let b = self.positions[second as usize];
