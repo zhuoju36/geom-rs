@@ -4933,18 +4933,59 @@ fn align_piece_uv(
 
 /* ───────────────────────── 质量属性 ───────────────────────── */
 
+/// 公开质量属性入口的拓扑前置校验（G-2 在 adv 侧的对应项）。
+///
+/// 为什么放在**公开包装**里而不是 `measure_brep` 本体：`measure_brep` 有 4 个内部
+/// 调用点，其中 `boolean_curved` 对**自己刚拼出来的产物**取质量属性。那种产物是
+/// 机器生成的，未必带 `flags.topology_complete` 或记录自然域；把校验塞进本体
+/// 会连带约束内部产物（可能误杀布尔自己的输出）。
+///
+/// 因此公开入口与 `geom_ops::solid_volume/area` 保持同一口径：非法 Brep 报错，
+/// 错误码 `measure.topology`，消息带首条校验错误的 code 与 path。
+fn validate_measure_topology(brep: &Brep) -> AdvResult<()> {
+    let errors = geom_core::validate::validate_topology(brep)
+        .and_then(|()| geom_core::validate::validate_closed_shell_topology(brep));
+    let Err(errors) = errors else {
+        return Ok(());
+    };
+    let detail = match errors.as_slice().first() {
+        Some(error) => format!(
+            "首条校验错误 {} at {}（共 {} 条）",
+            error.code,
+            error.path,
+            errors.len()
+        ),
+        None => "拓扑校验失败".to_string(),
+    };
+    Err(AdvError::new(
+        "measure.topology",
+        format!("Brep 拓扑非法，无法计算质量属性：{detail}"),
+    ))
+}
+
 /// 带 trim 的封闭 Brep 体积（散度定理 + UV 三角形 Gauss 积分）。
 ///
 /// 这里返回**绝对值**是有意的：质量属性惯例上按正体积报告。但正因为绝对值
 /// 抹掉了符号，本函数无法发现「整体内外翻转」；需要该判定的调用方应显式检查
 /// 带符号体积（`boolean_curved` 用 `boolean.curved-orientation` 拒绝全局反向）。
+///
+/// 与 `geom_ops::solid_volume` 一样，非法拓扑先拒绝（`measure.topology`）。
 pub fn trimmed_solid_volume(brep: &Brep, tolerance: f64) -> AdvResult<f64> {
-    Ok(measure_brep(brep, tolerance)?.volume.abs())
+    // 顺序有意：先跑 measure，让 `measure.naked-edge` / `measure.empty` /
+    // `measure.tolerance` 这些**更具体**的诊断先给出；全通过了再判拓扑，
+    // 补上「能算但与几何不符」的那类（如 `shell.orientation` 不一致）。
+    let measure = measure_brep(brep, tolerance)?;
+    validate_measure_topology(brep)?;
+    Ok(measure.volume.abs())
 }
 
 /// 带 trim 的封闭 Brep 表面积。
+///
+/// 与 `geom_ops::solid_area` 一样，非法拓扑先拒绝（`measure.topology`）。
 pub fn trimmed_solid_area(brep: &Brep, tolerance: f64) -> AdvResult<f64> {
-    Ok(measure_brep(brep, tolerance)?.area)
+    let measure = measure_brep(brep, tolerance)?;
+    validate_measure_topology(brep)?;
+    Ok(measure.area)
 }
 
 struct Measure {

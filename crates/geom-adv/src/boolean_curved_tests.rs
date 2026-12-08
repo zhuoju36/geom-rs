@@ -8,6 +8,7 @@ use std::f64::consts::{PI, TAU};
 use geom_core::brep::Brep;
 use geom_core::curve::{ArcCurve, Curve};
 use geom_core::math::{Point3, Vec3};
+use geom_core::surface::Surface;
 
 use crate::boolean::BooleanOp;
 use crate::boolean_curved::{
@@ -992,6 +993,63 @@ fn trimmed_measure_matches_box_and_analytic_cylinder() {
         4.0 * PI * 0.75_f64.powi(2),
         1e-4,
         "球切片面积",
+    );
+}
+
+/// G-2 在 adv 侧的对应项：公开质量属性入口对**拓扑非法但算得出数**的 Brep 必须拒绝。
+///
+/// 夹具取合法解析圆柱，只把某个端盖的曲面法向翻成朝内并标 `face.reversed`
+/// （不动 trim/环）——物理外法向变了，R1 判 `shell.orientation`。
+#[test]
+fn trimmed_measure_rejects_inconsistent_shell_orientation() {
+    let mut brep = analytic_cylinder_brep(1.0, 3.0);
+    let face = brep
+        .faces
+        .iter()
+        .position(|face| {
+            matches!(
+                &brep.surfaces[face.surface],
+                Surface::Plane(plane) if plane.normal.cross(Vec3::Z).length() <= 1e-12
+            )
+        })
+        .expect("圆柱必须有平面端盖");
+    let surface_index = brep.faces[face].surface;
+    let Surface::Plane(plane) = &mut brep.surfaces[surface_index] else {
+        unreachable!("上面已匹配平面");
+    };
+    plane.normal = -plane.normal;
+    brep.faces[face].reversed = true;
+
+    let errors = brep.validate().expect_err("该夹具必须被判非法");
+    assert_eq!(
+        errors.as_slice()[0].code,
+        "shell.orientation",
+        "非法原因应是壳定向不一致"
+    );
+
+    let volume_error = trimmed_solid_volume(&brep, 1e-7).expect_err("体积必须拒绝非法拓扑");
+    assert_eq!(volume_error.code, "measure.topology");
+    assert!(
+        volume_error.message.contains("shell.orientation"),
+        "消息要带首条校验错误码，实际：{}",
+        volume_error.message
+    );
+    let area_error = trimmed_solid_area(&brep, 1e-7).expect_err("面积必须拒绝非法拓扑");
+    assert_eq!(area_error.code, "measure.topology");
+
+    // 合法夹具的数值不受影响。
+    let valid = analytic_cylinder_brep(1.0, 3.0);
+    assert_relative(
+        trimmed_solid_volume(&valid, 1e-7).expect("合法圆柱体积"),
+        3.0 * PI,
+        1e-6,
+        "合法圆柱体积不受新校验影响",
+    );
+    assert_relative(
+        trimmed_solid_area(&valid, 1e-7).expect("合法圆柱面积"),
+        8.0 * PI,
+        1e-6,
+        "合法圆柱面积不受新校验影响",
     );
 }
 
