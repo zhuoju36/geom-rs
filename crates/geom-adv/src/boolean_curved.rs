@@ -151,6 +151,8 @@ pub struct CurvedBooleanReport {
     pub vertex_count: usize,
     pub shell_count: usize,
     pub naked_edges: usize,
+    /// 装配结果体积，恒为正（带符号体积已校验 `> 0`，见
+    /// `boolean.curved-orientation`）。
     pub volume: f64,
     pub area: f64,
     pub empty: bool,
@@ -253,7 +255,23 @@ pub fn boolean_curved(
         (0.0, 0.0)
     } else {
         let measure = measure_brep(&assembled.brep, options.tolerance)?;
-        (measure.volume.abs(), measure.area)
+        // `measure_brep` 末尾的 `check_measure_orientation` 只拒绝「各面贡献
+        // 互相抵消」（净/绝对值和 ≤ 1e-6）；「所有面法向整体朝内」时该比值仍
+        // ≈ 1，会带着负体积放行。这里必须显式拒绝：用 `.abs()` 会把这个内外
+        // 翻转静默翻成正体积，调用方无法察觉（B-2）。非有限值（NaN/Inf）同样
+        // 不许当成功返回。
+        if !measure.volume.is_finite() || measure.volume <= 0.0 {
+            return Err(AdvError::new(
+                "boolean.curved-orientation",
+                format!(
+                    "装配结果整体内外翻转：带符号体积 {:.6e}（{} 面 / {} 壳），拒绝返回绝对值",
+                    measure.volume,
+                    assembled.brep.faces.len(),
+                    assembled.brep.shells.len()
+                ),
+            ));
+        }
+        (measure.volume, measure.area)
     };
 
     let mut warnings = std::mem::take(&mut analysis.warnings);
@@ -4413,6 +4431,10 @@ fn align_piece_uv(
 /* ───────────────────────── 质量属性 ───────────────────────── */
 
 /// 带 trim 的封闭 Brep 体积（散度定理 + UV 三角形 Gauss 积分）。
+///
+/// 这里返回**绝对值**是有意的：质量属性惯例上按正体积报告。但正因为绝对值
+/// 抹掉了符号，本函数无法发现「整体内外翻转」；需要该判定的调用方应显式检查
+/// 带符号体积（`boolean_curved` 用 `boolean.curved-orientation` 拒绝全局反向）。
 pub fn trimmed_solid_volume(brep: &Brep, tolerance: f64) -> AdvResult<f64> {
     Ok(measure_brep(brep, tolerance)?.volume.abs())
 }
