@@ -287,6 +287,10 @@ fn import_faces_only(line: &ThreeDmLine) -> Result<ImportedBrep, ThreeDmError> {
         });
     }
 
+    if !brep.curve_attributes.is_empty() {
+        brep.ensure_curve_attributes();
+    }
+
     Ok(ImportedBrep {
         brep,
         warnings: line.warnings.clone(),
@@ -673,6 +677,10 @@ fn import_topology(topology: &Value, warnings: &[String]) -> Result<ImportedBrep
         brep.flags.closed = flags.closed.unwrap_or(false);
         brep.flags.periodic_u = flags.periodic_u;
         brep.flags.periodic_v = flags.periodic_v;
+    }
+
+    if !brep.curve_attributes.is_empty() {
+        brep.ensure_curve_attributes();
     }
 
     Ok(ImportedBrep {

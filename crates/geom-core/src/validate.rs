@@ -291,9 +291,10 @@ fn validate_topology_entities_into(brep: &Brep, errors: &mut Vec<ValidationError
     }
 }
 
-/// 拓扑类尾部段的实现：face_attributes → loops_closed。
+/// 拓扑类尾部段的实现：face_attributes → curve_attributes → loops_closed。
 fn validate_topology_attributes_into(brep: &Brep, errors: &mut Vec<ValidationError>) {
     validate_face_attributes(brep, errors);
+    validate_curve_attributes(brep, errors);
     validate_loops_closed(brep, errors);
 }
 
@@ -368,6 +369,40 @@ fn validate_natural_domain(
                 domain.u[0], domain.u[1], domain.v[0], domain.v[1]
             ),
         );
+    }
+}
+
+/// 曲线级附加属性校验：平行表长度、源参数域合法性。
+fn validate_curve_attributes(brep: &Brep, errors: &mut Vec<ValidationError>) {
+    if brep.curve_attributes.is_empty() {
+        return;
+    }
+    if brep.curve_attributes.len() != brep.curves.len() {
+        push(
+            errors,
+            "curve-attributes.count",
+            "curveAttributes",
+            format!(
+                "曲线级附加属性表长度 {} 与曲线数 {} 不一致（要么为空，要么与 curves 平行）",
+                brep.curve_attributes.len(),
+                brep.curves.len()
+            ),
+        );
+    }
+    for (index, attributes) in brep.curve_attributes.iter().enumerate() {
+        if let Some(domain) = attributes.source_domain {
+            if !domain[0].is_finite() || !domain[1].is_finite() || domain[0] >= domain[1] {
+                push(
+                    errors,
+                    "source-domain.invalid",
+                    format!("curveAttributes[{index}].sourceDomain"),
+                    format!(
+                        "曲线源参数域必须是有限递增区间，实际为 [{}, {}]",
+                        domain[0], domain[1]
+                    ),
+                );
+            }
+        }
     }
 }
 
@@ -1905,6 +1940,55 @@ mod tests {
             .as_slice()
             .iter()
             .any(|error| error.code == "index.out-of-range"));
+    }
+
+    #[test]
+    fn curve_attributes_parallel_table_is_validated() {
+        let mut brep = square_brep();
+        brep.ensure_curve_attributes();
+        assert_eq!(brep.curve_attributes.len(), brep.curves.len());
+        assert_eq!(brep.curve_source_domain(0), None);
+        assert_eq!(brep.validate(), Ok(()));
+
+        // 长度不一致。
+        brep.curve_attributes.push(Default::default());
+        assert_error(&brep, "curve-attributes.count", "curveAttributes");
+        assert!(validate_topology(&brep)
+            .unwrap_err()
+            .as_slice()
+            .iter()
+            .any(|error| error.code == "curve-attributes.count"));
+
+        // source_domain 非法（零长度、逆序、NaN、Inf）。
+        for invalid in [
+            [1.0, 1.0],
+            [2.0, 1.0],
+            [f64::NAN, 1.0],
+            [0.0, f64::INFINITY],
+        ] {
+            let mut brep = square_brep();
+            assert!(brep.set_curve_attributes(
+                0,
+                crate::brep::CurveAttributes {
+                    source_domain: Some(invalid),
+                }
+            ));
+            assert_error(
+                &brep,
+                "source-domain.invalid",
+                "curveAttributes[0].sourceDomain",
+            );
+            assert!(validate_topology(&brep)
+                .unwrap_err()
+                .as_slice()
+                .iter()
+                .any(|error| error.code == "source-domain.invalid"));
+        }
+
+        // 合法 source_domain 应通过。
+        let mut valid_brep = square_brep();
+        assert!(valid_brep.set_curve_source_domain(0, [2.0, 5.0]));
+        assert_eq!(valid_brep.validate(), Ok(()));
     }
 
     /* ───────────────── 低覆盖分支补测（按错误码逐条断言） ───────────────── */
