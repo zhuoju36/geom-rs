@@ -140,7 +140,13 @@ pub fn solid_volume_analytic(brep: &Brep, tolerance: f64) -> AdvResult<f64> {
             format!("体积积分结果非有限（{total}）"),
         ));
     }
-    Ok(total.abs())
+    if total <= 0.0 {
+        return Err(AdvError::new(
+            "volume.orientation",
+            format!("闭合实体有向体积为 {total}（非正，面法向可能整体朝内或退化）"),
+        ));
+    }
+    Ok(total)
 }
 
 fn signed_area(points: &[[f64; 2]]) -> f64 {
@@ -343,17 +349,13 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "Discovered Source Bug: volume.rs:143 returns Ok(total.abs()), masking inside-out solids (also breaks shell_general.rs:436-447 orientation self-check)"]
     fn solid_volume_analytic_rejects_inside_out_solid() {
         let mut inverted = crate::test_support::unit_box_brep();
         for face in &mut inverted.faces {
             face.reversed = !face.reversed;
         }
-        // TODO(source-bug volume.rs:143): solid_volume_analytic returns Ok(1.0) via total.abs()
-        // instead of rejecting or returning negative signed volume.
-        assert!(
-            solid_volume_analytic(&inverted, 1e-9).is_err(),
-            "整体内外翻转实体不应返回正体积"
-        );
+        let err = solid_volume_analytic(&inverted, 1e-9)
+            .expect_err("整体内外翻转实体不应返回正体积");
+        assert_eq!(err.code, "volume.orientation");
     }
 }
