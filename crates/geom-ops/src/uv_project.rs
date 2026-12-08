@@ -149,12 +149,17 @@ impl UvProjector {
                         "NURBS 曲面没有有限参数域，无法反解 UV",
                     )
                 })?;
+                let frame = NurbsFrame {
+                    domain,
+                    period_u: self.period_u,
+                    u_origin: self.u_origin.unwrap_or(0.0),
+                };
                 nurbs_uv(
                     &self.surface,
                     nurbs,
                     point,
                     seed,
-                    domain,
+                    frame,
                     self.residual_tolerance,
                 )?
             }
@@ -297,17 +302,25 @@ fn surface_residual(surface: &Surface, uv: Uv, point: Point3) -> OpsResult<f64> 
     Ok(evaluate_surface(surface, uv[0], uv[1])?.distance_to(point))
 }
 
+/// NURBS 反解的参数上下文：自然域 + 周期方向（接缝）信息。
+#[derive(Clone, Copy)]
+struct NurbsFrame {
+    domain: ([f64; 2], [f64; 2]),
+    period_u: Option<f64>,
+    u_origin: f64,
+}
+
 fn nurbs_uv(
     surface: &Surface,
     nurbs: &NurbsSurface,
     point: Point3,
     seed: Option<Uv>,
-    domain: ([f64; 2], [f64; 2]),
+    frame: NurbsFrame,
     residual_tolerance: Option<f64>,
 ) -> OpsResult<Uv> {
     let _ = nurbs;
     if let Some(seed) = seed {
-        if let Ok(uv) = nurbs_newton(surface, point, seed, domain, residual_tolerance) {
+        if let Ok(uv) = nurbs_newton(surface, point, seed, frame, residual_tolerance) {
             return Ok(uv);
         }
     }
@@ -316,10 +329,18 @@ fn nurbs_uv(
     nurbs_newton(
         surface,
         point,
-        nurbs_grid_seed(surface, point, domain)?,
-        domain,
+        nurbs_grid_seed(surface, point, frame.domain)?,
+        frame,
         residual_tolerance,
     )
+}
+
+/// 把周期方向的参数回绕进 `[origin, origin + period)`。
+fn wrap_period(value: f64, origin: f64, period: f64) -> f64 {
+    if !period.is_finite() || period <= 0.0 || !value.is_finite() {
+        return value;
+    }
+    origin + (value - origin).rem_euclid(period)
 }
 
 fn nurbs_grid_seed(
@@ -347,21 +368,32 @@ fn nurbs_newton(
     surface: &Surface,
     point: Point3,
     seed: Uv,
-    domain: ([f64; 2], [f64; 2]),
+    frame: NurbsFrame,
     residual_tolerance: Option<f64>,
 ) -> OpsResult<Uv> {
-    let (u_domain, v_domain) = domain;
+    let NurbsFrame {
+        domain: (u_domain, v_domain),
+        period_u,
+        u_origin,
+    } = frame;
     let scale = ((u_domain[1] - u_domain[0])
         .abs()
         .max((v_domain[1] - v_domain[0]).abs()))
     .max(1.0);
     let residual_tolerance = residual_tolerance.unwrap_or(1e-9 * scale);
+    // 周期方向（闭合曲面）的 u **不能**夹到参数域里：接缝两侧是同一几何的
+    // 两个参数分支，夹取会让 Newton 卡在接缝端点、残差停在 1e-2 量级（实测
+    // 有理二次整圆圆柱在 u=0 处的接缝点：残差 0.011）。做法是每步把 u 按周期
+    // 回绕回 `[u0, u0 + period)` 再求值；v 仍夹在自然域内。
     let mut uv = seed;
+    if let Some(period) = period_u {
+        uv[0] = wrap_period(uv[0], u_origin, period);
+    }
     for _ in 0..48 {
         let partials = surface_derivatives(surface, uv[0], uv[1])?;
         let residual = partials.point - point;
         if residual.length() <= residual_tolerance {
-            return Ok(uv);
+            return Ok(finalize_nurbs_uv(uv, period_u, u_origin));
         }
         let a = partials.du.dot(partials.du);
         let b = partials.du.dot(partials.dv);
@@ -375,7 +407,13 @@ fn nurbs_newton(
         let delta_u = (d * c - b * e) / determinant;
         let delta_v = (a * e - b * d) / determinant;
         let mut next = [uv[0] + delta_u, uv[1] + delta_v];
-        next[0] = next[0].clamp(u_domain[0], u_domain[1]);
+        match period_u {
+            // 周期方向每步都把 u 回绕进自然域再求值：曲面求值对域外参数是
+            // **夹取**（不是周期外推），所以「放开夹取」会让 Newton 卡在接缝
+            // 上原地打转；回绕则让参数可以真正跨过接缝、落在等价分支上。
+            Some(period) => next[0] = wrap_period(next[0], u_origin, period),
+            None => next[0] = next[0].clamp(u_domain[0], u_domain[1]),
+        }
         next[1] = next[1].clamp(v_domain[0], v_domain[1]);
         let movement = (next[0] - uv[0]).abs() + (next[1] - uv[1]).abs();
         uv = next;
@@ -383,6 +421,7 @@ fn nurbs_newton(
             break;
         }
     }
+    let uv = finalize_nurbs_uv(uv, period_u, u_origin);
     let residual = evaluate_surface(surface, uv[0], uv[1])?.distance_to(point);
     if residual > residual_tolerance * 100.0 {
         return Err(OpsError::new(
@@ -391,6 +430,14 @@ fn nurbs_newton(
         ));
     }
     Ok(uv)
+}
+
+/// 收敛后的 u 回绕到 `[u_origin, u_origin + period)`；非周期原样返回。
+fn finalize_nurbs_uv(uv: Uv, period_u: Option<f64>, u_origin: f64) -> Uv {
+    match period_u {
+        Some(period) => [wrap_period(uv[0], u_origin, period), uv[1]],
+        None => uv,
+    }
 }
 
 /// 把 `value` 平移到离 `reference` 最近的等价角（相差 `period` 的整数倍）。
@@ -727,6 +774,46 @@ mod tests {
         assert!((unwrap_near(0.5, 0.5 + 3.0 * TAU, TAU) - (0.5 + 3.0 * TAU)).abs() < 1e-12);
         assert_eq!(unwrap_near(1.23, 5.0, 0.0), 1.23);
         assert_eq!(unwrap_near(1.23, 5.0, -2.0), 1.23);
+    }
+
+    /// 闭合/周期曲面接缝处的反解分支（G-3b 前置缺陷回归）。
+    ///
+    /// 有理二次整圆圆柱面（4 段 90° 弧、9 控制点、权重 1/√2 交替）在接缝
+    /// `u = 0 ≡ u = period` 处：从接缝一侧（u = 0）热启动、目标点落在接缝
+    /// **另一侧**（角度 -2π/512）时，旧实现把 u 夹在参数域端点，Newton 原地
+    /// 打转、残差停在 0.011（实测），`measure` 因此报
+    /// `boolean.curved-project`。修好后 u 每步按周期回绕，收敛到等价分支
+    /// `u = period - period/512`，残差 < 1e-9。
+    #[test]
+    fn nurbs_projector_crosses_periodic_seam_from_a_seam_side_seed() {
+        let surface = closed_nurbs_cylinder(1.0, 3.0);
+        let period = 4.0;
+        let u_true = period - period / 512.0;
+        let target = evaluate_surface(&surface, u_true, 1.0).expect("接缝邻域点");
+        // 目标点确实在曲面上（不是靠放宽容差蒙过去）。
+        assert!(target.distance_to(Point3::new(1.0, 0.0, 3.0)) < 0.02);
+
+        for seed in [[0.0, 1.0], [4.0, 1.0], [0.0, 0.0]] {
+            let mut projector = UvProjector::new(surface.clone()).expect("projector");
+            let uv = projector
+                .project(target, Some(seed))
+                .unwrap_or_else(|error| panic!("seed {seed:?} 应跨接缝收敛：{error}"));
+            let residual = evaluate_surface(&surface, uv[0], uv[1])
+                .expect("回代")
+                .distance_to(target);
+            assert!(
+                residual < 1e-9,
+                "seed {seed:?} 残差 {residual} 应 < 1e-9（旧实现卡在 0.011）"
+            );
+            let expected_u = period - period / 512.0;
+            let delta = (uv[0] - expected_u)
+                .abs()
+                .min((uv[0] - expected_u + period).abs());
+            assert!(
+                delta < 1e-6,
+                "seed {seed:?} 应落在等价分支 u = {expected_u}，实际 {uv:?}"
+            );
+        }
     }
 
     /// 采样点驱动的通用数值兜底：cone（v 无界）、torus（有限域）、revolution、
