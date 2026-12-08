@@ -59,6 +59,120 @@ pub fn validate_topology(brep: &Brep) -> Result<(), ValidationErrors> {
     finish(errors)
 }
 
+/// 按面粒度的拓扑校验：只检查 `face_index` 直接引用的结构（面→曲面/环、
+/// 环→trim、trim→曲线/边）及其索引。
+///
+/// 与 [`validate_topology`] 的差别：
+/// - 不检查未被本面引用的对象（批量逐面入口可避免 O(面数²)）；
+/// - 不做环闭合检查（环闭合是**整条环**的属性，`solid_area` 这类批量入口
+///   仍应先用 [`validate_topology`] 全量查一次）；
+/// - 面索引越界时报 `index.out-of-range`（path 为 `faces[face_index]`）。
+pub fn validate_face_topology(brep: &Brep, face_index: usize) -> Result<(), ValidationErrors> {
+    let mut errors = Vec::new();
+    validate_face_topology_into(brep, face_index, &mut errors);
+    finish(errors)
+}
+
+/// [`validate_face_topology`] 的实现。
+fn validate_face_topology_into(brep: &Brep, face_index: usize, errors: &mut Vec<ValidationError>) {
+    let Some(face) = brep.faces.get(face_index) else {
+        push(
+            errors,
+            "index.out-of-range",
+            format!("faces[{face_index}]"),
+            format!(
+                "面索引 {face_index} 越界（faces 表长度 {}）",
+                brep.faces.len()
+            ),
+        );
+        return;
+    };
+    let path = format!("faces[{face_index}]");
+    check_index(
+        face.surface,
+        brep.surfaces.len(),
+        &format!("{path}.surface"),
+        "surface",
+        errors,
+    );
+    if face.loops.is_empty() {
+        push(
+            errors,
+            "face.no-loops",
+            format!("{path}.loops"),
+            "面至少需要 1 个环",
+        );
+        return;
+    }
+    let mut outer_count = 0;
+    for (position, loop_index) in face.loops.iter().enumerate() {
+        if !check_index(
+            *loop_index,
+            brep.loops.len(),
+            &format!("{path}.loops[{position}]"),
+            "loop",
+            errors,
+        ) {
+            continue;
+        }
+        let loop_ = &brep.loops[*loop_index];
+        if loop_.kind == LoopKind::Outer {
+            outer_count += 1;
+        }
+        let loop_path = format!("loops[{loop_index}]");
+        if loop_.trims.is_empty() {
+            push(
+                errors,
+                "loop.empty",
+                format!("{loop_path}.trims"),
+                "环至少需要 1 条 trim",
+            );
+        }
+        let mut seen = BTreeSet::new();
+        for (slot, trim_index) in loop_.trims.iter().enumerate() {
+            check_index(
+                *trim_index,
+                brep.trims.len(),
+                &format!("{loop_path}.trims[{slot}]"),
+                "trim",
+                errors,
+            );
+            if !seen.insert(*trim_index) {
+                push(
+                    errors,
+                    "loop.duplicate-trim",
+                    format!("{loop_path}.trims[{slot}]"),
+                    format!("同一环重复引用了 trim {trim_index}"),
+                );
+            }
+            if let Some(trim) = brep.trims.get(*trim_index) {
+                validate_trim(trim, &format!("trims[{trim_index}]"), brep, errors);
+            }
+        }
+    }
+    if outer_count != 1 {
+        push(
+            errors,
+            "face.outer-loop-count",
+            format!("{path}.loops"),
+            format!("面必须恰好有 1 个 outer 环，实际为 {outer_count}"),
+        );
+    }
+}
+
+/// 闭合壳的边使用次数与朝向（R1 的边-面关联部分）。
+///
+/// 与 [`validate_shells_and_flags`] 分开暴露：它不涉及 flags/开放壳的兼容性
+/// 判断，是纯粹的「边被恰好两条方向相反的 trim 使用」不变量。面积这类依赖
+/// 面边界的入口除 [`validate_topology`] 外还需要它——例如从环里删掉一条
+/// trim 后，端点仍可能首尾相接（环闭合检查放过），但闭合壳的边使用次数已经
+/// 被破坏。
+pub fn validate_closed_shell_topology(brep: &Brep) -> Result<(), ValidationErrors> {
+    let mut errors = Vec::new();
+    validate_closed_shell_edge_uses(brep, &mut errors);
+    finish(errors)
+}
+
 /// 壳与标志类校验：shell→face 引用、壳闭合一致性、闭合壳边使用次数与朝向
 /// （R1）、`flags.closed`/`flags.solid` 与 shells 的一致性。
 pub fn validate_shells_and_flags(brep: &Brep) -> Result<(), ValidationErrors> {
@@ -2935,6 +3049,59 @@ mod tests {
         brep.flags.closed = true;
         assert!(validate_topology(&brep).is_ok());
         assert!(validate_shells_and_flags(&brep).is_err());
+    }
+
+    #[test]
+    fn face_topology_checks_only_the_requested_face() {
+        // trim 0 属于 face 0：只坏它时，面级校验只让 face 0 失败。
+        let mut brep = closed_box_brep();
+        brep.trims[0].curve_3d = Some(9999);
+        let errors = validate_face_topology(&brep, 0).unwrap_err();
+        assert!(errors
+            .as_slice()
+            .iter()
+            .any(|error| error.code == "index.out-of-range" && error.path == "trims[0].curve3d"));
+        assert!(validate_face_topology(&brep, 1).is_ok());
+        assert!(validate_topology(&brep).is_err());
+
+        // 面索引越界。
+        let errors = validate_face_topology(&brep, 99).unwrap_err();
+        assert!(errors
+            .as_slice()
+            .iter()
+            .any(|error| error.code == "index.out-of-range" && error.path == "faces[99]"));
+    }
+
+    #[test]
+    fn face_topology_skips_closure_and_global_checks() {
+        let mut brep = closed_box_brep();
+        brep.loops[0].trims.remove(0);
+        // 面级入口只看引用，不看环闭合/壳一致性（这是它与 validate_topology 的分工）。
+        assert!(validate_face_topology(&brep, 0).is_ok());
+        assert!(validate_topology(&brep).is_err());
+        assert!(validate_shells_and_flags(&brep).is_err());
+    }
+
+    #[test]
+    fn closed_shell_topology_reports_edge_incidence_only() {
+        assert!(validate_closed_shell_topology(&closed_box_brep()).is_ok());
+        // 删一条 trim 后边使用次数被破坏；该入口只报关联类错误。
+        let mut brep = closed_box_brep();
+        brep.loops[0].trims.remove(0);
+        let errors = validate_closed_shell_topology(&brep).unwrap_err();
+        assert!(
+            errors
+                .as_slice()
+                .iter()
+                .all(|error| error.code == "shell.edge-use-count"
+                    || error.code == "shell.orientation")
+        );
+        assert!(errors
+            .as_slice()
+            .iter()
+            .any(|error| error.code == "shell.edge-use-count"));
+        // 开放壳 fixture 不受 R1 约束。
+        assert!(validate_closed_shell_topology(&square_brep_with_topology()).is_ok());
     }
 
     #[test]

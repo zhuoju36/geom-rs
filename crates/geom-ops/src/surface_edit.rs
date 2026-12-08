@@ -2360,7 +2360,53 @@ pub fn face_natural_domain(
 ///   Green 积分拿不到接缝两侧的 u 周期关系，会退化成零面积）。
 ///
 /// `tolerance` 同时用作 3D 曲线投影残差与数值积分目标。
+///
+/// G-2：先走既有数值路径（保持 `face.index` / `face.surface` / `face.loop` /
+/// `trim.*` 这些面级稳定错误码的原有优先级），计算成功后**必须**再做一次
+/// 面级拓扑校验（[`geom_core::validate::validate_face_topology`]）；面→曲面/
+/// 环、环→trim、trim→曲线/边的引用非法时返回 `area.topology`，不再静默出数。
 pub fn face_area(brep: &Brep, face_index: usize, tolerance: f64) -> OpsResult<f64> {
+    let area = face_area_unchecked(brep, face_index, tolerance)?;
+    geom_core::validate::validate_face_topology(brep, face_index).map_err(area_topology_error)?;
+    Ok(area)
+}
+
+/// 面积入口的拓扑校验（G-2）：非法 Brep 不允许给出面积数值。
+///
+/// 错误码固定为 `area.topology`，消息带首条校验错误的 code 与 path，便于定位。
+pub(crate) fn validate_area_topology(brep: &Brep) -> OpsResult<()> {
+    geom_core::validate::validate_topology(brep).map_err(area_topology_error)?;
+    // 环闭合检查抓不到「删掉一条端点重合的 trim」：端点仍首尾相接，只有闭合壳
+    // 的边使用次数变了。面积入口必须连这条纯关联不变量一起查。
+    geom_core::validate::validate_closed_shell_topology(brep).map_err(area_topology_error)
+}
+
+/// 把 `ValidationErrors` 转成面积入口的 `OpsError`（code = `area.topology`）。
+fn area_topology_error(errors: geom_core::ValidationErrors) -> OpsError {
+    let detail = match errors.as_slice().first() {
+        Some(error) => format!(
+            "首条校验错误 {} at {}（共 {} 条）",
+            error.code,
+            error.path,
+            errors.len()
+        ),
+        None => "拓扑校验失败".to_string(),
+    };
+    OpsError::new(
+        "area.topology",
+        format!("Brep 拓扑非法，无法计算面积：{detail}"),
+    )
+}
+
+/// [`face_area`] 的数值实现：不做整份 Brep 的拓扑校验。
+///
+/// 只供已经在上层统一做过一次拓扑校验的批量入口（[`crate::solid_area`]）复用，
+/// 避免逐面调用时退化成 O(面数²)；公开 API 请用 [`face_area`]。
+pub(crate) fn face_area_unchecked(
+    brep: &Brep,
+    face_index: usize,
+    tolerance: f64,
+) -> OpsResult<f64> {
     let face = brep.faces.get(face_index).ok_or_else(|| {
         OpsError::new(
             "face.index",

@@ -1654,11 +1654,15 @@ fn validate_quality_surfaces(brep: &Brep) -> OpsResult<()> {
 /// 这类面片有显式自然域矩形，直接用解析公式在矩形上积分（见
 /// [`analytic_rectangle_area`]）。**平面与自由曲面不兜底**，避免把裁剪区域
 /// 误当成整块曲面而虚增面积。
+///
+/// G-2：逐面走不做拓扑校验的内部版本（避免 O(面数²)），全部面算完后对整份
+/// Brep 校验一次拓扑；环不闭合、`curve_3d` 越界等非法输入返回 `area.topology`，
+/// 不再静默出数。逐面计算保留原有面级稳定错误码的优先级。
 pub fn solid_area(brep: &Brep, tolerance: f64) -> OpsResult<f64> {
     validate_quality_surfaces(brep)?;
     let mut total = 0.0;
     for face in 0..brep.faces.len() {
-        let direct = crate::surface_edit::face_area(brep, face, tolerance);
+        let direct = crate::surface_edit::face_area_unchecked(brep, face, tolerance);
         let area = match direct {
             Ok(area) if area.is_finite() && area > 0.0 => area,
             Ok(area) => analytic_seam_area(brep, face).unwrap_or(area),
@@ -1669,6 +1673,7 @@ pub fn solid_area(brep: &Brep, tolerance: f64) -> OpsResult<f64> {
         };
         total += area;
     }
+    crate::surface_edit::validate_area_topology(brep)?;
     Ok(total)
 }
 
