@@ -830,6 +830,9 @@ struct Node {
     uv: Uv,
     point: Point3,
     /// 周期方向上的放置序号（`round((u − u_min)/period)`）；非周期恒 0。
+    ///
+    /// 同一 3D 点落在不同 u 分支上时必须是**不同的平面图节点**，否则周期性
+    /// 裁剪面域会被焊成环、追踪不出矩形面域（圆柱/环面的接缝两端）。
     placement: i64,
 }
 
@@ -1218,6 +1221,13 @@ impl Analysis {
         let mut polygon: Vec<Uv> = Vec::new();
         let mut bbox_points: Vec<Point3> = Vec::new();
         let mut previous_end: Option<Uv> = None;
+        // 周期面上同一 seam edge 在同一环里出现两次（去程/回程）时，两次必须
+        // 落在自然域 u 的两端，否则面域在 UV 里的宽度为 0。最简单的反例是
+        // 圆锥侧壁：单调母线的回程 seam 与去程 seam 是同一条 3D 线，退化锥顶
+        // trim 的 u 又不可辨认，投影会把回程 seam 也放在 u=0 —— 整个面域面积
+        // 实测 -6.4e-12。这里显式把回程 seam 的起点放到自然域另一端
+        // （u_min 与 u_max），后续采样沿该分支 unwrap。
+        let mut seam_first_u: HashMap<usize, f64> = HashMap::new();
         for (position, trim_index) in loop_.trims.iter().enumerate() {
             let trim = brep.trims.get(*trim_index).ok_or_else(|| {
                 AdvError::new(
@@ -1242,6 +1252,20 @@ impl Analysis {
                 )
             })?;
             let forward = self.trim_forward(brep, *trim_index, edge, source_index)?;
+            let seam_first = seam_first_u.get(&edge).copied();
+            let seam_target: Option<f64> = match (period, seam_first) {
+                (Some(period), Some(first_u))
+                    if matches!(projector.surface(), Surface::Nurbs(_))
+                        && (u_range[1] - u_range[0] - period).abs() <= period * 1e-6 =>
+                {
+                    if (first_u - u_range[0]).abs() <= (u_range[1] - first_u).abs() {
+                        Some(u_range[1])
+                    } else {
+                        Some(u_range[0])
+                    }
+                }
+                _ => None,
+            };
             let source = &self.sources[source_index];
             bbox_points.extend(source.points.iter().copied());
             let indices: Vec<usize> = if forward {
@@ -1264,10 +1288,22 @@ impl Analysis {
                     } else if first {
                         uv[0] = align_into_range(uv[0], u_range, period);
                     }
+                    if first {
+                        if let (Some(target), Some(first_u)) = (seam_target, seam_first) {
+                            // 只有投影确实还落在首次使用的那一支时才挪到另一端；
+                            // 几何已经分到另一支时保留几何结论（不强行改）。
+                            let around = (uv[0] - first_u).rem_euclid(period);
+                            let distance = around.min(period - around);
+                            if distance <= period * 0.25 {
+                                uv[0] = target;
+                            }
+                        }
+                    }
                 }
                 first = false;
                 uv_traversal.push(uv);
             }
+            seam_first_u.entry(edge).or_insert(uv_traversal[0][0]);
             // 极点（球 v=±π/2）处经度无定义：首/末采样要沿用相邻点的 u，
             // 否则子午线的 UV 折线会从极点甩到 u=0。
             if let Some(period) = period {
@@ -1497,8 +1533,32 @@ impl Analysis {
                 }
             }
             let _ = key;
+            // S-S 数值内核在 C0 曲面（折线母线的旋转面等）上会把同一条交线
+            // 返回成两条几乎逐点重合的链（实测两条链的位置差 ~1e-9、采样数
+            // 28 vs 30）。两条都进平面图会让同一条边界被双重使用，区域追踪
+            // 出现「面积≈0」的伪环、装配后边使用次数 != 2。这里按几何去重：
+            // 双向 Hausdorff 距离都 ≤ `tolerance*10` 视为同一条交线。
+            let duplicate_tolerance = self.options.tolerance * 10.0;
+            let mut accepted: Vec<Vec<Point3>> = Vec::new();
+            let mut duplicates = 0usize;
             for curve in &result.curves {
+                let points: Vec<Point3> = curve.points.iter().map(|sample| sample.point).collect();
+                if accepted
+                    .iter()
+                    .any(|existing| polylines_coincide(existing, &points, duplicate_tolerance))
+                {
+                    duplicates += 1;
+                    continue;
+                }
+                accepted.push(points);
                 self.add_cut(first_face_index, second_face_index, curve, &pairs, &facets)?;
+            }
+            if duplicates > 0 {
+                warnings.push(format!(
+                    "dedupe: {}×{} 的数值 S-S 返回了 {duplicates} 条与已接受交线几何重合的重复链，已剔除",
+                    first_surface.kind(),
+                    second_surface.kind()
+                ));
             }
         }
         self.face_pair_intersections = intersections;
@@ -1527,6 +1587,22 @@ impl Analysis {
             .collect();
         if points.len() < 2 {
             return Ok(());
+        }
+        // 数值 S-S 的采样由**3D** 弦高驱动：交线在 3D 里是直线、在某个面的
+        // 参数域里却是强弯曲曲线时（实测：平面 × 方截面环面的环带面，13 个
+        // 3D 采样点的 UV 弦高 0.02），两面各自的 UV 折线会把面域切掉一块，
+        // 环带面片面积少 2%、体积少 1%。这里对数值交线做**UV 自适应加密**：
+        // 每段 3D 中点同时投到两张面，UV 中点偏差超过 `uv_tolerance/10` 就
+        // 二分，直到 UV 折线足够贴曲线（解析交线本来就密，不加密）。
+        if curve.approximate {
+            refine_cut_uv(
+                &self.faces[first_face].surface,
+                &self.faces[second_face].surface,
+                &mut points,
+                &mut uv_first,
+                &mut uv_second,
+                self.options.uv_tolerance * 0.1,
+            )?;
         }
         let mut closed = curve.closed;
         if closed {
@@ -2035,6 +2111,7 @@ impl Analysis {
             piece.node_b = push_node(&mut nodes, &mut node_index, end, end_point, face, options);
         }
 
+        weld_pinched_pole_nodes(&mut nodes, &mut pieces, options.tolerance * 10.0);
         let regions = trace_regions(&nodes, &pieces, face, options)?;
 
         Ok(FacePlan {
@@ -2229,6 +2306,65 @@ fn push_node(
     options: &CurvedBooleanOptions,
 ) -> usize {
     index.push(nodes, uv, point, face, options)
+}
+
+/// 退化极点（锥顶/球极）在 UV 里是**一个 3D 点、两个 u 分支**：环的两条
+/// seam 在极点相遇，但它们的参数方向不可辨认（球极沿用相邻采样的 u、锥顶
+/// 的接缝定位把两侧放在 u 的两端）。若按 `(placement, 3D 点)` 聚类，极点会
+/// 变成两个度为 1 的节点 → 平面图不闭合、追踪不到区域。
+///
+/// 判据：**度为 1 且 3D 位置重合**的两个节点是同一个退化极点（正常环上同一
+/// 位置的两个接缝端点度为 2；被丢弃的切割片端点不会 3D 重合）。焊上后
+/// 环的多边形从两段 seam 的 uv 直接连出退化极点处的"横边"（矩形宽度由环的
+/// 其余部分给出），既不改几何也不伪造边。
+fn weld_pinched_pole_nodes(nodes: &mut [Node], pieces: &mut [Piece], tolerance: f64) {
+    if nodes.len() < 2 || pieces.is_empty() {
+        return;
+    }
+    let mut degree = vec![0usize; nodes.len()];
+    for piece in pieces.iter() {
+        if piece.node_a == piece.node_b {
+            degree[piece.node_a] += 2;
+        } else {
+            degree[piece.node_a] += 1;
+            degree[piece.node_b] += 1;
+        }
+    }
+    let candidates: Vec<usize> = (0..nodes.len())
+        .filter(|index| degree[*index] == 1)
+        .collect();
+    if candidates.len() < 2 {
+        return;
+    }
+    let mut parent: Vec<usize> = (0..nodes.len()).collect();
+    fn find(parent: &mut [usize], index: usize) -> usize {
+        let mut root = index;
+        while parent[root] != root {
+            root = parent[root];
+        }
+        let mut current = index;
+        while parent[current] != root {
+            let next = parent[current];
+            parent[current] = root;
+            current = next;
+        }
+        root
+    }
+    for (offset, left) in candidates.iter().enumerate() {
+        for right in candidates.iter().skip(offset + 1) {
+            if nodes[*left].point.distance_to(nodes[*right].point) <= tolerance {
+                let left_root = find(&mut parent, *left);
+                let right_root = find(&mut parent, *right);
+                if left_root != right_root {
+                    parent[right_root] = left_root;
+                }
+            }
+        }
+    }
+    for piece in pieces.iter_mut() {
+        piece.node_a = find(&mut parent, piece.node_a);
+        piece.node_b = find(&mut parent, piece.node_b);
+    }
 }
 
 fn trace_regions(
@@ -3622,6 +3758,10 @@ impl Projector {
         self.0.period_u()
     }
 
+    fn domain(&self) -> Option<([f64; 2], [f64; 2])> {
+        self.0.domain()
+    }
+
     fn surface(&self) -> &Surface {
         self.0.surface()
     }
@@ -3703,6 +3843,10 @@ fn normalize_closed_revolve_solid(brep: &Brep, solid: SolidId) -> AdvResult<Opti
         let axial = axis * relative.dot(axis);
         (relative - axial).length()
     };
+    let axial_of = |point: Point3| -> f64 {
+        let relative = point - origin;
+        relative.dot(axis)
+    };
     let on_axis: Vec<usize> = profile
         .points
         .iter()
@@ -3710,81 +3854,80 @@ fn normalize_closed_revolve_solid(brep: &Brep, solid: SolidId) -> AdvResult<Opti
         .filter(|(_, point)| radius_of(**point) <= axis_tolerance)
         .map(|(index, _)| index)
         .collect();
-    if on_axis.len() != 2 {
-        return Ok(None);
-    }
     let count = profile.points.len();
-    let (first_axis, second_axis) = (on_axis[0], on_axis[1]);
-    let forward: Vec<usize> = (0..count)
-        .map(|step| (first_axis + step) % count)
-        .take_while(|index| *index != second_axis)
-        .collect();
-    let mut backward: Vec<usize> = (0..count)
-        .map(|step| (second_axis + step) % count)
-        .take_while(|index| *index != first_axis)
-        .collect();
-    backward.reverse();
-    let path = [forward, backward]
-        .into_iter()
-        .find(|path| {
-            path.iter()
-                .filter(|index| **index != first_axis && **index != second_axis)
-                .all(|index| radius_of(profile.points[*index]) > axis_tolerance)
-        })
-        .unwrap_or_default();
-    let off_axis: Vec<usize> = path
-        .iter()
-        .copied()
-        .filter(|index| radius_of(profile.points[*index]) > axis_tolerance)
-        .collect();
-    if off_axis.len() < 2 {
-        return Ok(None);
-    }
-    let start = path.iter().position(|index| *index == off_axis[0]);
-    let end = path
-        .iter()
-        .position(|index| *index == *off_axis.last().unwrap());
-    let (Some(start), Some(end)) = (start, end) else {
-        return Ok(None);
-    };
-    let tube: Vec<Point3> = path[start..=end]
-        .iter()
-        .map(|index| profile.points[*index])
-        .collect();
-    if tube.len() < 2 || tube.iter().any(|point| radius_of(*point) <= axis_tolerance) {
-        return Ok(None);
-    }
-    let tube_profile = if tube.len() == 2 {
-        Curve::Line(geom_core::curve::LineCurve {
-            reversed: false,
-            start: tube[0],
-            end: tube[1],
-        })
-    } else {
-        Curve::Polyline(PolylineCurve {
-            reversed: false,
-            points: tube,
-            closed: false,
-        })
-    };
-    let wall = geom_ops::construct::revolve_surface(
-        &tube_profile,
-        origin,
-        revolution.axis_direction,
-        std::f64::consts::TAU,
-    )
-    .map_err(to_adv)?;
-    let capped =
-        geom_ops::cap_boundaries(&wall, geom_ops::CapOptions::default()).map_err(to_adv)?;
-    let mut rebuilt = geom_ops::sew_faces(&[capped], brep.tolerance.max(1e-9)).map_err(to_adv)?;
-    // `revolve_surface + cap_boundaries` 装出来的是**内翻**壳（环序与曲面法向
-    // 相反）：按有符号体积判定，统一朝外再进布尔。
-    let signed = measure_brep(&rebuilt, 1e-7)?.volume;
-    if signed < 0.0 {
-        for face_index in 0..rebuilt.faces.len() {
-            reverse_face_loops(&mut rebuilt, face_index)?;
+    // 母线形态决定重建方式（全部只用构造器，不手拼拓扑）：
+    // - 无轴点：纯闭合母线（方截面环面 / 空心环），逐段 `revolve_surface` 后焊；
+    // - 两个轴点：端盖圆心。轴点之间的路径离轴的段是管壁；只有一个离轴点时
+    //   该段是**锥面侧壁**（母线末端落在轴上：锥顶/锥底是退化圆），用
+    //   `revolve_surface(侧壁) + cap_boundaries` 重建（转轴处退化为一个顶点，
+    //   由 `cap_boundaries` 保留为面环上的退化边，不伪造面）。
+    let rebuilt = if on_axis.is_empty() {
+        rebuild_closed_profile_segments(profile, origin, revolution.axis_direction, brep.tolerance)?
+    } else if on_axis.len() == 2 {
+        let (first_axis, second_axis) = (on_axis[0], on_axis[1]);
+        let forward: Vec<usize> = (0..count)
+            .map(|step| (first_axis + step) % count)
+            .take_while(|index| *index != second_axis)
+            .collect();
+        let mut backward: Vec<usize> = (0..count)
+            .map(|step| (second_axis + step) % count)
+            .take_while(|index| *index != first_axis)
+            .collect();
+        backward.reverse();
+        let path = [forward, backward]
+            .into_iter()
+            .find(|path| {
+                path.iter()
+                    .filter(|index| **index != first_axis && **index != second_axis)
+                    .all(|index| radius_of(profile.points[*index]) > axis_tolerance)
+            })
+            .unwrap_or_default();
+        let off_axis: Vec<usize> = path
+            .iter()
+            .copied()
+            .filter(|index| radius_of(profile.points[*index]) > axis_tolerance)
+            .collect();
+        let tube: Option<Vec<Point3>> = if off_axis.len() >= 2 {
+            let start = path.iter().position(|index| *index == off_axis[0]);
+            let end = path
+                .iter()
+                .position(|index| *index == *off_axis.last().unwrap());
+            match (start, end) {
+                (Some(start), Some(end)) => Some(
+                    path[start..=end]
+                        .iter()
+                        .map(|index| profile.points[*index])
+                        .collect(),
+                ),
+                _ => None,
+            }
+        } else if off_axis.len() == 1 {
+            // 单离轴点：与它**轴向坐标相同**的那一段是端盖径向边（回转成平面
+            // 端盖）；轴向坐标不同的那一段是锥面侧壁。侧壁必须包含轴上的锥顶。
+            let single = profile.points[off_axis[0]];
+            let first = profile.points[first_axis];
+            let second = profile.points[second_axis];
+            let radial_to_first = (axial_of(single) - axial_of(first)).abs() <= axis_tolerance;
+            let radial_to_second = (axial_of(single) - axial_of(second)).abs() <= axis_tolerance;
+            match (radial_to_first, radial_to_second) {
+                (true, false) => Some(vec![single, second]),
+                (false, true) => Some(vec![first, single]),
+                // 两段都不是径向（双锥形）或都径向（退化），不做猜测。
+                _ => None,
+            }
+        } else {
+            None
+        };
+        match tube {
+            Some(tube) => rebuild_wall_and_caps(&tube, origin, revolution, brep)?,
+            None => None,
         }
-    }
+    } else {
+        None
+    };
+    let Some(mut rebuilt) = rebuilt else {
+        return Ok(None);
+    };
     if !geom_ops::naked_edges(&rebuilt).is_empty() {
         return Err(AdvError::new(
             "boolean.curved-closed-surface",
@@ -3794,6 +3937,16 @@ fn normalize_closed_revolve_solid(brep: &Brep, solid: SolidId) -> AdvResult<Opti
                 geom_ops::naked_edges(&rebuilt).len()
             ),
         ));
+    }
+    // 重建壳的**环序**由构造器给出，未必与曲面法向一致：按有符号体积统一
+    // 朝外（与 `revolve_surface` 装出来的内翻壳同一处理）。`revolve_surface`
+    // 的环是"点序即母线方向"、没有方向信息，单面时 validate 也看不出问题；
+    // 布尔需要**逐面**的外法向，所以这里必须先定号。
+    let signed = measure_brep(&rebuilt, 1e-7)?.volume;
+    if signed < 0.0 {
+        for face_index in 0..rebuilt.faces.len() {
+            reverse_face_loops(&mut rebuilt, face_index)?;
+        }
     }
     rebuilt.validate().map_err(|error| {
         AdvError::new(
@@ -3805,7 +3958,12 @@ fn normalize_closed_revolve_solid(brep: &Brep, solid: SolidId) -> AdvResult<Opti
             ),
         )
     })?;
-    let original = measure_brep(brep, 1e-7)?;
+    // 原实体用 `geom_ops` 的质量属性做参照：闭合旋转面（尤其锥顶处整条 u 线
+    // 塌缩）的 pcurve 数值积分不可靠（实测圆锥 `trimmed_solid_volume` 3.164633
+    // vs 解析 π，偏 0.73%），而 `geom_ops::solid_volume/solid_area` 对
+    // `revolve_solid` 的三种母线都是精确的（既有 M4.2 回归）。
+    let original_volume = geom_ops::solid_volume(brep, 1e-9).map_err(to_adv)?;
+    let original_area = geom_ops::solid_area(brep, 1e-9).map_err(to_adv)?;
     let replacement = measure_brep(&rebuilt, 1e-7)?;
     if replacement.volume <= 0.0 {
         return Err(AdvError::new(
@@ -3819,22 +3977,103 @@ fn normalize_closed_revolve_solid(brep: &Brep, solid: SolidId) -> AdvResult<Opti
     }
     let relative =
         |left: f64, right: f64| (left - right).abs() / left.abs().max(right.abs()).max(1e-12);
-    if relative(original.volume.abs(), replacement.volume) > 1e-6
-        || relative(original.area, replacement.area) > 1e-6
+    if relative(original_volume.abs(), replacement.volume) > 1e-6
+        || relative(original_area, replacement.area) > 1e-6
     {
         return Err(AdvError::new(
             "boolean.curved-closed-surface",
             format!(
-                "{} 的闭合旋转曲面重建后质量属性不一致（体积 {} vs {}，面积 {} vs {}）；\
-                 拒绝用不等价的替身做布尔",
+                "{} 的闭合旋转曲面重建后质量属性不一致（体积 {} vs {}，面积 {} vs {}）；                 拒绝用不等价的替身做布尔",
                 solid_name(solid),
-                original.volume,
+                original_volume,
                 replacement.volume,
-                original.area,
+                original_area,
                 replacement.area
             ),
         ));
     }
+    Ok(Some(rebuilt))
+}
+
+/// 无轴点的闭合母线（环面/空心环）：逐段 `revolve_surface`（每段一张精确
+/// 旋转面：径向段是平面环/盘，轴向段是柱面）后 `sew_faces` 焊成多面实体。
+///
+/// 全部落在轴上的段（零半径）退化成轴线段，回转面积为 0，跳过。
+#[allow(clippy::too_many_arguments)]
+fn rebuild_closed_profile_segments(
+    profile: &geom_core::curve::PolylineCurve,
+    origin: Point3,
+    axis_direction: Vec3,
+    tolerance: f64,
+) -> AdvResult<Option<Brep>> {
+    let count = profile.points.len();
+    if count < 3 {
+        return Ok(None);
+    }
+    let mut faces = Vec::with_capacity(count);
+    for index in 0..count {
+        let start = profile.points[index];
+        let end = profile.points[(index + 1) % count];
+        if start.distance_to(end) <= tolerance.max(1e-12) {
+            continue;
+        }
+        let segment = Curve::Line(geom_core::curve::LineCurve {
+            reversed: false,
+            start,
+            end,
+        });
+        faces.push(
+            geom_ops::construct::revolve_surface(
+                &segment,
+                origin,
+                axis_direction,
+                std::f64::consts::TAU,
+            )
+            .map_err(to_adv)?,
+        );
+    }
+    if faces.is_empty() {
+        return Ok(None);
+    }
+    let rebuilt = geom_ops::sew_faces(&faces, tolerance.max(1e-9)).map_err(to_adv)?;
+    Ok(Some(rebuilt))
+}
+
+/// 「管壁母线 + 平面端盖」重建：`revolve_surface(管壁) → cap_boundaries →
+/// sew_faces`。管壁母线允许以轴上的点收尾（锥顶）：`cap_boundaries` 只在
+/// 半径非零的端圆上补平面端盖，锥顶留作面环上的退化顶点。
+fn rebuild_wall_and_caps(
+    tube: &[Point3],
+    origin: Point3,
+    revolution: &geom_core::surface::RevolutionSurface,
+    brep: &Brep,
+) -> AdvResult<Option<Brep>> {
+    if tube.len() < 2 {
+        return Ok(None);
+    }
+    let tube_profile = if tube.len() == 2 {
+        Curve::Line(geom_core::curve::LineCurve {
+            reversed: false,
+            start: tube[0],
+            end: tube[1],
+        })
+    } else {
+        Curve::Polyline(PolylineCurve {
+            reversed: false,
+            points: tube.to_vec(),
+            closed: false,
+        })
+    };
+    let wall = geom_ops::construct::revolve_surface(
+        &tube_profile,
+        origin,
+        revolution.axis_direction,
+        std::f64::consts::TAU,
+    )
+    .map_err(to_adv)?;
+    let capped =
+        geom_ops::cap_boundaries(&wall, geom_ops::CapOptions::default()).map_err(to_adv)?;
+    let rebuilt = geom_ops::sew_faces(&[capped], brep.tolerance.max(1e-9)).map_err(to_adv)?;
     Ok(Some(rebuilt))
 }
 
@@ -4532,6 +4771,162 @@ impl SegmentBins {
 /// 现在：B 段包围盒只算一次，按跨度最大轴分箱，A 段只查覆盖到的桶；段对仍按
 /// `i`、`j` 升序处理，交点/参数计算与旧实现逐位相同；去重改用 `1e-9` 量化
 /// 参数哈希（相邻 3 桶精确比较），语义不变。
+/// 点到 3D 折线的最短距离。
+fn point_polyline_distance(point: Point3, polyline: &[Point3]) -> f64 {
+    let mut best = f64::INFINITY;
+    if polyline.len() == 1 {
+        return polyline[0].distance_to(point);
+    }
+    for window in polyline.windows(2) {
+        let start = window[0];
+        let end = window[1];
+        let delta = end - start;
+        let length_squared = delta.dot(delta);
+        let offset = point - start;
+        let parameter = if length_squared <= 0.0 {
+            0.0
+        } else {
+            (offset.dot(delta) / length_squared).clamp(0.0, 1.0)
+        };
+        let closest = start + delta * parameter;
+        best = best.min(closest.distance_to(point));
+    }
+    best
+}
+
+/// 数值交线的 **UV 自适应加密**：把每段 3D 中点分别投到两张面上，若参数中点
+/// 偏离两端参数均值超过 `target`，二分该段；投影失败（中点离曲面超过严格
+/// 残差）就放弃细分、按原折线接受（不伪造点）。
+#[allow(clippy::too_many_arguments)]
+fn refine_cut_uv(
+    first_surface: &Surface,
+    second_surface: &Surface,
+    points: &mut Vec<Point3>,
+    uv_first: &mut Vec<Uv>,
+    uv_second: &mut Vec<Uv>,
+    target: f64,
+) -> AdvResult<()> {
+    if points.len() < 2 || !target.is_finite() || target <= 0.0 {
+        return Ok(());
+    }
+    let mut first = Projector::new(first_surface.clone())?;
+    let mut second = Projector::new(second_surface.clone())?;
+    let first_period = first.period_u();
+    let second_period = second.period_u();
+    let mut output: Vec<(Point3, Uv, Uv)> = Vec::with_capacity(points.len() * 2);
+    output.push((points[0], uv_first[0], uv_second[0]));
+    for index in 1..points.len() {
+        let start = (points[index - 1], uv_first[index - 1], uv_second[index - 1]);
+        let end = (points[index], uv_first[index], uv_second[index]);
+        refine_cut_segment(
+            &mut first,
+            &mut second,
+            start,
+            end,
+            target,
+            first_period,
+            second_period,
+            0,
+            &mut output,
+        );
+        output.push(end);
+    }
+    points.clear();
+    uv_first.clear();
+    uv_second.clear();
+    for (point, uv_a, uv_b) in output {
+        points.push(point);
+        uv_first.push(uv_a);
+        uv_second.push(uv_b);
+    }
+    Ok(())
+}
+
+/// [`refine_cut_uv`] 的单段递归：成功细分时把内部点（不含末点）追加到 `output`。
+#[allow(clippy::too_many_arguments)]
+fn refine_cut_segment(
+    first: &mut Projector,
+    second: &mut Projector,
+    start: (Point3, Uv, Uv),
+    end: (Point3, Uv, Uv),
+    target: f64,
+    first_period: Option<f64>,
+    second_period: Option<f64>,
+    depth: usize,
+    output: &mut Vec<(Point3, Uv, Uv)>,
+) {
+    const MAX_DEPTH: usize = 8;
+    let middle_point = lerp_point(start.0, end.0, 0.5);
+    let middle_uv_first = [0.5 * (start.1[0] + end.1[0]), 0.5 * (start.1[1] + end.1[1])];
+    let middle_uv_second = [0.5 * (start.2[0] + end.2[0]), 0.5 * (start.2[1] + end.2[1])];
+    let projected_first = first.project(middle_point, Some(middle_uv_first));
+    let projected_second = second.project(middle_point, Some(middle_uv_second));
+    let (Ok(projected_first), Ok(projected_second)) = (projected_first, projected_second) else {
+        return;
+    };
+    let deviation = uv_deviation(projected_first, middle_uv_first, first_period).max(uv_deviation(
+        projected_second,
+        middle_uv_second,
+        second_period,
+    ));
+    if !deviation.is_finite() || deviation <= target || depth >= MAX_DEPTH {
+        return;
+    }
+    refine_cut_segment(
+        first,
+        second,
+        start,
+        (middle_point, projected_first, projected_second),
+        target,
+        first_period,
+        second_period,
+        depth + 1,
+        output,
+    );
+    output.push((middle_point, projected_first, projected_second));
+    refine_cut_segment(
+        first,
+        second,
+        (middle_point, projected_first, projected_second),
+        end,
+        target,
+        first_period,
+        second_period,
+        depth + 1,
+        output,
+    );
+}
+
+fn uv_deviation(projected: Uv, expected: Uv, period: Option<f64>) -> f64 {
+    let du = match period {
+        Some(period) if period > 0.0 => {
+            let around = (projected[0] - expected[0]).rem_euclid(period);
+            around.min(period - around)
+        }
+        _ => (projected[0] - expected[0]).abs(),
+    };
+    du.max((projected[1] - expected[1]).abs())
+}
+
+/// 两条 3D 折线是否在同一几何上（双向 Hausdorff 距离都 ≤ `tolerance`）。
+fn polylines_coincide(left: &[Point3], right: &[Point3], tolerance: f64) -> bool {
+    if left.is_empty() || right.is_empty() {
+        return false;
+    }
+    let (Some(left_box), Some(right_box)) = (Box3::from_points(left), Box3::from_points(right))
+    else {
+        return false;
+    };
+    if !boxes_overlap(left_box, right_box, tolerance) {
+        return false;
+    }
+    left.iter()
+        .all(|point| point_polyline_distance(*point, right) <= tolerance)
+        && right
+            .iter()
+            .all(|point| point_polyline_distance(*point, left) <= tolerance)
+}
+
 fn polyline_intersections(
     points_a: &[Point3],
     params_a: &[f64],
@@ -5650,11 +6045,38 @@ fn measure_loop_polygon(
         });
     let mut polygon: Vec<Uv> = Vec::new();
     let mut previous_end: Option<Uv> = None;
+    // 周期面同一 seam edge 在环里用两次时，两次必须落在自然域 u 的两端（与
+    // `Analysis::build_face_loop` 同一口径）。锥顶这类**退化极点**把回程 seam
+    // 与去程 seam 焊在同一个 3D 点上，重投影会把回程也放在 u=0，UV 多边形
+    // 直接退化成面积 0（实测圆锥侧壁体积贡献丢一半）。
+    let natural_u = brep
+        .faces
+        .iter()
+        .position(|face| face.loops.contains(&loop_index))
+        .and_then(|face_index| brep.face_natural_domain(face_index))
+        .filter(|domain| domain.is_valid())
+        .map(|domain| domain.u)
+        .or_else(|| projector.domain().map(|(u, _)| u));
+    let mut seam_first_u: HashMap<usize, f64> = HashMap::new();
     for trim_index in &loop_.trims {
         let trim = brep
             .trims
             .get(*trim_index)
             .ok_or_else(|| AdvError::new("measure.trim", format!("trims[{trim_index}] 越界")))?;
+        let seam_first = trim.edge.and_then(|edge| seam_first_u.get(&edge).copied());
+        let seam_target: Option<f64> = match (projector.period_u(), seam_first, natural_u) {
+            (Some(period), Some(first_u), Some(u_range))
+                if matches!(projector.surface(), Surface::Nurbs(_))
+                    && (u_range[1] - u_range[0] - period).abs() <= period * 1e-6 =>
+            {
+                if (first_u - u_range[0]).abs() <= (u_range[1] - first_u).abs() {
+                    Some(u_range[1])
+                } else {
+                    Some(u_range[0])
+                }
+            }
+            _ => None,
+        };
         if use_pcurve {
             let curve_index = trim
                 .curve_2d
@@ -5701,8 +6123,12 @@ fn measure_loop_polygon(
                 points
             }
             _ => {
+                // 弦高目标：质量属性是**积分**，折线内接多边形会让面积系统性偏小
+                // （圆盘 1024 点的相对亏 6e-6，圆锥并集体积相对误差实测 1.1e-6，
+                // 卡在验收 1e-6 边缘）。这里取 `tolerance*10`（≈2600 点、亏 4e-7），
+                // 不放大任何判定容差，只提高测量采样密度。
                 let (_params, mut points) =
-                    sample_curve_directed(curve, domain, (brep.tolerance * 50.0).max(1e-6))?;
+                    sample_curve_directed(curve, domain, (brep.tolerance * 10.0).max(1e-7))?;
                 if trim.reversed {
                     points.reverse();
                 }
@@ -5711,7 +6137,7 @@ fn measure_loop_polygon(
         };
         let _ = &mut points;
         let mut chain: Vec<Uv> = Vec::with_capacity(points.len());
-        for point in &points {
+        for (point_index, point) in points.iter().enumerate() {
             let mut uv = projector.project(*point, None)?;
             if let Some(last) = chain.last() {
                 if let Some(period) = projector.period_u() {
@@ -5719,8 +6145,20 @@ fn measure_loop_polygon(
                 }
             } else if let (Some(previous), Some(period)) = (previous_end, projector.period_u()) {
                 uv[0] = unwrap_near(uv[0], previous[0], period);
+                if point_index == 0 {
+                    if let (Some(target), Some(first_u)) = (seam_target, seam_first) {
+                        let around = (uv[0] - first_u).rem_euclid(period);
+                        let distance = around.min(period - around);
+                        if distance <= period * 0.25 {
+                            uv[0] = target;
+                        }
+                    }
+                }
             }
             chain.push(uv);
+        }
+        if let Some(edge) = trim.edge {
+            seam_first_u.entry(edge).or_insert(chain[0][0]);
         }
         // 极点（球 v=±π/2）处经度无定义：首/末采样沿用相邻点的 u（同分析阶段）。
         if let Some(period) = projector.period_u() {
