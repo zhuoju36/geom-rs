@@ -25,10 +25,15 @@ use crate::math::Point3;
 use crate::surface::{NurbsSurface, Surface};
 use crate::tolerance::is_positive_finite;
 
-/// 校验整个 Brep。
+/// 校验整个 Brep（全量，错误内容与顺序与拆分前逐位一致）。
 pub fn validate_brep(brep: &Brep) -> Result<(), ValidationErrors> {
     let mut errors = Vec::new();
     validate_brep_into(brep, &mut errors);
+    finish(errors)
+}
+
+/// 组合校验入口的公共收口。
+fn finish(errors: Vec<ValidationError>) -> Result<(), ValidationErrors> {
     if errors.is_empty() {
         Ok(())
     } else {
@@ -36,7 +41,54 @@ pub fn validate_brep(brep: &Brep) -> Result<(), ValidationErrors> {
     }
 }
 
+/// 几何类校验：全局容差 + 所有曲面/曲线的数值合法性（控制网、权重、结点、
+/// 解析参数）。面积/体积这类**只在数值上**依赖几何的入口用这一入口。
+pub fn validate_geometry(brep: &Brep) -> Result<(), ValidationErrors> {
+    let mut errors = Vec::new();
+    validate_geometry_into(brep, &mut errors);
+    finish(errors)
+}
+
+/// 拓扑类校验：索引引用 + trim/环/面/边/顶点结构 + 环闭合 + 面级属性表。
+///
+/// 面积这类**依赖面边界拓扑**的量用这一入口：它不检查几何数值，也不检查
+/// `shells`/`flags` 的自洽性（兼容 faces-only 旧行、开放壳与手建 fixture）。
+pub fn validate_topology(brep: &Brep) -> Result<(), ValidationErrors> {
+    let mut errors = Vec::new();
+    validate_topology_into(brep, &mut errors);
+    finish(errors)
+}
+
+/// 壳与标志类校验：shell→face 引用、壳闭合一致性、闭合壳边使用次数与朝向
+/// （R1）、`flags.closed`/`flags.solid` 与 shells 的一致性。
+pub fn validate_shells_and_flags(brep: &Brep) -> Result<(), ValidationErrors> {
+    let mut errors = Vec::new();
+    validate_shells_and_flags_into(brep, &mut errors);
+    finish(errors)
+}
+
+/// 全量校验的唯一实现。
+///
+/// 阶段顺序与拆分前逐位一致：
+///   几何（tolerance → surfaces → curves）
+///   → 拓扑实体（trims → loops → faces → edges → vertices）
+///   → 壳与标志（shells，含 R1 边使用/定向与 flags）
+///   → 拓扑属性/环闭合（face_attributes → loops_closed）
+///
+/// 注意：`face_attributes` 与 `loops_closed` 在原实现里排在 `shells` 之后，
+/// 而语义上属于拓扑类。因此这里**不是**三个公开入口的朴素 `Vec` 拼接，而是
+/// 把「拓扑类」拆成实体段与尾部段、让壳段插在两者之间——这样既保证全量错误
+/// 顺序逐位不变，又让 [`validate_topology`] 覆盖完整拓扑（其中环闭合是面积
+/// 入口拒绝「环不闭合」的唯一依据）。
 fn validate_brep_into(brep: &Brep, errors: &mut Vec<ValidationError>) {
+    validate_geometry_into(brep, errors);
+    validate_topology_entities_into(brep, errors);
+    validate_shells_and_flags_into(brep, errors);
+    validate_topology_attributes_into(brep, errors);
+}
+
+/// 几何类的实现：全局 tolerance → surfaces → curves。
+fn validate_geometry_into(brep: &Brep, errors: &mut Vec<ValidationError>) {
     if !is_positive_finite(brep.tolerance) {
         push(
             errors,
@@ -52,6 +104,10 @@ fn validate_brep_into(brep: &Brep, errors: &mut Vec<ValidationError>) {
     for (index, curve) in brep.curves.iter().enumerate() {
         validate_curve(curve, &format!("curves[{index}]"), errors);
     }
+}
+
+/// 拓扑类实体段的实现：trims → loops → faces → edges → vertices。
+fn validate_topology_entities_into(brep: &Brep, errors: &mut Vec<ValidationError>) {
     for (index, trim) in brep.trims.iter().enumerate() {
         validate_trim(trim, &format!("trims[{index}]"), brep, errors);
     }
@@ -119,10 +175,23 @@ fn validate_brep_into(brep: &Brep, errors: &mut Vec<ValidationError>) {
             );
         }
     }
+}
 
-    validate_shells(brep, errors);
+/// 拓扑类尾部段的实现：face_attributes → loops_closed。
+fn validate_topology_attributes_into(brep: &Brep, errors: &mut Vec<ValidationError>) {
     validate_face_attributes(brep, errors);
     validate_loops_closed(brep, errors);
+}
+
+/// 壳与标志类的实现：现有 [`validate_shells`]（含 R1 与 flags 一致性）。
+fn validate_shells_and_flags_into(brep: &Brep, errors: &mut Vec<ValidationError>) {
+    validate_shells(brep, errors);
+}
+
+/// [`validate_topology`] 的实现：实体段 + 尾部段（不含 shells/flags）。
+fn validate_topology_into(brep: &Brep, errors: &mut Vec<ValidationError>) {
+    validate_topology_entities_into(brep, errors);
+    validate_topology_attributes_into(brep, errors);
 }
 
 /// 面级附加属性校验：平行表长度、自然域、trim 历史引用。
@@ -2708,5 +2777,177 @@ mod tests {
         let mut brep = square_brep();
         brep.surfaces.push(Surface::Nurbs(surface));
         assert!(brep.validate().is_ok());
+    }
+
+    fn mixed_corruption_for_order() -> Brep {
+        let mut brep = square_brep_with_topology();
+        brep.tolerance = 0.0;
+        brep.surfaces[0] = Surface::Plane(PlaneSurface {
+            origin: Point3::ORIGIN,
+            normal: Vec3::ZERO,
+            x_axis: Vec3::X,
+        });
+        brep.curves[0] = line(Point3::ORIGIN, Point3::ORIGIN);
+        brep.trims[0].curve_2d = Some(99);
+        brep.loops[0].kind = LoopKind::Inner;
+        brep.faces[0].surface = 99;
+        brep.edges[0].vertex_start = Some(99);
+        brep.vertices[0].tolerance = 0.0;
+        brep.shells[0].closed = true;
+        brep.ensure_face_attributes();
+        brep.face_attributes.push(Default::default());
+        brep.trims[0].start = Some(Point3::new(0.5, 0.5, 0.0));
+        brep
+    }
+
+    fn signatures(errors: &ValidationErrors) -> Vec<(String, String)> {
+        errors
+            .as_slice()
+            .iter()
+            .map(|error| (error.code.clone(), error.path.clone()))
+            .collect()
+    }
+
+    fn sorted_signatures(errors: &ValidationErrors) -> Vec<(String, String)> {
+        let mut signatures = signatures(errors);
+        signatures.sort();
+        signatures
+    }
+
+    /// 三个类别入口的并集必须与全量校验逐条一致（忽略顺序）。
+    #[test]
+    fn category_entries_partition_brep_errors() {
+        let mut flags_only = square_brep_with_topology();
+        flags_only.flags.closed = true;
+        let mut geometry_only = square_brep_with_topology();
+        geometry_only.tolerance = -1.0;
+        let mut topology_only = square_brep_with_topology();
+        topology_only.loops[0].trims.remove(0);
+        let mut shells_only = closed_box_brep();
+        shells_only.faces[2].reversed = true;
+        let fixtures = [
+            square_brep(),
+            square_brep_with_topology(),
+            closed_box_brep(),
+            mixed_corruption_for_order(),
+            flags_only,
+            geometry_only,
+            topology_only,
+            shells_only,
+        ];
+        for brep in fixtures {
+            let mut union = Vec::new();
+            for outcome in [
+                validate_geometry(&brep),
+                validate_topology(&brep),
+                validate_shells_and_flags(&brep),
+            ] {
+                if let Err(errors) = outcome {
+                    union.extend(errors.into_vec());
+                }
+            }
+            let union = ValidationErrors::new(union);
+            match brep.validate() {
+                Ok(()) => assert!(union.is_empty(), "全量通过但类别报错：{union}"),
+                Err(all) => assert_eq!(
+                    sorted_signatures(&union),
+                    sorted_signatures(&all),
+                    "类别并集与全量错误不一致"
+                ),
+            }
+        }
+    }
+
+    /// 全量校验的错误顺序在拆分后必须逐位不变（基线取自拆分前实测）。
+    #[test]
+    fn validate_brep_preserves_error_order_after_split() {
+        let expected = [
+            ("tolerance.non-positive", "tolerance"),
+            ("vector.zero-length", "surfaces[0].normal"),
+            ("curve.degenerate", "curves[0]"),
+            ("index.out-of-range", "trims[0].curve2d"),
+            ("index.out-of-range", "faces[0].surface"),
+            ("face.outer-loop-count", "faces[0].loops"),
+            ("index.out-of-range", "edges[0].vertexStart"),
+            ("tolerance.non-positive", "vertices[0].tolerance"),
+            ("shell.edge-use-count", "shells[0]"),
+            ("shell.edge-use-count", "shells[0]"),
+            ("shell.edge-use-count", "shells[0]"),
+            ("shell.edge-use-count", "shells[0]"),
+            ("flags.closed-mismatch", "flags.closed"),
+            ("face-attributes.count", "faceAttributes"),
+            ("loop.not-closed", "faces[0].loops[0].trims[3]"),
+        ];
+        let expected: Vec<(String, String)> = expected
+            .into_iter()
+            .map(|(code, path)| (code.to_string(), path.to_string()))
+            .collect();
+        let actual = signatures(&mixed_corruption_for_order().validate().unwrap_err());
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn geometry_entry_covers_surfaces_and_curves_only() {
+        let mut brep = square_brep();
+        brep.surfaces[0] = Surface::Plane(PlaneSurface {
+            origin: Point3::ORIGIN,
+            normal: Vec3::ZERO,
+            x_axis: Vec3::X,
+        });
+        let errors = validate_geometry(&brep).unwrap_err();
+        assert!(errors
+            .as_slice()
+            .iter()
+            .any(|error| error.code == "vector.zero-length" && error.path == "surfaces[0].normal"));
+        assert!(validate_topology(&brep).is_ok());
+        assert!(validate_shells_and_flags(&brep).is_ok());
+    }
+
+    #[test]
+    fn topology_entry_covers_trim_indices_and_loop_closure() {
+        // trim 的 curve3d 越界（G-2 破坏案例 2）。
+        let mut brep = square_brep();
+        brep.trims[0].curve_3d = Some(9999);
+        let errors = validate_topology(&brep).unwrap_err();
+        assert!(errors
+            .as_slice()
+            .iter()
+            .any(|error| error.code == "index.out-of-range" && error.path == "trims[0].curve3d"));
+        assert!(validate_geometry(&brep).is_ok());
+        assert!(validate_shells_and_flags(&brep).is_ok());
+
+        // 移除环上一条 trim（环不闭合，G-2 破坏案例 1）。
+        let mut brep = square_brep();
+        brep.loops[0].trims.remove(1);
+        let errors = validate_topology(&brep).unwrap_err();
+        assert!(errors
+            .as_slice()
+            .iter()
+            .any(|error| error.code == "loop.not-closed"));
+        assert!(validate_geometry(&brep).is_ok());
+        assert!(validate_shells_and_flags(&brep).is_ok());
+    }
+
+    #[test]
+    fn topology_entry_ignores_shells_and_flags() {
+        // R2/R1 之前的手建 fixture：flags 不自洽但拓扑合法。
+        let mut brep = square_brep_with_topology();
+        brep.flags.closed = true;
+        assert!(validate_topology(&brep).is_ok());
+        assert!(validate_shells_and_flags(&brep).is_err());
+    }
+
+    #[test]
+    fn shells_entry_covers_r1_orientation_only() {
+        let mut brep = closed_box_brep();
+        brep.faces[2].reversed = true;
+        let errors = validate_shells_and_flags(&brep).unwrap_err();
+        assert!(errors
+            .as_slice()
+            .iter()
+            .all(|error| error.code == "shell.orientation" && error.path == "shells[0]"));
+        assert_eq!(errors.len(), 4);
+        assert!(validate_geometry(&brep).is_ok());
+        assert!(validate_topology(&brep).is_ok());
     }
 }
