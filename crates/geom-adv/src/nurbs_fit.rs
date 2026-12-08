@@ -62,6 +62,11 @@ const MAX_FIT_ROWS: usize = 512;
 /// 夹角约 `弦高/步长` 量级（通常 < 1e-2 rad）；超过该阈值视为分段光滑接点。
 const CORNER_ANGLE: f64 = 0.25;
 
+/// 单段拟合超差后的次级尖角细分阈值（弧度）。数值交线在分支交换点附近可能
+/// 紧邻主拐角残留 ~0.1–0.25 rad 的次级折转（且可能落在段首/段尾 `index=1`），
+/// 仅在整段光滑拟合失败时才按该阈值做有界切分，不影响本来可单段拟合的光滑曲线。
+const SECONDARY_CORNER_ANGLE: f64 = 0.08;
+
 /// 拟合一条 3D 折线。`tolerance` 是**几何偏差上限**（模型单位）。
 pub(crate) fn fit_curve(samples: &[Point3], tolerance: f64) -> Result<FitResult, FitFailure> {
     if !tolerance.is_finite() || tolerance <= 0.0 {
@@ -83,35 +88,37 @@ pub(crate) fn fit_curve(samples: &[Point3], tolerance: f64) -> Result<FitResult,
         return Ok(result);
     }
     let corners = corner_indices(samples);
-    if corners.is_empty() {
-        return fit_smooth(samples, tolerance);
-    }
-    // 在拐角处切段：每段共享拐角端点，单独拟合，再组成 PolyCurve。
     let mut segments: Vec<Curve> = Vec::with_capacity(corners.len() + 1);
     let mut max_error = 0.0_f64;
     let mut control_points = 0usize;
     let mut start = 0usize;
     let mut bounds: Vec<usize> = corners;
     bounds.push(samples.len() - 1);
+    let had_primary_corners = bounds.len() > 1;
     for end in bounds {
         if end <= start {
             continue;
         }
-        match fit_smooth(&samples[start..=end], tolerance) {
-            Ok(result) => {
-                max_error = max_error.max(result.max_error);
-                control_points += result.control_points;
-                segments.push(result.curve);
+        match fit_segment_with_fallback(&samples[start..=end], tolerance, 0) {
+            Ok(fitted) => {
+                for result in fitted {
+                    max_error = max_error.max(result.max_error);
+                    control_points += result.control_points;
+                    segments.push(result.curve);
+                }
             }
             Err(failure) => {
-                return Err(FitFailure::new(
-                    format!(
-                        "拐角切段后第 {} 段拟合失败：{}",
-                        segments.len() + 1,
-                        failure.message
-                    ),
-                    failure.best_error,
-                ));
+                if had_primary_corners {
+                    return Err(FitFailure::new(
+                        format!(
+                            "拐角切段后第 {} 段拟合失败：{}",
+                            segments.len() + 1,
+                            failure.message
+                        ),
+                        failure.best_error,
+                    ));
+                }
+                return Err(failure);
             }
         }
         start = end;
@@ -134,6 +141,49 @@ pub(crate) fn fit_curve(samples: &[Point3], tolerance: f64) -> Result<FitResult,
         max_error,
         control_points,
     })
+}
+
+/// 拟合单个候选光滑段；若整段超差且存在明显次级折转（> [`SECONDARY_CORNER_ANGLE`]），
+/// 在最大折转处做有界切分（最多 2 层），逐段拟合为精确误差受控的 NURBS。
+fn fit_segment_with_fallback(
+    samples: &[Point3],
+    tolerance: f64,
+    depth: usize,
+) -> Result<Vec<FitResult>, FitFailure> {
+    match fit_smooth(samples, tolerance) {
+        Ok(result) => Ok(vec![result]),
+        Err(failure) => {
+            if depth >= 2 || samples.len() < 4 {
+                return Err(failure);
+            }
+            let Some(split_index) = sharpest_turn_index(samples, SECONDARY_CORNER_ANGLE) else {
+                return Err(failure);
+            };
+            let mut left = fit_segment_with_fallback(&samples[..=split_index], tolerance, depth + 1)?;
+            let right = fit_segment_with_fallback(&samples[split_index..], tolerance, depth + 1)?;
+            left.extend(right);
+            Ok(left)
+        }
+    }
+}
+
+fn sharpest_turn_index(samples: &[Point3], threshold: f64) -> Option<usize> {
+    let mut best_angle = threshold;
+    let mut best_index = None;
+    for index in 1..samples.len().saturating_sub(1) {
+        let incoming = samples[index] - samples[index - 1];
+        let outgoing = samples[index + 1] - samples[index];
+        let (Some(incoming), Some(outgoing)) = (incoming.normalized(), outgoing.normalized())
+        else {
+            continue;
+        };
+        let angle = incoming.dot(outgoing).clamp(-1.0, 1.0).acos();
+        if angle > best_angle {
+            best_angle = angle;
+            best_index = Some(index);
+        }
+    }
+    best_index
 }
 
 /// 2D（`z = 0`）曲线拟合；与 3D 共用同一数值内核。

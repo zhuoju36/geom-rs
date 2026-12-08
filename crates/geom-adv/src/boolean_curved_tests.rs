@@ -1128,12 +1128,7 @@ fn true_tangent_cylinders_are_explicit() {
     assert_eq!(error.code, "boolean.curved-tangent");
 }
 
-// TODO(source-bug nurbs_fit.rs:54,63 / boolean_curved.rs:2863): At fit_tolerance = 2e-5,
-// skew_cylinders(0.5, 3.0, PI/3) numerical S-S intersection produces a 998-pt polyline
-// whose 2nd segment (500 pts) only reaches best_error 3.132e-4 (3D) and 4.109e-4 (2D) within
-// MAX_CONTROL_POINTS = 192, causing fit_failures == 2 (falling back to Polyline).
 #[test]
-#[ignore = "Discovered Source Bug: skew_cylinders at fit_tolerance=2e-5 produces fit_failures=2 (best_error 3.132e-4 / 4.109e-4 > 2e-5)"]
 fn skew_cylinder_fit_output_is_nurbs() {
     let (a, b) = skew_cylinders(0.5, 3.0, std::f64::consts::FRAC_PI_3);
     let options = CurvedBooleanOptions {
