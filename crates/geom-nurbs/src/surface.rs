@@ -364,6 +364,29 @@ fn validate_nurbs_surface(nurbs: &NurbsSurface) -> NurbsResult<()> {
             ),
         ));
     }
+    for (axis, knots, degree, count) in [
+        ("u", &nurbs.knots_u, nurbs.degree_u, rows),
+        ("v", &nurbs.knots_v, nurbs.degree_v, columns),
+    ] {
+        if let Some(index) = knots.iter().position(|knot| !knot.is_finite()) {
+            return Err(NurbsError::new(
+                "surface.knot-finite",
+                format!("{axis} 向结点向量在 {index} 处存在非有限值"),
+            ));
+        }
+        if let Some(index) = knots.windows(2).position(|window| window[0] > window[1]) {
+            return Err(NurbsError::new(
+                "surface.knot-order",
+                format!("{axis} 向结点向量在 {index} 处非单调不减"),
+            ));
+        }
+        if knots[degree] >= knots[count] {
+            return Err(NurbsError::new(
+                "surface.domain",
+                format!("{axis} 向参数域长度必须为正"),
+            ));
+        }
+    }
     if nurbs.rational {
         if nurbs.weights.len() != rows || nurbs.weights.iter().any(|row| row.len() != columns) {
             return Err(NurbsError::new(
@@ -720,6 +743,12 @@ pub fn area(
         return Err(NurbsError::new(
             "surface.area-domain",
             "面积积分的参数范围必须是递增区间",
+        ));
+    }
+    if !tolerance.is_finite() || tolerance <= 0.0 {
+        return Err(NurbsError::new(
+            "surface.tolerance",
+            format!("面积积分容差必须是有限正数，实际为 {tolerance}"),
         ));
     }
     let tolerance = tolerance.max(1e-15);

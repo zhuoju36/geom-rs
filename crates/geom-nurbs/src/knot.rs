@@ -35,6 +35,9 @@ pub fn insert_knot_times(curve: &NurbsCurve, u: f64, times: usize) -> NurbsResul
             ),
         ));
     }
+    if times == 0 {
+        return Err(NurbsError::new("knot.times", "结点插入次数必须 >= 1"));
+    }
     let mut points = homogeneous_points(curve);
     let mut knots = curve.knots.clone();
     for _ in 0..times {

@@ -12,7 +12,7 @@
 use geom_core::{NurbsCurve, Point3};
 
 use crate::curve::{adaptive_polyline, curve_domain, derivatives, evaluate, PolylineOptions};
-use crate::error::NurbsResult;
+use crate::error::{NurbsError, NurbsResult};
 
 /// 求交选项。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -61,6 +61,12 @@ pub fn intersect_curves(
     second: &NurbsCurve,
     options: IntersectionOptions,
 ) -> NurbsResult<Vec<CurveCurveHit>> {
+    if !options.tolerance.is_finite() || options.tolerance <= 0.0 {
+        return Err(NurbsError::new(
+            "intersect.tolerance",
+            format!("曲线求交容差必须是有限正数，实际为 {}", options.tolerance),
+        ));
+    }
     let first_domain = curve_domain(first)?;
     let second_domain = curve_domain(second)?;
     let polyline_options = PolylineOptions {

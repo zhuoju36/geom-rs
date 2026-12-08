@@ -1111,9 +1111,8 @@ fn surface_normal_returns_none_at_singular_points() {
 }
 
 #[test]
-fn probe_nan_inf_knots_and_non_positive_tolerances_expose_missing_guards() {
-    // TODO(source-bug): 以下探测记录当前缺失的输入防卫（Phase 2 修复后应改为严格 Err 断言）：
-    // 1. curve_domain 未拒 NaN / Inf 结点（window[0] > window[1] 对 NaN 为 false）。
+fn nan_inf_knots_and_non_positive_tolerances_are_rejected() {
+    // 1. curve_domain 拒绝 NaN / Inf 结点。
     let nan_knot_curve = NurbsCurve {
         reversed: false,
         degree: 1,
@@ -1124,7 +1123,7 @@ fn probe_nan_inf_knots_and_non_positive_tolerances_expose_missing_guards() {
         closed: false,
         periodic: false,
     };
-    assert!(curve_domain(&nan_knot_curve).is_ok());
+    assert_eq!(curve_domain(&nan_knot_curve).unwrap_err().code, "curve.knot-finite");
 
     let inf_knot_curve = NurbsCurve {
         reversed: false,
@@ -1136,9 +1135,9 @@ fn probe_nan_inf_knots_and_non_positive_tolerances_expose_missing_guards() {
         closed: false,
         periodic: false,
     };
-    assert!(curve_domain(&inf_knot_curve).is_ok());
+    assert_eq!(curve_domain(&inf_knot_curve).unwrap_err().code, "curve.knot-finite");
 
-    // 2. validate_surface 未校 NURBS 结点有限性与单调性。
+    // 2. validate_surface 校验 NURBS 结点有限性与单调性。
     let nan_surface = Surface::Nurbs(NurbsSurface {
         degree_u: 1,
         degree_v: 1,
@@ -1153,33 +1152,58 @@ fn probe_nan_inf_knots_and_non_positive_tolerances_expose_missing_guards() {
         periodic_u: false,
         periodic_v: false,
     });
-    assert!(geom_nurbs::surface::validate_surface(&nan_surface).is_ok());
+    assert_eq!(
+        geom_nurbs::surface::validate_surface(&nan_surface)
+            .unwrap_err()
+            .code,
+        "surface.knot-finite"
+    );
 
-    // 3. arc_length / area / is_closed / intersect_curves 未拒负/零/NaN 容差（被 max 静默夹取）。
+    // 3. arc_length / area / is_closed / intersect_curves 拒绝负/零/NaN 容差。
     let seg = line(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0));
-    assert!((arc_length(&seg, -1.0).unwrap() - 1.0).abs() < 1e-12);
-    assert!((arc_length(&seg, 0.0).unwrap() - 1.0).abs() < 1e-12);
-    assert!((arc_length(&seg, f64::NAN).unwrap() - 1.0).abs() < 1e-12);
+    assert_eq!(arc_length(&seg, -1.0).unwrap_err().code, "curve.tolerance");
+    assert_eq!(arc_length(&seg, 0.0).unwrap_err().code, "curve.tolerance");
+    assert_eq!(arc_length(&seg, f64::NAN).unwrap_err().code, "curve.tolerance");
 
     let patch = Surface::Nurbs(bilinear_surface());
-    assert!((geom_nurbs::area(&patch, None, None, -1.0).unwrap() - 1.0).abs() < 1e-12);
-    assert!((geom_nurbs::area(&patch, None, None, 0.0).unwrap() - 1.0).abs() < 1e-12);
-    assert!((geom_nurbs::area(&patch, None, None, f64::NAN).unwrap() - 1.0).abs() < 1e-12);
+    assert_eq!(
+        geom_nurbs::area(&patch, None, None, -1.0).unwrap_err().code,
+        "surface.tolerance"
+    );
+    assert_eq!(
+        geom_nurbs::area(&patch, None, None, 0.0).unwrap_err().code,
+        "surface.tolerance"
+    );
+    assert_eq!(
+        geom_nurbs::area(&patch, None, None, f64::NAN)
+            .unwrap_err()
+            .code,
+        "surface.tolerance"
+    );
 
-    assert!(!is_closed(&seg, -1.0).unwrap());
-    assert!(!is_closed(&seg, f64::NAN).unwrap());
+    assert_eq!(is_closed(&seg, -1.0).unwrap_err().code, "curve.tolerance");
+    assert_eq!(is_closed(&seg, f64::NAN).unwrap_err().code, "curve.tolerance");
 
     let bad_opts = IntersectionOptions {
         tolerance: -1.0,
         ..IntersectionOptions::default()
     };
-    assert!(intersect_curves(&seg, &seg, bad_opts).unwrap().is_empty());
+    assert_eq!(
+        intersect_curves(&seg, &seg, bad_opts).unwrap_err().code,
+        "intersect.tolerance"
+    );
     let nan_opts = IntersectionOptions {
         tolerance: f64::NAN,
         ..IntersectionOptions::default()
     };
-    assert!(!intersect_curves(&seg, &seg, nan_opts).unwrap().is_empty());
+    assert_eq!(
+        intersect_curves(&seg, &seg, nan_opts).unwrap_err().code,
+        "intersect.tolerance"
+    );
 
-    // 4. insert_knot_times 对域内参数 times=0 未报错（返回 Ok）。
-    assert!(insert_knot_times(&seg, 0.5, 0).is_ok());
+    // 4. insert_knot_times 对域内参数 times=0 返回错误。
+    assert_eq!(
+        insert_knot_times(&seg, 0.5, 0).unwrap_err().code,
+        "knot.times"
+    );
 }

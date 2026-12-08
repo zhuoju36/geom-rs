@@ -54,6 +54,12 @@ fn validate_structure(curve: &NurbsCurve) -> NurbsResult<()> {
             ),
         ));
     }
+    if let Some(index) = curve.knots.iter().position(|knot| !knot.is_finite()) {
+        return Err(NurbsError::new(
+            "curve.knot-finite",
+            format!("结点向量在 {index} 处存在非有限值"),
+        ));
+    }
     if let Some(index) = curve
         .knots
         .windows(2)
@@ -296,6 +302,12 @@ pub fn arc_length_between(
     tolerance: f64,
 ) -> NurbsResult<f64> {
     let domain = curve_domain(curve)?;
+    if !tolerance.is_finite() || tolerance <= 0.0 {
+        return Err(NurbsError::new(
+            "curve.tolerance",
+            format!("弧长容差必须是有限正数，实际为 {tolerance}"),
+        ));
+    }
     if !start.is_finite() || !end.is_finite() {
         return Err(NurbsError::new(
             "curve.parameter",
@@ -666,6 +678,12 @@ fn refine_segment(
 
 /// 曲线是否闭合（首末点重合，按 `scale` 的容差判断）。
 pub fn is_closed(curve: &NurbsCurve, scale: f64) -> NurbsResult<bool> {
+    if !scale.is_finite() || scale <= 0.0 {
+        return Err(NurbsError::new(
+            "curve.tolerance",
+            format!("闭合判定容差必须是有限正数，实际为 {scale}"),
+        ));
+    }
     let domain = curve_domain(curve)?;
     let start = evaluate(curve, domain[0])?;
     let end = evaluate(curve, domain[1])?;
