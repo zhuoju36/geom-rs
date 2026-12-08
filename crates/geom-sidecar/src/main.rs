@@ -1497,6 +1497,179 @@ mod tests {
         });
         assert_eq!(code, ExitCode::from(2));
     }
+
+    #[test]
+    fn read_line_limited_and_skip_rest_of_line_handle_max_line_boundary() {
+        // 恰好 MAX_LINE_BYTES 字节（含末尾换行）：完整读入且不视为超长。
+        let exact_stream = io::repeat(b' ')
+            .take((MAX_LINE_BYTES - 3) as u64)
+            .chain(b"{}\nnext\n".as_slice());
+        let mut reader = BufReader::new(exact_stream);
+        let mut line = Vec::new();
+        let read = read_line_limited(&mut reader, &mut line).unwrap();
+        assert_eq!(read, MAX_LINE_BYTES);
+        assert!(line.ends_with(b"\n"));
+
+        line.clear();
+        let next_read = read_line_limited(&mut reader, &mut line).unwrap();
+        assert_eq!(next_read, 5);
+        assert_eq!(line, b"next\n");
+
+        // 超过 MAX_LINE_BYTES（跨多个 SKIP_BLOCK_BYTES 块）：read_line_limited 截断在上限，
+        // skip_rest_of_line 跳过剩余字节直到换行，且后续行不发生错位。
+        let extra = 128 * 1024 + 7;
+        let overlong_stream = io::repeat(b' ')
+            .take((MAX_LINE_BYTES + extra) as u64)
+            .chain(b"\n{}\n".as_slice());
+        let mut reader = BufReader::new(overlong_stream);
+        line.clear();
+        let read = read_line_limited(&mut reader, &mut line).unwrap();
+        assert_eq!(read, MAX_LINE_BYTES);
+        assert!(!line.ends_with(b"\n"));
+
+        let mut skipped = Vec::new();
+        let skipped_bytes = skip_rest_of_line(&mut reader, &mut skipped).unwrap();
+        assert_eq!(skipped_bytes, (extra + 1) as u64);
+
+        line.clear();
+        let after = read_line_limited(&mut reader, &mut line).unwrap();
+        assert_eq!(after, 3);
+        assert_eq!(line, b"{}\n");
+    }
+
+    #[test]
+    fn process_rejects_overlong_lines_and_respects_fail_fast() {
+        let valid = format!("{}\n", square_brep_line(&[]));
+        let extra = 64usize;
+        let reader = BufReader::new(
+            io::repeat(b' ')
+                .take((MAX_LINE_BYTES + extra) as u64)
+                .chain(b"\n".as_slice())
+                .chain(valid.as_bytes()),
+        );
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let mut mesh_out = None;
+        let stats = process(
+            reader,
+            &mut out,
+            &mut err,
+            &mut mesh_out,
+            &Options::default(),
+        )
+        .unwrap();
+        assert_eq!(stats.lines, 2);
+        assert_eq!(stats.failed_lines, 1);
+        assert_eq!(stats.breps, 1);
+        assert_eq!(
+            stats.input_bytes,
+            MAX_LINE_BYTES as u64 + extra as u64 + 1 + valid.len() as u64
+        );
+        let err_text = String::from_utf8(err).unwrap();
+        assert!(
+            err_text.contains("行长度超过单行上限"),
+            "stderr: {err_text}"
+        );
+        assert_eq!(String::from_utf8(out).unwrap().lines().count(), 1);
+
+        // fail-fast 在第一条超长行后立即停止，不处理后续 Brep。
+        let reader = BufReader::new(
+            io::repeat(b' ')
+                .take((MAX_LINE_BYTES + extra) as u64)
+                .chain(b"\n".as_slice())
+                .chain(valid.as_bytes()),
+        );
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let mut mesh_out = None;
+        let stats = process(
+            reader,
+            &mut out,
+            &mut err,
+            &mut mesh_out,
+            &Options {
+                fail_fast: true,
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(stats.lines, 1);
+        assert_eq!(stats.failed_lines, 1);
+        assert_eq!(stats.breps, 0);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn process_and_run_reject_invalid_utf8_with_invalid_data() {
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let mut mesh_out = None;
+        let error = process(
+            b"\xff\xfe\xfd\n".as_slice(),
+            &mut out,
+            &mut err,
+            &mut mesh_out,
+            &Options::default(),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+
+        let path = temp_path("geom-sidecar-invalid-utf8");
+        std::fs::write(&path, b"{\"type\":\"done\"}\n\xff\xfe\n").unwrap();
+        let code = run(Options {
+            input: Some(path.clone()),
+            ..Options::default()
+        });
+        assert_eq!(code, ExitCode::from(2));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn process_tessellate_mixed_batch_and_fail_fast() {
+        let invalid_brep = r#"{"kind":"brep","faces":[{"surface":{"kind":"plane","origin":[0,0,0],"normal":[0,0,1],"xAxis":[1,0,0]},"orientation":"forward","loops":[]}]}"#;
+        let input = format!(
+            "{{\"type\":\"header\"}}\n{{bad json}}\n{invalid_brep}\n{}\n\n",
+            square_brep_line(&[])
+        );
+        let options = Options {
+            tessellate: true,
+            ..Options::default()
+        };
+        let (stats, out, err, result) = run_process(&input, &options);
+        result.expect("混合批次不应报 IO 错误");
+        assert_eq!(stats.lines, 5);
+        assert_eq!(stats.skipped_lines, 1);
+        assert_eq!(stats.failed_lines, 2);
+        assert_eq!(stats.breps, 1);
+        assert_eq!(stats.tessellated_breps, 1);
+        assert!(stats.triangles > 0);
+        let stdout = String::from_utf8(out).unwrap();
+        assert_eq!(stdout.lines().count(), 1);
+        let mesh: Value = serde_json::from_str(stdout.trim()).unwrap();
+        assert_eq!(mesh["format"], MESH_FORMAT);
+        let stderr = String::from_utf8(err).unwrap();
+        assert!(
+            stderr.contains("第 2 行: JSON 解析失败"),
+            "stderr: {stderr}"
+        );
+        assert!(stderr.contains("第 3 行: 几何校验失败"), "stderr: {stderr}");
+
+        let (stats, out, _, result) = run_process(
+            &input,
+            &Options {
+                tessellate: true,
+                fail_fast: true,
+                ..Options::default()
+            },
+        );
+        result.expect("fail-fast 应正常返回");
+        assert_eq!(stats.lines, 2);
+        assert_eq!(stats.skipped_lines, 1);
+        assert_eq!(stats.failed_lines, 1);
+        assert_eq!(stats.breps, 0);
+        assert_eq!(stats.tessellated_breps, 0);
+        assert!(out.is_empty());
+    }
 }
 
 #[cfg(test)]

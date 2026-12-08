@@ -389,7 +389,8 @@ fn shell_volume(pieces: &[(Vec<Point3>, PlaneSurface)], reference: Point3) -> f6
 mod tests {
     use super::*;
     use crate::test_support::{
-        assert_close, error_code, l_prism_brep, point, pyramid_brep, unit_box_brep,
+        assert_close, assert_euler_solid, error_code, l_prism_brep, point, pyramid_brep,
+        unit_box_brep,
     };
     use geom_core::curve::{Curve, PolylineCurve};
     use geom_core::math::Vec3;
@@ -462,8 +463,7 @@ mod tests {
             "两个开口面应是不同平面"
         );
         let result = shell_solid(&brep, thickness, &open).expect("相邻双开口抽壳应成功");
-        result.validate().expect("抽壳结果 Brep 应通过校验");
-        assert_eq!(crate::naked_edge_count(&result), 0, "抽壳结果必须水密");
+        assert_euler_solid(&result, 0);
         let cavity = (1.0 - 2.0 * thickness) * (1.0 - thickness) * (1.0 - thickness);
         let volume = geom_ops::solid_volume(&result, 1e-9).expect("体积");
         assert_close(volume, 1.0 - cavity, 1e-9, "相邻双开口抽壳体积");
@@ -475,8 +475,7 @@ mod tests {
         let brep = unit_box_brep();
         let thickness = 0.1;
         let result = shell_solid(&brep, thickness, &[0, 1]).expect("对向双开口抽壳应成功");
-        result.validate().expect("抽壳结果 Brep 应通过校验");
-        assert_eq!(crate::naked_edge_count(&result), 0);
+        assert_euler_solid(&result, 1);
         let cavity = (1.0 - 2.0 * thickness) * (1.0 - 2.0 * thickness);
         let volume = geom_ops::solid_volume(&result, 1e-9).expect("体积");
         assert_close(volume, 1.0 - cavity, 1e-9, "对向双开口抽壳体积");
@@ -487,9 +486,12 @@ mod tests {
         let brep = unit_box_brep();
         // 0.49 < 0.5：内腔 [0.49,0.51]³ 仍有正体积。
         let result = shell_solid(&brep, 0.49, &[]).expect("接近半厚的抽壳仍应成功");
-        assert_eq!(crate::naked_edge_count(&result), 0);
+        assert_euler_solid(&result, 0);
+        assert_eq!(result.shells.len(), 2);
         let volume = geom_ops::solid_volume(&result, 1e-9).expect("体积");
         assert_close(volume, 1.0 - 0.02_f64.powi(3), 1e-12, "薄壁抽壳体积");
+        let area = geom_ops::solid_area(&result, 1e-9).expect("面积");
+        assert_close(area, 6.0 + 6.0 * 0.02_f64.powi(2), 1e-12, "薄壁抽壳面积");
 
         // 0.5：偏移面退化（内腔面收缩成一点/线）。这属于厚度越界，错误码
         // 必须落在 `shell.thickness` 族，而不是平面环拓扑错误 `planar.loop`。
@@ -504,9 +506,12 @@ mod tests {
     fn negative_thickness_offsets_outward_and_has_upper_bound() {
         let brep = unit_box_brep();
         let result = shell_solid(&brep, -0.1, &[]).expect("向外抽壳应成功");
-        assert_eq!(crate::naked_edge_count(&result), 0);
+        assert_euler_solid(&result, 0);
+        assert_eq!(result.shells.len(), 2);
         let volume = geom_ops::solid_volume(&result, 1e-9).expect("体积");
         assert_close(volume, 1.2_f64.powi(3) - 1.0, 1e-9, "向外抽壳体积");
+        let area = geom_ops::solid_area(&result, 1e-9).expect("面积");
+        assert_close(area, 6.0 + 6.0 * 1.2_f64.powi(2), 1e-9, "向外抽壳面积");
         // 向外偏到模型尺度以外：厚度检查拒绝。
         assert_eq!(error_code(shell_solid(&brep, -2.0, &[])), "shell.thickness");
     }

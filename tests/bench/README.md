@@ -3,7 +3,7 @@
 `tests/bench/` 放**跨内核差分基准**的脚本与结果（与 `bench/` 的性能基准、
 `tests/corpus/` 的统一内核算例库是三条不同的线）。
 
-> 统一内核算例入口（15 个功能、133 例、一键 fast/full + OCCT 参考回填）见
+> 统一内核算例入口（15 个功能、200 例 / 188 fast、一键 fast/full + OCCT 参考回填）见
 > [`tests/corpus/README.md`](../corpus/README.md)；本目录保留 M4.5/M5 的
 > 历史差分基准与口径。
 

@@ -271,7 +271,7 @@ fn signed_volume(mesh: &geom_mesh::Mesh) -> f64 {
         let c = mesh.positions[triangle[2] as usize].to_vec3();
         volume += a.dot(b.cross(c)) / 6.0;
     }
-    volume.abs()
+    volume
 }
 
 fn relative(actual: f64, expected: f64) -> f64 {
@@ -304,6 +304,18 @@ fn check_prism(label: &str, polygon: &[(f64, f64)], z0: f64, z1: f64) {
         assert_eq!(
             check.non_manifold_edges, 0,
             "{label} d={deflection}: 有非流形边"
+        );
+        assert_eq!(
+            check.flipped_triangles, 0,
+            "{label} d={deflection}: 有朝向翻转三角形"
+        );
+        assert_eq!(
+            check.degenerate_triangles, 0,
+            "{label} d={deflection}: 有退化三角形"
+        );
+        assert_eq!(
+            check.self_intersections, 0,
+            "{label} d={deflection}: 有自交三角形"
         );
         let volume = signed_volume(&result.mesh);
         let area = result.mesh.area();

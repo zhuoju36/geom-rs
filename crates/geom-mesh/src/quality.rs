@@ -195,3 +195,137 @@ fn segment_triangle(start: Point3, end: Point3, triangle: [Point3; 3], epsilon: 
     let t = edge2.dot(q) * inverse;
     t > -epsilon && t < 1.0 + epsilon
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_mesh_accepts_empty_and_clean_closed_tetrahedron() {
+        let empty = check_mesh(&Mesh::default());
+        assert_eq!(
+            empty,
+            MeshCheck {
+                triangles: 0,
+                boundary_edges: 0,
+                non_manifold_edges: 0,
+                degenerate_triangles: 0,
+                flipped_triangles: 0,
+                self_intersections: 0,
+                self_intersection_checked: true,
+            }
+        );
+
+        let tetra = Mesh {
+            positions: vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.0, 0.0, 0.0),
+                Point3::new(0.0, 1.0, 0.0),
+                Point3::new(0.0, 0.0, 1.0),
+            ],
+            normals: Vec::new(),
+            indices: vec![[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]],
+        };
+        let check = check_mesh(&tetra);
+        assert_eq!(
+            check,
+            MeshCheck {
+                triangles: 4,
+                boundary_edges: 0,
+                non_manifold_edges: 0,
+                degenerate_triangles: 0,
+                flipped_triangles: 0,
+                self_intersections: 0,
+                self_intersection_checked: true,
+            }
+        );
+    }
+
+    #[test]
+    fn check_mesh_detects_non_manifold_flipped_degenerate_and_self_intersection() {
+        // 3 个三角形共享边 (0, 1) -> non_manifold_edges == 1。
+        let non_manifold = Mesh {
+            positions: vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.0, 0.0, 0.0),
+                Point3::new(0.5, 1.0, 0.0),
+                Point3::new(0.5, -1.0, 0.0),
+                Point3::new(0.5, 0.0, 1.0),
+            ],
+            normals: Vec::new(),
+            indices: vec![[0, 1, 2], [1, 0, 3], [0, 1, 4]],
+        };
+        let nm_check = check_mesh(&non_manifold);
+        assert_eq!(nm_check.non_manifold_edges, 1);
+        assert_eq!(nm_check.boundary_edges, 6);
+
+        // 两个三角形同向共享边 (0, 1) -> flipped_triangles == 2。
+        let flipped = Mesh {
+            positions: vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.0, 0.0, 0.0),
+                Point3::new(0.5, 1.0, 0.0),
+                Point3::new(0.5, -1.0, 0.0),
+            ],
+            normals: Vec::new(),
+            indices: vec![[0, 1, 2], [0, 1, 3]],
+        };
+        let fl_check = check_mesh(&flipped);
+        assert_eq!(fl_check.flipped_triangles, 2);
+        assert_eq!(fl_check.non_manifold_edges, 0);
+
+        // 共线零面积三角形 -> degenerate_triangles == 1。
+        let degenerate = Mesh {
+            positions: vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.0, 0.0, 0.0),
+                Point3::new(2.0, 0.0, 0.0),
+            ],
+            normals: Vec::new(),
+            indices: vec![[0, 1, 2]],
+        };
+        let deg_check = check_mesh(&degenerate);
+        assert_eq!(deg_check.degenerate_triangles, 1);
+
+        // 两个无共享顶点的相交三角形 -> self_intersections > 0。
+        let intersecting = Mesh {
+            positions: vec![
+                Point3::new(-1.0, -1.0, 0.0),
+                Point3::new(2.0, -1.0, 0.0),
+                Point3::new(0.0, 2.0, 0.0),
+                Point3::new(0.2, 0.2, -1.0),
+                Point3::new(0.2, 0.2, 1.0),
+                Point3::new(1.0, 0.2, 0.0),
+            ],
+            normals: Vec::new(),
+            indices: vec![[0, 1, 2], [3, 4, 5]],
+        };
+        let si_check = check_mesh(&intersecting);
+        assert!(si_check.self_intersection_checked);
+        assert!(si_check.self_intersections > 0);
+    }
+
+    #[test]
+    fn check_mesh_marks_self_intersection_unchecked_when_limit_exceeded() {
+        // 1001 个互不相连的小三角形产生 1001 * 1000 / 2 = 500_500 > EXAMINE_LIMIT 对。
+        let count = 1001usize;
+        let mut positions = Vec::with_capacity(count * 3);
+        let mut indices = Vec::with_capacity(count);
+        for i in 0..count {
+            let x = i as f64 * 2.0;
+            let base = (i * 3) as u32;
+            positions.push(Point3::new(x, 0.0, 0.0));
+            positions.push(Point3::new(x + 1.0, 0.0, 0.0));
+            positions.push(Point3::new(x, 1.0, 0.0));
+            indices.push([base, base + 1, base + 2]);
+        }
+        let mesh = Mesh {
+            positions,
+            normals: Vec::new(),
+            indices,
+        };
+        let check = check_mesh(&mesh);
+        assert_eq!(check.triangles, count);
+        assert!(!check.self_intersection_checked);
+    }
+}

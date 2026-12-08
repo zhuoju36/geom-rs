@@ -886,8 +886,8 @@ fn cap_pipe_missing_cap_reattaches() {
 /* ───────────────────────── 编译期覆盖：ClosedMode 变体 ───────────────────────── */
 
 #[test]
-fn closed_mode_variants_are_public() {
-    let options = PipeOptions {
+fn closed_mode_variants_produce_valid_watertight_breps() {
+    let auto_opts = PipeOptions {
         caps: true,
         radius_end: None,
         up: None,
@@ -895,5 +895,184 @@ fn closed_mode_variants_are_public() {
         closed: ClosedMode::Auto,
     };
     let rail = line(Point3::ORIGIN, point(0.0, 0.0, 1.0));
-    assert!(pipe_curve(&rail, 0.5, &options).is_ok());
+    let auto_brep = pipe_curve(&rail, 0.5, &auto_opts).expect("Auto 直线管道");
+    assert_watertight(&auto_brep);
+    let expected_vol = std::f64::consts::PI * 0.25 * 1.0;
+    let expected_area = std::f64::consts::TAU * 0.5 * 1.0 + 2.0 * std::f64::consts::PI * 0.25;
+    assert!(
+        (solid_volume(&auto_brep, 1e-9).unwrap() - expected_vol).abs() <= 1e-9,
+        "Auto 管道体积"
+    );
+    assert!(
+        (solid_area(&auto_brep, 1e-9).unwrap() - expected_area).abs() <= 1e-9,
+        "Auto 管道面积"
+    );
+
+    let open_opts = PipeOptions {
+        closed: ClosedMode::Open,
+        ..auto_opts
+    };
+    let open_brep = pipe_curve(&rail, 0.5, &open_opts).expect("Open 直线管道");
+    assert_watertight(&open_brep);
+
+    let closed_rail = Curve::Arc(ArcCurve {
+        reversed: false,
+        center: Point3::ORIGIN,
+        radius: 2.0,
+        normal: Vec3::Z,
+        x_axis: Vec3::X,
+        start_angle: 0.0,
+        end_angle: std::f64::consts::TAU,
+    });
+    let closed_opts = PipeOptions {
+        closed: ClosedMode::Closed,
+        ..auto_opts
+    };
+    let torus = pipe_curve(&closed_rail, 0.5, &closed_opts).expect("Closed 圆环管道");
+    assert_watertight(&torus);
+    let torus_vol = 2.0 * std::f64::consts::PI * std::f64::consts::PI * 2.0 * 0.25;
+    assert!(
+        (solid_volume(&torus, 1e-9).unwrap() - torus_vol).abs() <= 1e-6,
+        "Closed 环面体积"
+    );
+}
+
+#[test]
+fn sew_and_cap_degenerate_and_topology_error_cases() {
+    // sew_faces：传入含零面 Brep、越界顶点拓扑、未闭合半盒。
+    assert_eq!(error_code(sew_faces(&[Brep::default()], 1e-6)), "sew.empty");
+
+    let mut bad_sew = box_faces(1.0).remove(0);
+    // 注：若 trim.edge 为越界 Some(idx)，prune_unreferenced -> compact_edges_and_vertices
+    // 会在 sew.rs:979 触发越界 panic（已知源码 bug）；这里清空 trim.edge 与 edges
+    // 以合法输入验证 sew.topology 错误码。
+    for trim in &mut bad_sew.trims {
+        trim.edge = None;
+    }
+    bad_sew.edges.clear();
+    assert_eq!(error_code(sew_faces(&[bad_sew], 1e-6)), "sew.topology");
+
+    let half_box: Vec<Brep> = box_faces(1.0).into_iter().take(3).collect();
+    assert_eq!(error_code(sew_faces(&half_box, 1e-6)), "sew.not-closed");
+
+    // cap_boundaries：缺 edge 拓扑（trim.edge=None / edges 为空）、非流形开放边界、开放链。
+    // 注：trim.edge 为越界 Some(idx) 时同样会触发 sew.rs:979 越界 panic（已知源码 bug）。
+    let mut bad_cap = box_faces(1.0).remove(0);
+    for trim in &mut bad_cap.trims {
+        trim.edge = None;
+    }
+    bad_cap.edges.clear();
+    assert_eq!(
+        error_code(cap_boundaries(&bad_cap, CapOptions::default())),
+        "cap.topology"
+    );
+
+    // 三张面共享同一条开放边 -> cap.non-manifold。
+    let mut nm_brep = Brep::new(1e-6);
+    let s0 = nm_brep.surfaces.len();
+    nm_brep
+        .surfaces
+        .push(Surface::Plane(geom_core::PlaneSurface {
+            origin: Point3::ORIGIN,
+            normal: Vec3::Z,
+            x_axis: Vec3::X,
+        }));
+    let v0 = nm_brep.vertices.len();
+    nm_brep.vertices.push(geom_core::Vertex {
+        point: point(0.0, 0.0, 0.0),
+        tolerance: 1e-6,
+    });
+    let v1 = nm_brep.vertices.len();
+    nm_brep.vertices.push(geom_core::Vertex {
+        point: point(1.0, 0.0, 0.0),
+        tolerance: 1e-6,
+    });
+    let c0 = nm_brep.curves.len();
+    nm_brep
+        .curves
+        .push(line(point(0.0, 0.0, 0.0), point(1.0, 0.0, 0.0)));
+    let e0 = nm_brep.edges.len();
+    nm_brep.edges.push(geom_core::Edge {
+        curve: c0,
+        vertex_start: Some(v0),
+        vertex_end: Some(v1),
+        tolerance: 1e-6,
+        domain: None,
+    });
+    for _ in 0..3 {
+        let trim_idx = nm_brep.trims.len();
+        nm_brep.trims.push(geom_core::Trim {
+            curve_2d: None,
+            curve_3d: Some(c0),
+            edge: Some(e0),
+            reversed: false,
+            tolerance: 1e-6,
+            start: None,
+            end: None,
+        });
+        let loop_idx = nm_brep.loops.len();
+        nm_brep.loops.push(geom_core::Loop {
+            kind: geom_core::LoopKind::Outer,
+            trims: vec![trim_idx],
+        });
+        nm_brep.faces.push(geom_core::Face {
+            surface: s0,
+            loops: vec![loop_idx],
+            reversed: false,
+        });
+    }
+    assert_eq!(
+        error_code(cap_boundaries(&nm_brep, CapOptions::default())),
+        "cap.non-manifold"
+    );
+
+    // 开放边未形成闭合环（单条线段边）-> cap.boundary。
+    let mut open_chain = Brep::new(1e-6);
+    open_chain
+        .surfaces
+        .push(Surface::Plane(geom_core::PlaneSurface {
+            origin: Point3::ORIGIN,
+            normal: Vec3::Z,
+            x_axis: Vec3::X,
+        }));
+    open_chain.vertices.push(geom_core::Vertex {
+        point: point(0.0, 0.0, 0.0),
+        tolerance: 1e-6,
+    });
+    open_chain.vertices.push(geom_core::Vertex {
+        point: point(1.0, 0.0, 0.0),
+        tolerance: 1e-6,
+    });
+    open_chain
+        .curves
+        .push(line(point(0.0, 0.0, 0.0), point(1.0, 0.0, 0.0)));
+    open_chain.edges.push(geom_core::Edge {
+        curve: 0,
+        vertex_start: Some(0),
+        vertex_end: Some(1),
+        tolerance: 1e-6,
+        domain: None,
+    });
+    open_chain.trims.push(geom_core::Trim {
+        curve_2d: None,
+        curve_3d: Some(0),
+        edge: Some(0),
+        reversed: false,
+        tolerance: 1e-6,
+        start: None,
+        end: None,
+    });
+    open_chain.loops.push(geom_core::Loop {
+        kind: geom_core::LoopKind::Outer,
+        trims: vec![0],
+    });
+    open_chain.faces.push(geom_core::Face {
+        surface: 0,
+        loops: vec![0],
+        reversed: false,
+    });
+    assert_eq!(
+        error_code(cap_boundaries(&open_chain, CapOptions::default())),
+        "cap.boundary"
+    );
 }

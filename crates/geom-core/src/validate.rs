@@ -1473,7 +1473,10 @@ mod tests {
 
     #[test]
     fn valid_square_passes() {
-        assert!(square_brep().validate().is_ok());
+        let brep = square_brep();
+        assert_eq!(brep.validate(), Ok(()));
+        assert_eq!(brep.counts().faces, 1);
+        assert_eq!(brep.counts().trims, 4);
     }
 
     #[test]
@@ -1859,7 +1862,9 @@ mod tests {
     fn face_attributes_parallel_table_is_validated() {
         let mut brep = square_brep();
         brep.ensure_face_attributes();
-        assert!(brep.validate().is_ok(), "补齐后的平行表应通过校验");
+        assert_eq!(brep.face_attributes.len(), brep.faces.len());
+        assert_eq!(brep.face_natural_domain(0), None);
+        assert_eq!(brep.validate(), Ok(()));
 
         // 长度不一致。
         brep.face_attributes.push(Default::default());
@@ -2065,11 +2070,10 @@ mod tests {
         brep.edges[0].curve = nurbs_index;
         brep.edges[0].domain = Some([1.0, 0.0]);
         brep.trims[0].curve_3d = Some(nurbs_index);
-        assert!(
-            brep.validate().is_ok(),
-            "递减域应合法：{:?}",
-            brep.validate().unwrap_err()
-        );
+        assert!(brep.edges[0].reversed_relative_to_curve());
+        assert_eq!(brep.trim_start_point(0), Some(Point3::new(0.0, 0.0, 0.0)));
+        assert_eq!(brep.trim_end_point(0), Some(Point3::new(1.0, 0.0, 0.0)));
+        assert_eq!(brep.validate(), Ok(()));
     }
 
     #[test]
@@ -2495,7 +2499,7 @@ mod tests {
         // 合法的 clamped 端点重数 = degree + 1 = 2 必须通过。
         let mut brep = square_brep();
         brep.curves.push(Curve::Nurbs(nurbs_curve()));
-        assert!(brep.validate().is_ok());
+        assert_eq!(brep.validate(), Ok(()));
     }
 
     #[test]
@@ -2521,7 +2525,7 @@ mod tests {
         // 合法（clamped 端点重数 = 2 = degree + 1）曲面必须通过。
         let mut brep = square_brep();
         brep.surfaces.push(Surface::Nurbs(nurbs_surface()));
-        assert!(brep.validate().is_ok());
+        assert_eq!(brep.validate(), Ok(()));
     }
 
     #[test]
@@ -2890,7 +2894,7 @@ mod tests {
         surface.weights = vec![vec![1.0, 1.0], vec![1.0, 1.0]];
         let mut brep = square_brep();
         brep.surfaces.push(Surface::Nurbs(surface));
-        assert!(brep.validate().is_ok());
+        assert_eq!(brep.validate(), Ok(()));
     }
 
     fn mixed_corruption_for_order() -> Brep {

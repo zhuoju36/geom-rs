@@ -35,3 +35,6 @@ jobs:
 
       - name: Test
         run: cargo test --workspace
+
+      - name: Corpus audit
+        run: node tests/corpus/runners/audit.mjs

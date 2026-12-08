@@ -8,6 +8,7 @@
 //! 只保留一个测试：计数分配器是进程级全局状态，多个测试并行会互相污染。
 
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use geom_core::math::Point3;
@@ -18,9 +19,15 @@ struct CountingAllocator;
 
 static ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
 
+std::thread_local! {
+    static COUNT_ENABLED: Cell<bool> = const { Cell::new(false) };
+}
+
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        if COUNT_ENABLED.try_with(Cell::get).unwrap_or(false) {
+            ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        }
         unsafe { System.alloc(layout) }
     }
 
@@ -29,7 +36,9 @@ unsafe impl GlobalAlloc for CountingAllocator {
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        if COUNT_ENABLED.try_with(Cell::get).unwrap_or(false) {
+            ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        }
         unsafe { System.realloc(ptr, layout, new_size) }
     }
 }
@@ -91,6 +100,14 @@ fn large_grid_surface(rational: bool) -> NurbsSurface {
     }
 }
 
+struct CountGuard;
+
+impl Drop for CountGuard {
+    fn drop(&mut self) {
+        COUNT_ENABLED.with(|flag| flag.set(false));
+    }
+}
+
 fn assert_no_allocation(surface: &Surface, iterations: u64) {
     // 预热：把线程局部/惰性初始化排除在测量之外。
     for step in 0..16 {
@@ -99,12 +116,15 @@ fn assert_no_allocation(surface: &Surface, iterations: u64) {
         let _ = surface_derivatives(surface, u, 0.5).expect("derivatives");
     }
     let before = allocations();
+    COUNT_ENABLED.with(|flag| flag.set(true));
+    let guard = CountGuard;
     for step in 0..iterations {
         let u = (step % 97) as f64 / 97.0;
         let v = (step % 7) as f64 / 7.0;
         std::hint::black_box(evaluate_surface(surface, u, v).expect("evaluate"));
         std::hint::black_box(surface_derivatives(surface, u, v).expect("derivatives"));
     }
+    drop(guard);
     let allocated = allocations() - before;
     assert_eq!(
         allocated, 0,

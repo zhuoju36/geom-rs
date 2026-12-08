@@ -42,6 +42,112 @@ pub(crate) fn assert_close(actual: f64, expected: f64, tolerance: f64, label: &s
     );
 }
 
+/// 断言闭合水密实体：
+/// - `Brep::validate()` 通过
+/// - `flags.closed && flags.solid`
+/// - 非空 `shells` 且每个 shell 均为 `closed`
+/// - `geom-adv::naked_edge_count == 0` 且 `geom-ops::naked_edges` 为空
+/// - `vertices` 表无未被引用的死顶点（若已填充）
+/// - 体积为有限正数
+pub(crate) fn assert_watertight_solid(brep: &Brep) {
+    brep.validate()
+        .unwrap_or_else(|errors| panic!("Brep::validate 失败：{errors}"));
+    assert!(
+        brep.flags.closed && brep.flags.solid,
+        "flags.closed={} flags.solid={} 必须均为 true",
+        brep.flags.closed,
+        brep.flags.solid
+    );
+    assert!(!brep.shells.is_empty(), "闭合实体至少需要 1 个 shell");
+    assert!(
+        brep.shells.iter().all(|shell| shell.closed),
+        "闭合实体的所有 shell 必须 closed=true"
+    );
+    assert_eq!(
+        crate::naked_edge_count(brep),
+        0,
+        "naked_edge_count 必须为 0"
+    );
+    assert!(
+        geom_ops::naked_edges(brep).is_empty(),
+        "geom_ops::naked_edges 必须为空"
+    );
+    if !brep.vertices.is_empty() {
+        let mut referenced = vec![false; brep.vertices.len()];
+        for edge in &brep.edges {
+            if let Some(start) = edge.vertex_start {
+                referenced[start] = true;
+            }
+            if let Some(end) = edge.vertex_end {
+                referenced[end] = true;
+            }
+        }
+        assert!(
+            referenced.iter().all(|used| *used),
+            "vertices 表不应包含未被引用的死顶点"
+        );
+    }
+    let all_planes = brep.faces.iter().all(|face| {
+        matches!(
+            brep.surfaces.get(face.surface),
+            Some(geom_core::Surface::Plane(_))
+        )
+    });
+    let all_have_domains = (0..brep.faces.len()).all(|index| {
+        matches!(
+            brep.surfaces.get(brep.faces[index].surface),
+            Some(geom_core::Surface::Plane(_))
+        ) || brep.face_natural_domain(index).is_some()
+    });
+    let volume = if all_planes {
+        geom_ops::solid_volume(brep, 1e-7).map_err(|error| error.to_string())
+    } else if all_have_domains {
+        crate::solid_volume_analytic(brep, 1e-7).map_err(|error| error.to_string())
+    } else {
+        crate::boolean_curved::trimmed_solid_volume(brep, 1e-7)
+            .map_err(|error| error.to_string())
+            .or_else(|_| geom_ops::solid_volume(brep, 1e-6).map_err(|error| error.to_string()))
+    }
+    .unwrap_or_else(|error| panic!("实体体积求值失败：{error}"));
+    assert!(
+        volume.is_finite() && volume > 0.0,
+        "实体体积必须为有限正数，实际 {volume}"
+    );
+}
+
+/// 断言流形闭合实体的水密性与 Euler-Poincaré 特征：
+/// `V - E + F - H == 2 * (S - G)`（其中 `H = loops.len() - faces.len()` 为内环数；
+/// 无内环时退化为 `V - E + F == 2 * (S - G)`）。
+///
+/// 仅当 `vertices`/`edges` 完整填充时检查（本 crate 装配器都会填充；若未来某路径
+/// 省略顶点表则显式报错避免静默跳过）。
+pub(crate) fn assert_euler_solid(brep: &Brep, genus: isize) {
+    assert_watertight_solid(brep);
+    assert!(
+        !brep.vertices.is_empty() && !brep.edges.is_empty(),
+        "Euler 检查要求 vertices/edges 已填充（V={}, E={}）",
+        brep.vertices.len(),
+        brep.edges.len()
+    );
+    assert!(
+        brep.edges
+            .iter()
+            .all(|edge| edge.vertex_start.is_some() && edge.vertex_end.is_some()),
+        "Euler 检查要求每条边都绑定起止顶点"
+    );
+    let v = brep.vertices.len() as isize;
+    let e = brep.edges.len() as isize;
+    let f = brep.faces.len() as isize;
+    let holes = (brep.loops.len() as isize) - f;
+    let s = brep.shells.len() as isize;
+    let lhs = v - e + f - holes;
+    let rhs = 2 * (s - genus);
+    assert_eq!(
+        lhs, rhs,
+        "Euler-Poincaré 不满足：V({v}) - E({e}) + F({f}) - H({holes}) = {lhs} != 2*(S({s}) - G({genus})) = {rhs}"
+    );
+}
+
 /// 在 Brep 中按端点（无序）查找边索引。
 pub(crate) fn find_edge(brep: &Brep, first: Point3, second: Point3) -> usize {
     for (index, edge) in brep.edges.iter().enumerate() {

@@ -160,6 +160,36 @@ mod tests {
             "edges":[],"vertices":[]
         }}"#;
         let document = BrepDocument::from_json_str(text).unwrap();
-        assert!(document.validate().is_ok());
+        assert_eq!(document.format(), FORMAT);
+        assert_eq!(document.version(), VERSION);
+        assert_eq!(document.brep().counts(), crate::brep::BrepCounts::default());
+        assert_eq!(document.validate(), Ok(()));
+    }
+
+    #[test]
+    fn value_pretty_mutators_and_from_conversion() {
+        let mut brep = Brep::new(1e-5);
+        brep.vertices
+            .push(crate::brep::vertex(crate::math::Point3::ORIGIN));
+        let mut document = BrepDocument::from(brep);
+        assert_eq!(document.brep().tolerance, 1e-5);
+        assert_eq!(document.brep().vertices.len(), 1);
+
+        document.brep_mut().tolerance = 1e-4;
+        let value = document.to_json_value().unwrap();
+        assert_eq!(value["format"], FORMAT);
+        assert_eq!(value["version"], VERSION);
+        assert_eq!(value["brep"]["tolerance"], 1e-4);
+
+        let from_value = BrepDocument::from_json_value(value).unwrap();
+        assert_eq!(from_value, document);
+
+        let pretty = document.to_json_pretty().unwrap();
+        assert!(pretty.contains('\n'));
+        assert_eq!(BrepDocument::from_json_str(&pretty).unwrap(), document);
+
+        let extracted = document.into_brep();
+        assert_eq!(extracted.tolerance, 1e-4);
+        assert_eq!(extracted.vertices.len(), 1);
     }
 }

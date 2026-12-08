@@ -497,7 +497,9 @@ fn uv_line(u0: f64, v0: f64, u1: f64, v1: f64) -> geom_core::curve::Curve {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{assert_close, error_code, find_edge, point, unit_box_brep};
+    use crate::test_support::{
+        assert_close, assert_euler_solid, error_code, find_edge, point, unit_box_brep,
+    };
 
     #[test]
     fn variable_fillet_rejects_bad_arguments() {
@@ -626,8 +628,7 @@ mod tests {
         let result =
             fillet_edges_variable(&brep, &[edge], r0, r1, &VariableFilletOptions::default())
                 .expect("单边变半径圆角");
-        result.validate().expect("Brep 校验");
-        assert_eq!(crate::naked_edge_count(&result), 0, "必须水密");
+        assert_euler_solid(&result, 0);
         assert_eq!(
             result
                 .surfaces
@@ -671,6 +672,7 @@ mod tests {
         let result =
             fillet_edges_variable(&brep, &[edge], 0.1, 0.3, &VariableFilletOptions::default())
                 .expect("变半径圆角");
+        assert_euler_solid(&result, 0);
         let input_start = brep.vertices[brep.edges[edge].vertex_start.expect("起点")].point;
         let input_end = brep.vertices[brep.edges[edge].vertex_end.expect("终点")].point;
         // 输入边方向可能相反：radius_at_start 作用在 vertex_start 的几何端。
@@ -715,11 +717,16 @@ mod tests {
         )
         .expect("定半径走变半径入口");
         let fixed = crate::fillet::fillet_edges(&brep, &[edge], radius).expect("定半径");
+        assert_euler_solid(&variable, 0);
+        assert_euler_solid(&fixed, 0);
         let variable_volume = geom_ops::solid_volume(&variable, 1e-10).expect("体积");
         let fixed_volume = geom_ops::solid_volume(&fixed, 1e-10).expect("体积");
         assert_close(variable_volume, fixed_volume, 1e-9, "定半径等价体积");
         let expected = 1.0 - (radius * radius - PI * radius * radius / 4.0);
         assert_close(variable_volume, expected, 1e-9, "解析体积");
+        let variable_area = geom_ops::solid_area(&variable, 1e-10).expect("面积");
+        let fixed_area = geom_ops::solid_area(&fixed, 1e-10).expect("面积");
+        assert_close(variable_area, fixed_area, 1e-9, "定半径等价面积");
     }
 
     #[test]
@@ -748,5 +755,157 @@ mod tests {
             )),
             "fillet.concave-unsupported"
         );
+    }
+
+    #[test]
+    fn variable_fillet_rejects_duplicate_oob_and_coplanar_edges() {
+        use crate::planar::{PlanarFace, PlanarSolid};
+        use geom_core::surface::PlaneSurface;
+
+        let brep = unit_box_brep();
+        let edge = find_edge(&brep, point(1.0, 1.0, 0.0), point(1.0, 1.0, 1.0));
+        assert_eq!(
+            error_code(fillet_edges_variable(
+                &brep,
+                &[edge, edge],
+                0.1,
+                0.2,
+                &VariableFilletOptions::default()
+            )),
+            "fillet.duplicate-edge"
+        );
+        assert_eq!(
+            error_code(fillet_edges_variable(
+                &brep,
+                &[brep.edges.len()],
+                0.1,
+                0.2,
+                &VariableFilletOptions::default()
+            )),
+            "fillet.edge-index"
+        );
+
+        // 构造一个把 x=1 侧面从 z=0.5 切成两张共面矩形的闭合盒子，测试 fillet.coplanar。
+        let face = |normal: Vec3, points: Vec<Point3>| {
+            PlanarFace::new(
+                PlaneSurface {
+                    origin: points[0],
+                    normal,
+                    x_axis: if normal.z.abs() < 0.9 {
+                        Vec3::Z
+                    } else {
+                        Vec3::X
+                    },
+                },
+                points,
+            )
+            .expect("共面盒面片")
+        };
+        let split_box = PlanarSolid::new(vec![
+            face(
+                -Vec3::Z,
+                vec![
+                    point(0.0, 0.0, 0.0),
+                    point(0.0, 1.0, 0.0),
+                    point(1.0, 1.0, 0.0),
+                    point(1.0, 0.0, 0.0),
+                ],
+            ),
+            face(
+                Vec3::Z,
+                vec![
+                    point(0.0, 0.0, 1.0),
+                    point(1.0, 0.0, 1.0),
+                    point(1.0, 1.0, 1.0),
+                    point(0.0, 1.0, 1.0),
+                ],
+            ),
+            face(
+                -Vec3::X,
+                vec![
+                    point(0.0, 0.0, 0.0),
+                    point(0.0, 0.0, 1.0),
+                    point(0.0, 1.0, 1.0),
+                    point(0.0, 1.0, 0.0),
+                ],
+            ),
+            face(
+                -Vec3::Y,
+                vec![
+                    point(0.0, 0.0, 0.0),
+                    point(1.0, 0.0, 0.0),
+                    point(1.0, 0.0, 0.5),
+                    point(1.0, 0.0, 1.0),
+                    point(0.0, 0.0, 1.0),
+                ],
+            ),
+            face(
+                Vec3::Y,
+                vec![
+                    point(0.0, 1.0, 0.0),
+                    point(0.0, 1.0, 1.0),
+                    point(1.0, 1.0, 1.0),
+                    point(1.0, 1.0, 0.5),
+                    point(1.0, 1.0, 0.0),
+                ],
+            ),
+            face(
+                Vec3::X,
+                vec![
+                    point(1.0, 0.0, 0.0),
+                    point(1.0, 1.0, 0.0),
+                    point(1.0, 1.0, 0.5),
+                    point(1.0, 0.0, 0.5),
+                ],
+            ),
+            face(
+                Vec3::X,
+                vec![
+                    point(1.0, 0.0, 0.5),
+                    point(1.0, 1.0, 0.5),
+                    point(1.0, 1.0, 1.0),
+                    point(1.0, 0.0, 1.0),
+                ],
+            ),
+        ])
+        .expect("共面分段盒子")
+        .to_brep()
+        .expect("共面分段盒子 Brep");
+        let coplanar_edge = find_edge(&split_box, point(1.0, 0.0, 0.5), point(1.0, 1.0, 0.5));
+        assert_eq!(
+            error_code(fillet_edges_variable(
+                &split_box,
+                &[coplanar_edge],
+                0.05,
+                0.15,
+                &VariableFilletOptions::default()
+            )),
+            "fillet.coplanar"
+        );
+    }
+
+    #[test]
+    fn variable_fillet_multi_edge_matches_analytic() {
+        use std::f64::consts::PI;
+        let brep = unit_box_brep();
+        let e0 = find_edge(&brep, point(0.0, 0.0, 0.0), point(0.0, 0.0, 1.0));
+        let e1 = find_edge(&brep, point(1.0, 1.0, 0.0), point(1.0, 1.0, 1.0));
+        let (r0, r1) = (0.1_f64, 0.25_f64);
+        let result =
+            fillet_edges_variable(&brep, &[e0, e1], r0, r1, &VariableFilletOptions::default())
+                .expect("两条对边变半径圆角");
+        assert_euler_solid(&result, 0);
+        assert_eq!(
+            result
+                .surfaces
+                .iter()
+                .filter(|surface| surface.kind() == "nurbs")
+                .count(),
+            2
+        );
+        let integral_r2 = (r0 * r0 + r0 * r1 + r1 * r1) / 3.0;
+        let expected_volume = 1.0 - 2.0 * (1.0 - PI / 4.0) * integral_r2;
+        let volume = geom_ops::solid_volume(&result, 1e-10).expect("体积");
+        assert_close(volume, expected_volume, 1e-9, "多边变半径体积");
     }
 }

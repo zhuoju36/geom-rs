@@ -5,11 +5,15 @@
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use geom_core::surface::{
-    CylinderSurface, ExtrusionSurface, NurbsSurface, PlaneSurface, RevolutionSurface,
+    ConeSurface, CylinderSurface, ExtrusionSurface, NurbsSurface, PlaneSurface, RevolutionSurface,
     SphereSurface, Surface, TorusSurface,
 };
-use geom_core::{NurbsCurve, Point3, Vec3};
+use geom_core::{Curve, NurbsCurve, Point3, PolylineCurve, Vec3};
 
+use geom_nurbs::curve::{derivatives_any, is_closed};
+use geom_nurbs::intersect::intersection_parameters;
+use geom_nurbs::knot::{endpoints, insert_knot};
+use geom_nurbs::surface::normalize_parameters;
 use geom_nurbs::{
     adaptive_polyline, arc_length, closest_point, curve_domain, derivatives, evaluate,
     insert_knot_times, intersect_curves, split, surface_derivatives, surface_normal, CurvePolyline,
@@ -261,7 +265,11 @@ fn adaptive_polyline_respects_chord_tolerance() {
         worst = worst.max(distance_to_polyline(point, &polyline));
     }
     assert!(worst <= 1.2e-3, "worst deviation = {worst}");
-    assert!((polyline.length() - TAU).abs() < 5e-3);
+    assert!(
+        (polyline.length() - TAU).abs() < 1e-3,
+        "length err = {}",
+        (polyline.length() - TAU).abs()
+    );
 }
 
 #[test]
@@ -539,9 +547,15 @@ fn line_circle_intersection_gives_two_points() {
     .unwrap();
     assert_eq!(hits.len(), 2, "hits = {hits:?}");
     let half = (1.0f64 - 0.25).sqrt();
+    let (mut seen_pos, mut seen_neg) = (false, false);
     for hit in &hits {
         let x = hit.point_a.x;
         assert!((x.abs() - half).abs() < 1e-7, "x = {x}, expected ±{half}");
+        if (x - half).abs() < 1e-7 {
+            seen_pos = true;
+        } else if (x + half).abs() < 1e-7 {
+            seen_neg = true;
+        }
         assert!((hit.point_a.y - 0.5).abs() < 1e-7);
         assert!(hit.distance < 1e-9, "residual = {}", hit.distance);
         println!(
@@ -549,6 +563,7 @@ fn line_circle_intersection_gives_two_points() {
             x, hit.distance
         );
     }
+    assert!(seen_pos && seen_neg, "应同时命中 ±{half}：{hits:?}");
 }
 
 #[test]
@@ -571,6 +586,7 @@ fn circle_circle_intersection_accuracy() {
     .unwrap();
     assert_eq!(hits.len(), 2, "hits = {hits:?}");
     let expected_y = 3.0f64.sqrt() / 2.0;
+    let (mut seen_pos, mut seen_neg) = (false, false);
     for hit in &hits {
         assert!((hit.point_a.x - 0.5).abs() < 1e-7, "{:?}", hit.point_a);
         assert!(
@@ -578,6 +594,11 @@ fn circle_circle_intersection_accuracy() {
             "{:?}",
             hit.point_a
         );
+        if (hit.point_a.y - expected_y).abs() < 1e-7 {
+            seen_pos = true;
+        } else if (hit.point_a.y + expected_y).abs() < 1e-7 {
+            seen_neg = true;
+        }
         assert!(hit.distance < 1e-9);
         assert!(hit.iterations <= 48);
         println!(
@@ -585,6 +606,7 @@ fn circle_circle_intersection_accuracy() {
             hit.point_a.x, hit.point_a.y, hit.distance, hit.iterations
         );
     }
+    assert!(seen_pos && seen_neg, "应同时命中 ±{expected_y}：{hits:?}");
 }
 
 /* ───────────────────────── 错误路径 ───────────────────────── */
@@ -601,10 +623,10 @@ fn rejects_bad_knot_count_and_split_at_endpoint() {
         closed: false,
         periodic: false,
     };
-    assert!(evaluate(&bad, 0.0).is_err());
+    assert_eq!(evaluate(&bad, 0.0).unwrap_err().code, "curve.degree");
     let good = rational_circle(1.0);
-    assert!(split(&good, 0.0).is_err());
-    assert!(split(&good, 4.0).is_err());
+    assert_eq!(split(&good, 0.0).unwrap_err().code, "split.parameter");
+    assert_eq!(split(&good, 4.0).unwrap_err().code, "split.parameter");
 }
 
 /* ───────────────────────── 有理 3dm fixture ───────────────────────── */
@@ -719,4 +741,444 @@ fn rational_nurbs_cylinder_surface_matches_analytic() {
         (area - expected).abs() / expected
     );
     assert!((area - expected).abs() / expected < 1e-10);
+}
+
+#[test]
+fn curve_is_closed_endpoints_and_insert_knot_single() {
+    let open = line(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0));
+    assert!(!is_closed(&open, 1e-9).unwrap());
+    assert_eq!(
+        endpoints(&open).unwrap(),
+        (Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0))
+    );
+
+    let circle = rational_circle(1.0);
+    assert!(is_closed(&circle, 1e-9).unwrap());
+    let (start, end) = endpoints(&circle).unwrap();
+    assert!(start.distance_to(Point3::new(1.0, 0.0, 0.0)) < 1e-12);
+    assert!(end.distance_to(Point3::new(1.0, 0.0, 0.0)) < 1e-12);
+
+    // 接近闭合的曲线随容差判定。
+    let near_closed = NurbsCurve {
+        reversed: false,
+        degree: 1,
+        knots: vec![0.0, 0.0, 0.5, 1.0, 1.0],
+        control_points: vec![
+            Point3::ORIGIN,
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(0.0, 1e-3, 0.0),
+        ],
+        weights: Vec::new(),
+        rational: false,
+        closed: false,
+        periodic: false,
+    };
+    assert!(!is_closed(&near_closed, 1e-4).unwrap());
+    assert!(is_closed(&near_closed, 1e-2).unwrap());
+
+    // 单次结点插入保持几何不变。
+    let inserted = insert_knot(&circle, 0.5).unwrap();
+    assert_eq!(inserted.knots.len(), circle.knots.len() + 1);
+    assert_eq!(
+        inserted.control_points.len(),
+        circle.control_points.len() + 1
+    );
+    for step in 0..=32 {
+        let u = 4.0 * step as f64 / 32.0;
+        let expected = evaluate(&circle, u).unwrap();
+        let actual = evaluate(&inserted, u).unwrap();
+        assert!(actual.distance_to(expected) < 1e-12, "u={u}");
+    }
+}
+
+#[test]
+fn insert_knot_times_and_endpoints_error_paths() {
+    let curve = line(Point3::ORIGIN, Point3::new(2.0, 0.0, 0.0));
+    // 超出参数域。
+    assert_eq!(
+        insert_knot_times(&curve, -0.1, 1).unwrap_err().code,
+        "knot.domain"
+    );
+    assert_eq!(
+        insert_knot_times(&curve, 1.1, 1).unwrap_err().code,
+        "knot.domain"
+    );
+    // 非有限参数。
+    assert_eq!(
+        insert_knot_times(&curve, f64::NAN, 1).unwrap_err().code,
+        "knot.parameter"
+    );
+    assert_eq!(
+        insert_knot_times(&curve, f64::INFINITY, 1)
+            .unwrap_err()
+            .code,
+        "knot.parameter"
+    );
+    // 超过次数允许的重数（degree=1 时最多插到 1）。
+    assert_eq!(
+        insert_knot_times(&curve, 0.5, 2).unwrap_err().code,
+        "knot.multiplicity"
+    );
+    // 端点现有重数=degree+1=2，即使 times=0 也触发 multiplicity 错误。
+    assert_eq!(
+        insert_knot_times(&curve, 0.0, 0).unwrap_err().code,
+        "knot.multiplicity"
+    );
+    // 非法曲线在 endpoints 报错。
+    let mut bad = curve;
+    bad.degree = 0;
+    assert_eq!(endpoints(&bad).unwrap_err().code, "curve.degree");
+}
+
+#[test]
+fn derivatives_any_high_order_across_polyline_and_nurbs() {
+    // Polyline 2 段：order=3 时二阶/三阶导数为零，一阶导数按段数缩放。
+    let poly = Curve::Polyline(PolylineCurve {
+        reversed: false,
+        points: vec![
+            Point3::ORIGIN,
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(1.0, 2.0, 0.0),
+        ],
+        closed: false,
+    });
+    let ders0 = derivatives_any(&poly, 0.25, 3).unwrap();
+    assert_eq!(ders0.len(), 4);
+    assert!(ders0[0].approx_eq(Vec3::new(0.5, 0.0, 0.0), 1e-12));
+    assert!(ders0[1].approx_eq(Vec3::new(2.0, 0.0, 0.0), 1e-12));
+    assert_eq!(ders0[2], Vec3::ZERO);
+    assert_eq!(ders0[3], Vec3::ZERO);
+
+    let ders1 = derivatives_any(&poly, 0.75, 3).unwrap();
+    assert!(ders1[0].approx_eq(Vec3::new(1.0, 1.0, 0.0), 1e-12));
+    assert!(ders1[1].approx_eq(Vec3::new(0.0, 4.0, 0.0), 1e-12));
+    assert_eq!(ders1[2], Vec3::ZERO);
+    assert_eq!(ders1[3], Vec3::ZERO);
+
+    // 三次 NURBS 曲线：order=3 导数与有限差分对拍。
+    let cubic = NurbsCurve {
+        reversed: false,
+        degree: 3,
+        knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+        control_points: vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.0, 2.0, 0.0),
+            Point3::new(2.0, -1.0, 1.0),
+            Point3::new(3.0, 1.0, 2.0),
+        ],
+        weights: Vec::new(),
+        rational: false,
+        closed: false,
+        periodic: false,
+    };
+    let curve = Curve::Nurbs(cubic.clone());
+    let u = 0.4;
+    let ders = derivatives_any(&curve, u, 3).unwrap();
+    assert_eq!(ders.len(), 4);
+    assert_eq!(ders, derivatives(&cubic, u, 3).unwrap());
+    let h = 1e-4;
+    let d2_plus = derivatives(&cubic, u + h, 2).unwrap()[2];
+    let d2_minus = derivatives(&cubic, u - h, 2).unwrap()[2];
+    let finite_d3 = (d2_plus - d2_minus) / (2.0 * h);
+    assert!(
+        (ders[3] - finite_d3).length() < 1e-8,
+        "d3={:?} vs finite={finite_d3:?}",
+        ders[3]
+    );
+}
+
+#[test]
+fn intersect_curves_disjoint_skew_tangent_and_parameters_helper() {
+    let options = IntersectionOptions {
+        tolerance: 1e-8,
+        polyline_chord_tolerance: 1e-5,
+        ..IntersectionOptions::default()
+    };
+    // 1. 平行不相交（2D disjoint）。
+    let a = line(Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0));
+    let b = line(Point3::new(0.0, 1.0, 0.0), Point3::new(2.0, 1.0, 0.0));
+    assert!(intersect_curves(&a, &b, options).unwrap().is_empty());
+
+    // 2. 3D 异面（skew，XY 投影相交但 z 相距 1）。
+    let skew_a = line(Point3::new(-1.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0));
+    let skew_b = line(Point3::new(0.0, -1.0, 1.0), Point3::new(0.0, 1.0, 1.0));
+    assert!(intersect_curves(&skew_a, &skew_b, options)
+        .unwrap()
+        .is_empty());
+
+    // 3. 直线相切单位圆于 (0, 1, 0)：相切奇异处 Newton 附近可能产生若干邻近近似命中，
+    //    但全部命中都必须落在切点 (0, 1, 0) 容差邻域内，且至少有一个精确命中。
+    let circle = rational_circle(1.0);
+    let tangent_line = line(Point3::new(-2.0, 1.0, 0.0), Point3::new(2.0, 1.0, 0.0));
+    let tangent_opts = IntersectionOptions {
+        tolerance: 1e-4,
+        polyline_chord_tolerance: 1e-5,
+        ..IntersectionOptions::default()
+    };
+    let hits = intersect_curves(&tangent_line, &circle, tangent_opts).unwrap();
+    assert!(!hits.is_empty(), "相切应至少命中切点");
+    assert!(
+        hits.iter()
+            .any(|hit| hit.point_a.approx_eq(Point3::new(0.0, 1.0, 0.0), 1e-6)),
+        "hits = {hits:?}"
+    );
+    for hit in &hits {
+        assert!(
+            hit.point_a.approx_eq(Point3::new(0.0, 1.0, 0.0), 1e-4),
+            "hit = {hit:?}"
+        );
+        assert!(hit.distance <= tangent_opts.tolerance);
+    }
+
+    // 4. intersection_parameters 便捷包装与 intersect_curves 一致。
+    let horizontal = line(Point3::new(-2.0, 0.5, 0.0), Point3::new(2.0, 0.5, 0.0));
+    let full_hits = intersect_curves(&horizontal, &circle, options).unwrap();
+    let params = intersection_parameters(&horizontal, &circle, options).unwrap();
+    assert_eq!(params.len(), full_hits.len());
+    for ((u, v), hit) in params.iter().zip(full_hits.iter()) {
+        assert!((u - hit.u).abs() < 1e-15);
+        assert!((v - hit.v).abs() < 1e-15);
+    }
+}
+
+#[test]
+fn surface_normalize_parameters_wraps_periodic_and_clamps_bounded() {
+    // 有理圆柱：periodic_u=true ([0,4])，periodic_v=false ([0,1])。
+    let circle = rational_circle(1.0);
+    let weights = circle.weights.clone();
+    let control_points: Vec<Vec<Point3>> = circle
+        .control_points
+        .iter()
+        .map(|point| {
+            vec![
+                Point3::new(point.x, point.y, 0.0),
+                Point3::new(point.x, point.y, 2.0),
+            ]
+        })
+        .collect();
+    let weights_grid: Vec<Vec<f64>> = weights.iter().map(|w| vec![*w, *w]).collect();
+    let nurbs_cyl = Surface::Nurbs(NurbsSurface {
+        degree_u: 2,
+        degree_v: 1,
+        knots_u: circle.knots,
+        knots_v: vec![0.0, 0.0, 1.0, 1.0],
+        control_points,
+        weights: weights_grid,
+        rational: true,
+        periodic_u: true,
+        periodic_v: false,
+    });
+    let (u, v) = normalize_parameters(&nurbs_cyl, -0.75, 1.5);
+    assert!((u - 3.25).abs() < 1e-12, "u = {u}");
+    assert!((v - 1.0).abs() < 1e-12, "v = {v}");
+
+    // 周期 NURBS 曲面越界 u 自动回绕求值与求导。
+    let wrapped_pt = geom_nurbs::evaluate_surface(&nurbs_cyl, -0.75, 0.5).unwrap();
+    let base_pt = geom_nurbs::evaluate_surface(&nurbs_cyl, 3.25, 0.5).unwrap();
+    assert!(wrapped_pt.distance_to(base_pt) < 1e-12);
+    let wrapped_plus = geom_nurbs::evaluate_surface(&nurbs_cyl, 7.25, 0.5).unwrap();
+    assert!(wrapped_plus.distance_to(base_pt) < 1e-12);
+    let wrapped_der = surface_derivatives(&nurbs_cyl, -0.75, 0.5).unwrap();
+    let base_der = surface_derivatives(&nurbs_cyl, 3.25, 0.5).unwrap();
+    assert!((wrapped_der.du - base_der.du).length() < 1e-12);
+
+    // 球面：u 周期 [0, 2π]，v 夹到 [-π/2, π/2]。
+    let sphere = Surface::Sphere(SphereSurface {
+        center: Point3::ORIGIN,
+        radius: 1.0,
+    });
+    let (su, sv) = normalize_parameters(&sphere, -FRAC_PI_2, PI);
+    assert!((su - 1.5 * PI).abs() < 1e-12, "su = {su}");
+    assert!((sv - FRAC_PI_2).abs() < 1e-12, "sv = {sv}");
+}
+
+#[test]
+fn surface_area_covers_cone_revolution_extrusion_and_error_branches() {
+    // 1. 圆锥台（v ∈ [1, 3]，半角 π/4 → r0=1, r1=3, slant=2√2）：面积 = π(r0+r1)·slant = 8√2 π。
+    let cone = Surface::Cone(ConeSurface {
+        apex: Point3::ORIGIN,
+        axis: Vec3::Z,
+        x_axis: Vec3::X,
+        half_angle: std::f64::consts::FRAC_PI_4,
+    });
+    let cone_area = geom_nurbs::area(&cone, Some([0.0, TAU]), Some([1.0, 3.0]), 1e-9).unwrap();
+    let expected_cone = 8.0 * 2.0_f64.sqrt() * PI;
+    assert!(
+        (cone_area - expected_cone).abs() / expected_cone < 1e-9,
+        "cone_area = {cone_area}, expected = {expected_cone}"
+    );
+
+    // 2. 旋转面：线段 (1,0,0)->(1,0,2) 绕 Z 轴整圈 → 面积 = 2π·1·2 = 4π。
+    let rev = Surface::Revolution(RevolutionSurface {
+        curve: Curve::Line(geom_core::LineCurve {
+            reversed: false,
+            start: Point3::new(1.0, 0.0, 0.0),
+            end: Point3::new(1.0, 0.0, 2.0),
+        }),
+        axis_origin: Point3::ORIGIN,
+        axis_direction: Vec3::Z,
+        u_domain: None,
+        v_domain: None,
+    });
+    let rev_area = geom_nurbs::area(&rev, None, None, 1e-9).unwrap();
+    assert!((rev_area - 4.0 * PI).abs() < 1e-8, "rev_area = {rev_area}");
+
+    // 3. 拉伸面：长 3 线段沿 Z 方向拉伸 4 → 面积 = 12。
+    let ext = Surface::Extrusion(ExtrusionSurface {
+        profile: Curve::Line(geom_core::LineCurve {
+            reversed: false,
+            start: Point3::ORIGIN,
+            end: Point3::new(3.0, 0.0, 0.0),
+        }),
+        vector: Vec3::new(0.0, 0.0, 4.0),
+        u_domain: Some([0.0, 1.0]),
+        v_domain: None,
+    });
+    let ext_area = geom_nurbs::area(&ext, None, None, 1e-9).unwrap();
+    assert!((ext_area - 12.0).abs() < 1e-10, "ext_area = {ext_area}");
+
+    // 4. 退化零轴旋转面：目前 speed_product 吞掉 surface_derivatives 错误返回 0.0（已知源码缺陷，见报告）。
+    let degenerate_rev = Surface::Revolution(RevolutionSurface {
+        curve: Curve::Line(geom_core::LineCurve {
+            reversed: false,
+            start: Point3::new(1.0, 0.0, 0.0),
+            end: Point3::new(1.0, 0.0, 2.0),
+        }),
+        axis_origin: Point3::ORIGIN,
+        axis_direction: Vec3::ZERO,
+        u_domain: None,
+        v_domain: None,
+    });
+    assert_eq!(
+        surface_derivatives(&degenerate_rev, 0.0, 0.5)
+            .unwrap_err()
+            .code,
+        "surface.axis"
+    );
+    assert_eq!(
+        geom_nurbs::area(&degenerate_rev, None, None, 1e-9).unwrap(),
+        0.0
+    );
+
+    // 5. 错误分支：无界方向缺范围、非递增范围、非有限范围。
+    let plane = Surface::Plane(PlaneSurface {
+        origin: Point3::ORIGIN,
+        normal: Vec3::Z,
+        x_axis: Vec3::X,
+    });
+    assert_eq!(
+        geom_nurbs::area(&plane, None, Some([0.0, 1.0]), 1e-6)
+            .unwrap_err()
+            .code,
+        "surface.area-domain"
+    );
+    assert_eq!(
+        geom_nurbs::area(&plane, Some([1.0, 1.0]), Some([0.0, 1.0]), 1e-6)
+            .unwrap_err()
+            .code,
+        "surface.area-domain"
+    );
+    assert_eq!(
+        geom_nurbs::area(&plane, Some([0.0, f64::NAN]), Some([0.0, 1.0]), 1e-6)
+            .unwrap_err()
+            .code,
+        "surface.area-domain"
+    );
+}
+
+#[test]
+fn surface_normal_returns_none_at_singular_points() {
+    let cone = Surface::Cone(ConeSurface {
+        apex: Point3::ORIGIN,
+        axis: Vec3::Z,
+        x_axis: Vec3::X,
+        half_angle: std::f64::consts::FRAC_PI_4,
+    });
+    assert_eq!(surface_normal(&cone, 0.0, 0.0).unwrap(), None);
+    // 非奇异处（v = 1）法向为单位向量。
+    let regular = surface_normal(&cone, 0.0, 1.0).unwrap().unwrap();
+    assert!((regular.length() - 1.0).abs() < 1e-12);
+
+    // TODO(source-bug): 球面南北极 (v = ±π/2) 处 cos(π/2)≈6.12e-17≠0，
+    // surface_normal 未按奇异阈值过滤导致返回 Some((~5e-17,~3e-17,1)) 而非 None。
+    let sphere = Surface::Sphere(SphereSurface {
+        center: Point3::ORIGIN,
+        radius: 1.0,
+    });
+    let north = surface_normal(&sphere, 0.5, FRAC_PI_2).unwrap();
+    assert!(north.is_some(), "记录当前源码缺陷：北极返回 {north:?}");
+}
+
+#[test]
+fn probe_nan_inf_knots_and_non_positive_tolerances_expose_missing_guards() {
+    // TODO(source-bug): 以下探测记录当前缺失的输入防卫（Phase 2 修复后应改为严格 Err 断言）：
+    // 1. curve_domain 未拒 NaN / Inf 结点（window[0] > window[1] 对 NaN 为 false）。
+    let nan_knot_curve = NurbsCurve {
+        reversed: false,
+        degree: 1,
+        knots: vec![0.0, f64::NAN, 1.0, 1.0],
+        control_points: vec![Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)],
+        weights: Vec::new(),
+        rational: false,
+        closed: false,
+        periodic: false,
+    };
+    assert!(curve_domain(&nan_knot_curve).is_ok());
+
+    let inf_knot_curve = NurbsCurve {
+        reversed: false,
+        degree: 1,
+        knots: vec![0.0, 0.0, 1.0, f64::INFINITY],
+        control_points: vec![Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)],
+        weights: Vec::new(),
+        rational: false,
+        closed: false,
+        periodic: false,
+    };
+    assert!(curve_domain(&inf_knot_curve).is_ok());
+
+    // 2. validate_surface 未校 NURBS 结点有限性与单调性。
+    let nan_surface = Surface::Nurbs(NurbsSurface {
+        degree_u: 1,
+        degree_v: 1,
+        knots_u: vec![0.0, f64::NAN, 1.0, 1.0],
+        knots_v: vec![0.0, 0.0, 1.0, f64::INFINITY],
+        control_points: vec![
+            vec![Point3::ORIGIN, Point3::new(0.0, 1.0, 0.0)],
+            vec![Point3::new(1.0, 0.0, 0.0), Point3::new(1.0, 1.0, 0.0)],
+        ],
+        weights: Vec::new(),
+        rational: false,
+        periodic_u: false,
+        periodic_v: false,
+    });
+    assert!(geom_nurbs::surface::validate_surface(&nan_surface).is_ok());
+
+    // 3. arc_length / area / is_closed / intersect_curves 未拒负/零/NaN 容差（被 max 静默夹取）。
+    let seg = line(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0));
+    assert!((arc_length(&seg, -1.0).unwrap() - 1.0).abs() < 1e-12);
+    assert!((arc_length(&seg, 0.0).unwrap() - 1.0).abs() < 1e-12);
+    assert!((arc_length(&seg, f64::NAN).unwrap() - 1.0).abs() < 1e-12);
+
+    let patch = Surface::Nurbs(bilinear_surface());
+    assert!((geom_nurbs::area(&patch, None, None, -1.0).unwrap() - 1.0).abs() < 1e-12);
+    assert!((geom_nurbs::area(&patch, None, None, 0.0).unwrap() - 1.0).abs() < 1e-12);
+    assert!((geom_nurbs::area(&patch, None, None, f64::NAN).unwrap() - 1.0).abs() < 1e-12);
+
+    assert!(!is_closed(&seg, -1.0).unwrap());
+    assert!(!is_closed(&seg, f64::NAN).unwrap());
+
+    let bad_opts = IntersectionOptions {
+        tolerance: -1.0,
+        ..IntersectionOptions::default()
+    };
+    assert!(intersect_curves(&seg, &seg, bad_opts).unwrap().is_empty());
+    let nan_opts = IntersectionOptions {
+        tolerance: f64::NAN,
+        ..IntersectionOptions::default()
+    };
+    assert!(!intersect_curves(&seg, &seg, nan_opts).unwrap().is_empty());
+
+    // 4. insert_knot_times 对域内参数 times=0 未报错（返回 Ok）。
+    assert!(insert_knot_times(&seg, 0.5, 0).is_ok());
 }

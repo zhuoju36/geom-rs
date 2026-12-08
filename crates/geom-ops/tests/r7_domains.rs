@@ -403,14 +403,29 @@ fn constructed_solids_faces_have_queryable_natural_domains() {
         let domain = face_natural_domain(&extruded, face, 1e-9)
             .unwrap_or_else(|error| panic!("拉伸实体 face {face} 应有自然域：{error}"));
         assert!(domain.is_valid(), "face {face} 自然域非法：{domain:?}");
-        // 域内取中点必须落在曲面上（不伪造域）。
+        // 域内取中点必须落在实体面上（[0,2]×[0,3]×[0,4] 表面，不伪造域）。
         let u = 0.5 * (domain.u[0] + domain.u[1]);
         let v = 0.5 * (domain.v[0] + domain.v[1]);
+        let surface = &extruded.surfaces[extruded.faces[face].surface];
+        let pt = geom_nurbs::evaluate_surface(surface, u, v)
+            .unwrap_or_else(|error| panic!("face {face} 自然域中点求值失败：{error}"));
         assert!(
-            geom_nurbs::evaluate_surface(&extruded.surfaces[extruded.faces[face].surface], u, v)
-                .is_ok(),
-            "face {face} 自然域中点求值失败"
+            pt.x >= -1e-9
+                && pt.x <= 2.0 + 1e-9
+                && pt.y >= -1e-9
+                && pt.y <= 3.0 + 1e-9
+                && pt.z >= -1e-9
+                && pt.z <= 4.0 + 1e-9,
+            "face {face} 中点 {pt:?} 越出实体包围盒"
         );
+        let on_boundary = pt.x.abs() < 1e-9
+            || (pt.x - 2.0).abs() < 1e-9
+            || pt.y.abs() < 1e-9
+            || (pt.y - 3.0).abs() < 1e-9
+            || pt.z.abs() < 1e-9
+            || (pt.z - 4.0).abs() < 1e-9;
+        assert!(on_boundary, "face {face} 中点 {pt:?} 未落在实体表面上");
+        assert!(geom_nurbs::surface_normal(surface, u, v).unwrap().is_some());
     }
 
     let revolved = revolve_solid(&rect_xz(2.0, 5.0), Point3::ORIGIN, Vec3::Z, TAU).unwrap();
@@ -428,6 +443,20 @@ fn constructed_solids_faces_have_queryable_natural_domains() {
         let surface = &revolved.surfaces[revolved.faces[face].surface];
         assert!(surface.periodic().0, "旋转实体 u 应周期");
         assert_eq!(surface.seam().0, Some(0.0), "旋转实体 u 接缝 = 0");
+        let u = 0.5 * (domain.u[0] + domain.u[1]);
+        let v = 0.5 * (domain.v[0] + domain.v[1]);
+        let pt = geom_nurbs::evaluate_surface(surface, u, v).expect("旋转面中点求值");
+        let radial = (pt.x * pt.x + pt.y * pt.y).sqrt();
+        assert!(
+            radial <= 2.0 + 1e-9 && pt.z >= -1e-9 && pt.z <= 5.0 + 1e-9,
+            "旋转面 {face} 中点 {pt:?} 越界"
+        );
+        let on_cylinder_boundary =
+            (radial - 2.0).abs() < 1e-9 || pt.z.abs() < 1e-9 || (pt.z - 5.0).abs() < 1e-9;
+        assert!(
+            on_cylinder_boundary,
+            "旋转面 {face} 中点 {pt:?} (r={radial}) 未落在圆柱表面上"
+        );
     }
 }
 

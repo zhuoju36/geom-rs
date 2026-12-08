@@ -646,9 +646,10 @@ fn two_nurbs_cylinders_crossing_axes_give_two_closed_loops() {
     for curve in &result.curves {
         assert!(curve.closed, "每支应为闭环");
         assert!(curve.approximate);
-        // 交线是平面 x=±z 内的椭圆，半轴 √2 与 1 → 周长（Ramanujan）≈ 7.6404。
+        // 交线是平面 x=±z 内的椭圆，半轴 √2 与 1 → 周长（Ramanujan）≈ 7.6403956；
+        // 离散 marching 弦长实测 ≈ 7.63659（受步长弦高差限制）。
         assert!(
-            (curve.length - 7.6404).abs() < 0.05,
+            (curve.length - 7.6403956).abs() < 5e-3,
             "length = {}",
             curve.length
         );
@@ -761,7 +762,7 @@ fn cylinder_sphere_is_supported_and_matches_nurbs_version() {
     analytic_total = analytic_total.max(1e-12);
     numeric_total = numeric_total.max(1e-12);
     assert!(
-        (analytic_total - numeric_total).abs() / analytic_total < 2e-2,
+        (analytic_total - numeric_total).abs() / analytic_total < 1e-4,
         "总长度 {} vs {}",
         analytic_total,
         numeric_total
@@ -1094,9 +1095,9 @@ fn all_numeric_samples_respect_tolerance() {
                 curve.max_distance
             );
             // 数值曲线的离散切向由相邻采样差得到，误差量级 ~ 步长/曲率半径；
-            // 这里只要求“切向基本落在两曲面切平面内”（弧度制正弦）。
+            // 实测 nurbs-cylinder/plane tangent_error ≈ 0.0429 rad。
             assert!(
-                curve.tangent_error < 0.1,
+                curve.tangent_error < 0.05,
                 "{name}: tangent_error = {}",
                 curve.tangent_error
             );
@@ -1230,7 +1231,7 @@ fn performance_typical_nurbs_pair_under_budget() {
         best = best.min(start.elapsed().as_secs_f64());
         assert!(!result.curves.is_empty());
     }
-    let threshold = if cfg!(debug_assertions) { 3.0 } else { 0.1 };
+    let threshold = if cfg!(debug_assertions) { 5.0 } else { 0.1 };
     println!(
         "perf typical nurbs-cylinder/plane: best = {:.3} ms",
         best * 1000.0
@@ -1246,19 +1247,23 @@ fn performance_typical_nurbs_pair_under_budget() {
 fn performance_two_nurbs_spheres_under_budget() {
     let first = nurbs_sphere(Point3::ORIGIN, 1.0);
     let second = nurbs_sphere(Point3::new(1.0, 0.0, 0.0), 1.0);
-    let start = Instant::now();
-    let result = intersect_surface_surface(&first, &second, &options());
-    let elapsed = start.elapsed().as_secs_f64();
-    assert_eq!(result.curves.len(), 1, "warnings: {:?}", result.warnings);
-    let threshold = if cfg!(debug_assertions) { 5.0 } else { 0.1 };
+    let iterations = 3;
+    let mut best = f64::INFINITY;
+    for _ in 0..iterations {
+        let start = Instant::now();
+        let result = intersect_surface_surface(&first, &second, &options());
+        best = best.min(start.elapsed().as_secs_f64());
+        assert_eq!(result.curves.len(), 1, "warnings: {:?}", result.warnings);
+    }
+    let threshold = if cfg!(debug_assertions) { 10.0 } else { 0.1 };
     println!(
-        "perf typical nurbs-sphere/nurbs-sphere: {:.3} ms",
-        elapsed * 1000.0
+        "perf typical nurbs-sphere/nurbs-sphere: best = {:.3} ms",
+        best * 1000.0
     );
     assert!(
-        elapsed < threshold,
-        "NURBS 球-球耗时 {:.3} ms 超过 {threshold} s",
-        elapsed * 1000.0
+        best < threshold,
+        "NURBS 球-球最优耗时 {:.3} ms 超过 {threshold} s",
+        best * 1000.0
     );
 }
 

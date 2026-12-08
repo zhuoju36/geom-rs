@@ -490,14 +490,28 @@ fn offset_polyline_branches() {
     let outward = offset_curve(&square, OffsetSide::Right, 0.5).unwrap();
     assert!((outward.area_after.unwrap() - 9.0).abs() < 1e-9);
 
-    // 开放折线：面积 None。
+    // 开放折线：面积 None；自动推断法向使外侧两段各延长 0.2（2.0 -> 2.4），指定 +Z 法向时向内缩短（2.0 -> 1.6）。
     let open = polyline(
         vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]],
         false,
     );
     let report = offset_curve(&open, OffsetSide::Left, 0.2).unwrap();
     assert!(report.area_before.is_none());
-    assert!(report.length_after > 0.0);
+    assert!(
+        (report.length_after - 2.4).abs() < 1e-9,
+        "length_after = {}",
+        report.length_after
+    );
+    let explicit_z = OffsetOptions {
+        plane_normal: Some(Vec3::Z),
+        ..OffsetOptions::default()
+    };
+    let report_z = offset_curve_with_options(&open, OffsetSide::Left, 0.2, &explicit_z).unwrap();
+    assert!(
+        (report_z.length_after - 1.6).abs() < 1e-9,
+        "length_after(Z) = {}",
+        report_z.length_after
+    );
 
     // 零长度段。
     let duplicated = polyline(
@@ -559,7 +573,24 @@ fn offset_polycurve_branches() {
     );
     let report = offset_curve(&polycurve, OffsetSide::Left, 0.1).unwrap();
     assert!(matches!(report.curve, Curve::PolyCurve(_)));
-    assert!(report.length_after > 0.0);
+    let expected_polycurve_len = 2.0 + std::f64::consts::FRAC_PI_2 * 1.1;
+    assert!(
+        (report.length_after - expected_polycurve_len).abs() < 1e-9,
+        "length_after = {} vs {expected_polycurve_len}",
+        report.length_after
+    );
+    let explicit_z = OffsetOptions {
+        plane_normal: Some(Vec3::Z),
+        ..OffsetOptions::default()
+    };
+    let report_z =
+        offset_curve_with_options(&polycurve, OffsetSide::Left, 0.1, &explicit_z).unwrap();
+    let expected_inner_len = 2.0 + std::f64::consts::FRAC_PI_2 * 0.9;
+    assert!(
+        (report_z.length_after - expected_inner_len).abs() < 1e-9,
+        "length_after(Z) = {} vs {expected_inner_len}",
+        report_z.length_after
+    );
 
     // 90° 折角逐段偏移后接点分离：显式报 gap，不做“缝合”。
     let corner = Curve::PolyCurve(
@@ -623,11 +654,20 @@ fn offset_nurbs_branches() {
     );
     assert!(report.area_after.is_none(), "开放曲线没有面积");
 
-    // 闭合 NURBS 圆：偏移结果仍是闭合曲线，面积可算。
+    // 闭合 NURBS 圆：偏移结果仍是闭合曲线，面积/周长符合 r=0.9。
     let nurbs_circle = geom_nurbs::to_nurbs(&circle_xy(Point3::ORIGIN, 1.0)).unwrap();
     let report = offset_curve(&Curve::Nurbs(nurbs_circle), OffsetSide::Left, 0.1).unwrap();
-    assert!(report.area_before.is_some());
-    assert!(report.area_after.unwrap() < report.area_before.unwrap());
+    assert!((report.area_before.unwrap() - std::f64::consts::PI).abs() < 1e-4);
+    assert!(
+        (report.area_after.unwrap() - std::f64::consts::PI * 0.81).abs() < 1e-3,
+        "area_after = {:?}",
+        report.area_after
+    );
+    assert!(
+        (report.length_after - std::f64::consts::TAU * 0.9).abs() < 1e-3,
+        "length_after = {}",
+        report.length_after
+    );
 
     // 切向与平面法向平行：无法确定偏移方向。
     let vertical = nurbs_line(Point3::ORIGIN, Point3::new(0.0, 0.0, 1.0));

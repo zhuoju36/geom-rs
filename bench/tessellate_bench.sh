@@ -12,21 +12,34 @@ MODEL="${1:?3dm 文件路径}"
 COUNT="${2:?Brep 数量}"
 DEFLECTION="${3:-1.0}"
 MAX_TRIANGLES="${4:-100000}"
-OUT="${5:-/tmp/geom-mesh-${COUNT}.ndjson}"
+
+WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/geom-tessellate-bench.XXXXXX")"
+cleanup() {
+  rm -rf "$WORK_DIR"
+}
+trap cleanup EXIT
+
+OUT="${5:-$WORK_DIR/geom-mesh-${COUNT}.ndjson}"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SIDECAR_3DM="${SIDECAR_3DM:-/path/to/3dm-sidecar}"
-CACHE="/tmp/geom-bench-${COUNT}-breps.ndjson"
+ALL_NDJSON="$WORK_DIR/all.ndjson"
+CACHE="${CACHE:-$WORK_DIR/breps.ndjson}"
+ERR_LOG="$WORK_DIR/bench.err"
 
 if [[ ! -f "$CACHE" ]]; then
+  if [[ "$SIDECAR_3DM" == "/path/to/3dm-sidecar" ]] || [[ ! -x "$SIDECAR_3DM" ]]; then
+    echo "错误：SIDECAR_3DM 未设置为可执行文件（当前：$SIDECAR_3DM）" >&2
+    exit 2
+  fi
   echo "提取 $COUNT 个 Brep：$MODEL"
   "$SIDECAR_3DM" "$MODEL" --breps --breps-topology --breps-limit "$COUNT" \
-    > "/tmp/geom-bench-${COUNT}-all.ndjson"
-  python3 - "$COUNT" <<'PY'
+    > "$ALL_NDJSON"
+  python3 - "$COUNT" "$ALL_NDJSON" "$CACHE" <<'PY'
 import json, sys
 count = int(sys.argv[1])
-src = f"/tmp/geom-bench-{count}-all.ndjson"
-dst = f"/tmp/geom-bench-{count}-breps.ndjson"
+src = sys.argv[2]
+dst = sys.argv[3]
 n = 0
 with open(src) as source, open(dst, "w") as target:
     for line in source:
@@ -49,6 +62,6 @@ echo "三角化：deflection=$DEFLECTION maxTriangles=$MAX_TRIANGLES"
   "$ROOT/target/release/geom-sidecar" \
   --input "$CACHE" --tessellate \
   --deflection "$DEFLECTION" --max-triangles "$MAX_TRIANGLES" --stats \
-  > "$OUT" 2> "/tmp/geom-bench-${COUNT}.err"
-tail -1 "/tmp/geom-bench-${COUNT}.err"
+  > "$OUT" 2> "$ERR_LOG"
+tail -1 "$ERR_LOG"
 echo "输出：$OUT ($(wc -l < "$OUT") 行，$(du -h "$OUT" | cut -f1))"

@@ -198,7 +198,7 @@ fn trim_face_open_cut_and_history_accumulation() {
     // 历史里保存的是“原始外环”的 loop 下标（第一次 trim 前为 0），不是当前环。
     assert_eq!(history.original_loops[0], vec![0]);
     let area = face_area(&twice, 0, 1e-9).unwrap();
-    assert!(area > 0.0 && area < 1.0, "area = {area}");
+    assert!((area - 0.5).abs() < 1e-7, "area = {area}");
 }
 
 #[test]

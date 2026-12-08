@@ -436,8 +436,9 @@ fn typed_from_nurbs_recognizes_arc_and_full_circle() {
         Some(Curve::Arc(found)) => {
             assert!(found.center.approx_eq(Point3::new(-2.0, 3.0, 0.0), 1e-9));
             assert!((found.radius - 1.25).abs() < 1e-9);
+            assert!(found.normal.approx_eq(Vec3::Z, 1e-9));
             let sweep = found.end_angle - found.start_angle;
-            assert!((sweep.abs() - TAU).abs() < 1e-9, "sweep = {sweep}");
+            assert!((sweep - TAU).abs() < 1e-9, "sweep = {sweep}");
         }
         other => panic!("期望整圆 Arc，实际 {other:?}"),
     }
@@ -461,9 +462,16 @@ fn typed_from_nurbs_recognizes_ellipse_with_rotation() {
             assert!(found.center.approx_eq(ellipse.center, 1e-9));
             assert!((found.major_radius - 4.0).abs() < 1e-9);
             assert!((found.minor_radius - 1.5).abs() < 1e-9);
-            // 长轴方向（或反向）应一致。
-            let dot = found.x_axis.dot(ellipse.x_axis).abs();
-            assert!((dot - 1.0).abs() < 1e-9, "x_axis dot = {dot}");
+            assert!(found.normal.approx_eq(ellipse.normal, 1e-9));
+            // 椭圆对称性允许 x_axis 反向 180°（等价于起止角平移 π）；验证方向共线、扫角同号且起终点重合。
+            assert!((found.x_axis.dot(ellipse.x_axis).abs() - 1.0).abs() < 1e-9);
+            assert!((found.sweep() - ellipse.sweep()).abs() < 1e-9);
+            assert!(found
+                .point_at(found.start_angle)
+                .approx_eq(ellipse.point_at(ellipse.start_angle), 1e-9));
+            assert!(found
+                .point_at(found.end_angle)
+                .approx_eq(ellipse.point_at(ellipse.end_angle), 1e-9));
         }
         other => panic!("期望 Ellipse，实际 {other:?}"),
     }
@@ -635,4 +643,113 @@ fn ellipse_normal_is_left_unit_vector() {
     // 与切向正交。
     let tangent = ellipse_ops::tangent(&ellipse, 0.0).unwrap();
     assert!(normal.dot(tangent.normalized().unwrap()).abs() < 1e-12);
+}
+
+#[test]
+fn closed_polyline_evaluates_integrates_and_converts_to_nurbs() {
+    let closed_tri = Curve::Polyline(PolylineCurve {
+        reversed: false,
+        points: vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(3.0, 0.0, 0.0),
+            Point3::new(0.0, 4.0, 0.0),
+        ],
+        closed: true,
+    });
+    // 3 段周长 = 3 + 5 + 4 = 12；闭合段 t ∈ [2/3, 1]。
+    let length = arc_length_any(&closed_tri, 1e-12).unwrap();
+    assert!((length - 12.0).abs() < 1e-12, "length = {length}");
+    assert!(evaluate_any(&closed_tri, 0.0)
+        .unwrap()
+        .approx_eq(Point3::ORIGIN, 1e-12));
+    assert!(evaluate_any(&closed_tri, 1.0)
+        .unwrap()
+        .approx_eq(Point3::ORIGIN, 1e-12));
+    // 闭合段中点 (0, 2, 0) 在 t = 5/6。
+    assert!(evaluate_any(&closed_tri, 5.0 / 6.0)
+        .unwrap()
+        .approx_eq(Point3::new(0.0, 2.0, 0.0), 1e-12));
+    let ders = geom_nurbs::derivatives_any(&closed_tri, 5.0 / 6.0, 2).unwrap();
+    assert!(ders[1].approx_eq(Vec3::new(0.0, -12.0, 0.0), 1e-12));
+    assert_eq!(ders[2], Vec3::ZERO);
+
+    let nurbs = to_nurbs(&closed_tri).unwrap();
+    assert!(nurbs.closed);
+    assert_eq!(nurbs.degree, 1);
+    assert_eq!(nurbs.control_points.len(), 4);
+    assert!(geom_nurbs::evaluate(&nurbs, 5.0 / 6.0)
+        .unwrap()
+        .approx_eq(Point3::new(0.0, 2.0, 0.0), 1e-12));
+}
+
+#[test]
+fn polycurve_to_nurbs_elevates_above_degree_two() {
+    // 直线（1 次）+ 圆弧（2 次）+ 四次 Bézier（4 次）→ 统一升次到 4 次单 NURBS。
+    let seg0 = line(Point3::new(-1.0, 0.0, 0.0), Point3::new(0.0, 0.0, 0.0));
+    let seg1 = arc(Point3::new(0.0, 1.0, 0.0), 1.0, 1.5 * PI, TAU);
+    // seg1 终点为 (1.0, 1.0, 0.0)；接一段 4 次 Bézier 到 (3.0, 2.0, 0.0)。
+    let quartic = Curve::Nurbs(NurbsCurve {
+        reversed: false,
+        degree: 4,
+        knots: vec![0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+        control_points: vec![
+            Point3::new(1.0, 1.0, 0.0),
+            Point3::new(1.0, 1.5, 0.0),
+            Point3::new(1.5, 2.0, 0.5),
+            Point3::new(2.2, 2.2, 0.2),
+            Point3::new(3.0, 2.0, 0.0),
+        ],
+        weights: Vec::new(),
+        rational: false,
+        closed: false,
+        periodic: false,
+    });
+    let polycurve = polycurve_ops::make_polycurve(vec![seg0, seg1, quartic], 1e-9).unwrap();
+    let nurbs = polycurve_ops::to_nurbs(&polycurve).unwrap();
+    assert_eq!(nurbs.degree, 4);
+    assert!(nurbs.rational);
+    let domain = geom_nurbs::curve_domain(&nurbs).unwrap();
+    assert_eq!(domain, polycurve.domain().unwrap());
+    // 段边界点与各段精确几何验证：
+    // - 段 0（直线）：y=0, z=0, x∈[-1,0]
+    // - 段 1（圆弧）：到圆心 (0,1,0) 距离=1, z=0, x∈[0,1], y∈[0,1]
+    // - 段 2（4 次 Bézier）：与 polycurve::evaluate 逐点一致。
+    for boundary in [0.0, 1.0, 1.0 + FRAC_PI_2, 2.0 + FRAC_PI_2] {
+        let expected = polycurve_ops::evaluate(&polycurve, boundary).unwrap();
+        let actual = geom_nurbs::evaluate(&nurbs, boundary).unwrap();
+        assert!(
+            actual.distance_to(expected) < 1e-10,
+            "boundary {boundary}: actual={actual:?} expected={expected:?}"
+        );
+    }
+    for step in 0..=120 {
+        let t = domain[0] + (domain[1] - domain[0]) * step as f64 / 120.0;
+        let point = geom_nurbs::evaluate(&nurbs, t).unwrap();
+        if t <= 1.0 {
+            assert!(
+                point.y.abs() < 1e-12
+                    && point.z.abs() < 1e-12
+                    && point.x >= -1.0 - 1e-12
+                    && point.x <= 1e-12,
+                "line t={t}: {point:?}"
+            );
+        } else if t <= 1.0 + FRAC_PI_2 {
+            let radial = (point - Point3::new(0.0, 1.0, 0.0)).length();
+            assert!((radial - 1.0).abs() < 1e-12, "arc t={t}: radial={radial}");
+            assert!(
+                point.z.abs() < 1e-12
+                    && point.x >= -1e-12
+                    && point.x <= 1.0 + 1e-12
+                    && point.y >= -1e-12
+                    && point.y <= 1.0 + 1e-12,
+                "arc t={t}: {point:?}"
+            );
+        } else {
+            let direct = polycurve_ops::evaluate(&polycurve, t).unwrap();
+            assert!(
+                point.distance_to(direct) < 1e-10,
+                "quartic t={t}: point={point:?} direct={direct:?}"
+            );
+        }
+    }
 }

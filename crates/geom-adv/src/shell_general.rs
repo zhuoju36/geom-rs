@@ -1382,14 +1382,13 @@ mod tests {
     use super::*;
     use crate::shell::shell_solid;
     use crate::test_support::{
-        analytic_cylinder_brep, analytic_sphere_brep, assert_close, d_shape_brep, error_code, point,
+        analytic_cylinder_brep, analytic_sphere_brep, assert_close, assert_euler_solid,
+        assert_watertight_solid, d_shape_brep, error_code, point,
     };
     use std::f64::consts::PI;
 
     fn assert_watertight(brep: &Brep) {
-        brep.validate().expect("Brep::validate");
-        assert_eq!(crate::naked_edge_count(brep), 0, "必须水密");
-        assert!(brep.flags.closed && brep.flags.solid);
+        assert_watertight_solid(brep);
     }
 
     fn find_face(brep: &Brep, predicate: impl Fn(&Surface) -> bool) -> usize {
@@ -1543,7 +1542,12 @@ mod tests {
     #[test]
     fn analytic_shell_rejects_bad_arguments_and_unsupported_inputs() {
         let brep = analytic_cylinder_brep(1.0, 2.0);
-        assert_eq!(error_code(shell_solid(&brep, 0.0, &[])), "shell.thickness");
+        for thickness in [0.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(
+                error_code(shell_solid(&brep, thickness, &[])),
+                "shell.thickness"
+            );
+        }
         assert_eq!(error_code(shell_solid(&brep, 1.2, &[])), "shell.thickness");
         let all: Vec<usize> = (0..brep.faces.len()).collect();
         assert_eq!(error_code(shell_solid(&brep, 0.1, &all)), "shell.open-face");
@@ -1561,7 +1565,25 @@ mod tests {
             |surface| matches!(surface, Surface::Plane(plane) if plane.normal.z > 0.5),
         );
         assert_eq!(
+            error_code(shell_solid(&brep, 0.1, &[top, top])),
+            "shell.open-face"
+        );
+        assert_eq!(
             error_code(shell_solid(&brep, -0.1, &[top])),
+            "shell.unsupported"
+        );
+        // D 形柱的平面侧壁与顶面是相邻的两个平面，同时开口触发相邻开口面 unsupported。
+        let d_shape = d_shape_brep(1.0, 2.0);
+        let d_flat = find_face(
+            &d_shape,
+            |surface| matches!(surface, Surface::Plane(plane) if plane.normal.x > 0.5),
+        );
+        let d_top = find_face(
+            &d_shape,
+            |surface| matches!(surface, Surface::Plane(plane) if plane.normal.z > 0.5),
+        );
+        assert_eq!(
+            error_code(shell_solid(&d_shape, 0.1, &[d_flat, d_top])),
             "shell.unsupported"
         );
         use geom_core::curve::{Curve, PolylineCurve};
@@ -1585,7 +1607,7 @@ mod tests {
     #[test]
     fn shell_fixtures_are_watertight_and_have_expected_volumes() {
         let cylinder = analytic_cylinder_brep(1.0, 2.0);
-        assert_watertight(&cylinder);
+        assert_euler_solid(&cylinder, 0);
         assert_close(
             crate::solid_volume_analytic(&cylinder, 1e-10).expect("圆柱体积"),
             2.0 * PI,
@@ -1593,7 +1615,7 @@ mod tests {
             "圆柱体积",
         );
         let sphere = analytic_sphere_brep(1.0);
-        assert_watertight(&sphere);
+        assert_euler_solid(&sphere, 0);
         assert_close(
             crate::solid_volume_analytic(&sphere, 1e-10).expect("球体积"),
             4.0 * PI / 3.0,
@@ -1601,7 +1623,7 @@ mod tests {
             "球体积",
         );
         let d_shape = d_shape_brep(1.0, 2.0);
-        assert_watertight(&d_shape);
+        assert_euler_solid(&d_shape, 0);
         assert_close(
             crate::solid_volume_analytic(&d_shape, 1e-10).expect("D 形体积"),
             PI,
@@ -1625,6 +1647,17 @@ mod tests {
             find_edge(&box_, point(0.0, 1.0, 1.0), point(1.0, 1.0, 1.0)),
         ];
         let cylinder = analytic_cylinder_brep(1.0, 2.0);
+        // 预热，避免首次分配/缓存冷启动干扰均值。
+        let _ = fillet_edges_variable(
+            &box_,
+            &[vertical],
+            0.1,
+            0.3,
+            &crate::fillet_variable::VariableFilletOptions::default(),
+        )
+        .expect("预热变半径");
+        let _ = fillet_edges_corner(&box_, &corner_edges, 0.2).expect("预热角部");
+        let _ = shell_solid(&cylinder, 0.1, &[]).expect("预热抽壳");
         let iterations = 5;
 
         let mut variable_ms = 0.0;

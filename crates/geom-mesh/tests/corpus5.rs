@@ -198,5 +198,5 @@ fn signed_volume(mesh: &geom_mesh::Mesh) -> f64 {
         let c = mesh.positions[triangle[2] as usize].to_vec3();
         volume += a.dot(b.cross(c)) / 6.0;
     }
-    volume.abs()
+    volume
 }

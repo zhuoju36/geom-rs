@@ -108,3 +108,16 @@ fn revolve_hollow_annulus_volume_stays_concave_aware() {
     let area = solid_area(&brep, 1e-9).expect("面积");
     assert_close(area, 24.0 * PI, 1e-9, "空心圆柱面积");
 }
+
+#[test]
+fn solid_volume_masks_all_faces_inverted_solid() {
+    // 探针：将闭合实体的全部面 `face.reversed` 取反（整体由内向外翻转）。
+    // `construct.rs::solid_volume` 对总和调用 `total.abs()`，因此会掩盖整体反相，
+    // 返回正体积 +V 而不是错误或负值。
+    let mut inverted = extrude_solid(&l_profile(0.0), Vec3::new(0.0, 0.0, 2.0)).expect("L 形拉伸");
+    for face in &mut inverted.faces {
+        face.reversed = !face.reversed;
+    }
+    let volume = solid_volume(&inverted, 1e-9).expect("整体反相实体体积");
+    assert_close(volume, 10.0, 1e-9, "整体反相实体仍返回正体积");
+}

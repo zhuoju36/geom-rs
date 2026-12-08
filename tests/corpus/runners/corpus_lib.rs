@@ -119,6 +119,26 @@ impl Default for Tolerance {
     }
 }
 
+fn relative_scale(expected: f64) -> f64 {
+    let abs = expected.abs();
+    if abs == 0.0 {
+        1.0
+    } else {
+        abs
+    }
+}
+
+fn vector_scale(expected: &[f64]) -> f64 {
+    let max_abs = expected
+        .iter()
+        .fold(0.0_f64, |accumulator, value| accumulator.max(value.abs()));
+    if max_abs == 0.0 {
+        1.0
+    } else {
+        max_abs
+    }
+}
+
 fn number_ok(expected: f64, actual: f64, tolerance: Tolerance) -> bool {
     if expected.is_nan() || actual.is_nan() {
         return expected.is_nan() && actual.is_nan();
@@ -126,7 +146,7 @@ fn number_ok(expected: f64, actual: f64, tolerance: Tolerance) -> bool {
     if !expected.is_finite() || !actual.is_finite() {
         return expected == actual;
     }
-    let allowed = tolerance.absolute + tolerance.relative * expected.abs().max(1.0);
+    let allowed = tolerance.absolute + tolerance.relative * relative_scale(expected);
     (expected - actual).abs() <= allowed
 }
 
@@ -141,15 +161,85 @@ fn array_ok(expected: &[f64], actual: &[f64], tolerance: Tolerance) -> bool {
             square += (a - b) * (a - b);
         }
         let distance = square.sqrt();
-        let scale = expected
-            .iter()
-            .fold(1.0_f64, |accumulator, value| accumulator.max(value.abs()));
+        let scale = vector_scale(expected);
         return distance <= tolerance.absolute + tolerance.relative * scale;
     }
     expected
         .iter()
         .zip(actual.iter())
         .all(|(a, b)| number_ok(*a, *b, tolerance))
+}
+
+/// 1 对 1 匹配期望点集与实际点集，避免多个期望点重复命中同一个实际点。
+fn points_match_bijective(reference: &[Value], values: &[[f64; 3]], tolerance: Tolerance) -> bool {
+    if reference.len() != values.len() {
+        return false;
+    }
+    let Some(expected_points) = reference
+        .iter()
+        .map(|point| {
+            point
+                .as_array()
+                .and_then(|array| array.iter().map(Value::as_f64).collect::<Option<Vec<_>>>())
+        })
+        .collect::<Option<Vec<_>>>()
+    else {
+        return false;
+    };
+
+    fn try_match(
+        expected_index: usize,
+        expected_points: &[Vec<f64>],
+        values: &[[f64; 3]],
+        tolerance: Tolerance,
+        visited: &mut [bool],
+        matched_to_expected: &mut [Option<usize>],
+    ) -> bool {
+        for actual_index in 0..values.len() {
+            if visited[actual_index]
+                || !array_ok(
+                    &expected_points[expected_index],
+                    &values[actual_index],
+                    tolerance,
+                )
+            {
+                continue;
+            }
+            visited[actual_index] = true;
+            let can_assign = match matched_to_expected[actual_index] {
+                None => true,
+                Some(prev_expected) => try_match(
+                    prev_expected,
+                    expected_points,
+                    values,
+                    tolerance,
+                    visited,
+                    matched_to_expected,
+                ),
+            };
+            if can_assign {
+                matched_to_expected[actual_index] = Some(expected_index);
+                return true;
+            }
+        }
+        false
+    }
+
+    let mut matched_to_expected = vec![None; values.len()];
+    for expected_index in 0..expected_points.len() {
+        let mut visited = vec![false; values.len()];
+        if !try_match(
+            expected_index,
+            &expected_points,
+            values,
+            tolerance,
+            &mut visited,
+            &mut matched_to_expected,
+        ) {
+            return false;
+        }
+    }
+    true
 }
 
 /// 按算例参考值逐项比较。返回（不匹配列表，最大相对误差）。
@@ -193,7 +283,8 @@ fn compare_values(
             (Value::Number(reference), Metric::Num(value)) => {
                 let reference = reference.as_f64().unwrap_or(f64::NAN);
                 if reference.is_finite() && value.is_finite() {
-                    max_error = max_error.max((reference - value).abs() / reference.abs().max(1.0));
+                    max_error =
+                        max_error.max((reference - value).abs() / relative_scale(reference));
                 }
             }
             (Value::Array(reference), Metric::Point(value)) if reference.len() == 3 => {
@@ -202,9 +293,7 @@ fn compare_values(
                     .map(Value::as_f64)
                     .collect::<Option<Vec<f64>>>()
                 {
-                    let scale = expected
-                        .iter()
-                        .fold(1.0_f64, |accumulator, value| accumulator.max(value.abs()));
+                    let scale = vector_scale(&expected);
                     let distance = ((expected[0] - value[0]).powi(2)
                         + (expected[1] - value[1]).powi(2)
                         + (expected[2] - value[2]).powi(2))
@@ -222,14 +311,14 @@ fn compare_values(
                     *value
                         >= reference
                             - tolerance.absolute
-                            - tolerance.relative * reference.abs().max(1.0)
+                            - tolerance.relative * relative_scale(reference)
                 }
                 "max" => {
                     let reference = reference.as_f64().unwrap_or(f64::NAN);
                     *value
                         <= reference
                             + tolerance.absolute
-                            + tolerance.relative * reference.abs().max(1.0)
+                            + tolerance.relative * relative_scale(reference)
                 }
                 _ => false,
             },
@@ -249,21 +338,7 @@ fn compare_values(
                 expected.is_some_and(|expected| array_ok(&expected, value, tolerance))
             }
             (Value::Array(reference), Metric::Points(values)) => {
-                if reference.len() != values.len() {
-                    false
-                } else {
-                    // 交线/点集按“每个参考点都能在结果里找到最近点”比较。
-                    reference.iter().all(|expected_point| {
-                        let Some(expected_point) = expected_point.as_array().and_then(|array| {
-                            array.iter().map(Value::as_f64).collect::<Option<Vec<_>>>()
-                        }) else {
-                            return false;
-                        };
-                        values
-                            .iter()
-                            .any(|actual| array_ok(&expected_point, actual, tolerance))
-                    })
-                }
+                points_match_bijective(reference, values, tolerance)
             }
             _ => false,
         };
@@ -1772,10 +1847,20 @@ fn run_case(case: &Case) -> CaseResult {
                         absolute: 0.0,
                     },
                 );
-                let status = if expected_code == failure.code {
+                let status = if expected_code == failure.code && mismatches.is_empty() {
                     Status::Pass
                 } else {
                     Status::Fail
+                };
+                let reason = if status == Status::Pass {
+                    String::new()
+                } else if expected_code != failure.code {
+                    format!(
+                        "期望错误 {expected_code}，实际 {}: {}",
+                        failure.code, failure.message
+                    )
+                } else {
+                    "期望错误指标不匹配".into()
                 };
                 CaseResult {
                     id: case.id.clone(),
@@ -1784,10 +1869,7 @@ fn run_case(case: &Case) -> CaseResult {
                     actual,
                     mismatches,
                     error: Some(format!("{}: {}", failure.code, failure.message)),
-                    reason: format!(
-                        "期望错误 {expected_code}，实际 {}: {}",
-                        failure.code, failure.message
-                    ),
+                    reason,
                     elapsed,
                     max_error,
                 }
@@ -3843,24 +3925,45 @@ fn import_fixture(name: &str) -> Result<geom_core::io::three_dm::ImportedBrep, C
     import_line(text.trim()).map_err(|error| CaseFailure::new("io.import", format!("{error:?}")))
 }
 
-/// 面参数域中心/固定点的曲面采样（序列化往返的几何指纹）。
-fn face_sample_point(brep: &Brep, face_index: usize) -> Option<Point3> {
-    let face = brep.faces.get(face_index)?;
-    let surface = brep.surfaces.get(face.surface)?;
-    let (u, v) = match surface_domain(surface) {
-        Some((u, v))
-            if u[0].is_finite() && u[1].is_finite() && v[0].is_finite() && v[1].is_finite() =>
-        {
-            (0.5 * (u[0] + u[1]), 0.5 * (v[0] + v[1]))
-        }
-        _ => (0.37, 0.61),
+/// 面参数域多点曲面采样（序列化往返的几何指纹）。
+fn face_sample_points(brep: &Brep, face_index: usize) -> Vec<Option<Point3>> {
+    let Some(face) = brep.faces.get(face_index) else {
+        return Vec::new();
     };
-    evaluate_surface(surface, u, v).ok()
+    let Some(surface) = brep.surfaces.get(face.surface) else {
+        return Vec::new();
+    };
+    const FRACTIONS: [(f64, f64); 5] = [
+        (0.25, 0.25),
+        (0.5, 0.5),
+        (0.75, 0.25),
+        (0.25, 0.75),
+        (0.75, 0.75),
+    ];
+    let domain = surface_domain(surface);
+    FRACTIONS
+        .iter()
+        .map(|&(fu, fv)| {
+            let (u, v) = match domain {
+                Some((u, v))
+                    if u[0].is_finite()
+                        && u[1].is_finite()
+                        && v[0].is_finite()
+                        && v[1].is_finite() =>
+                {
+                    (u[0] + fu * (u[1] - u[0]), v[0] + fv * (v[1] - v[0]))
+                }
+                _ => (fu, fv),
+            };
+            evaluate_surface(surface, u, v).ok()
+        })
+        .collect()
 }
 
-/// 序列化/回写往返的几何一致性：计数、面曲面类型、面环数、面采样点。
+/// 序列化/回写往返的几何一致性：计数、面曲面类型、面环数、多点面采样。
 ///
-/// 只比计数会让“几何被打乱但计数不变”的回写通过；这里补几何指纹。
+/// 只比计数会让“几何被打乱但计数不变”的回写通过；这里补多点几何指纹，
+/// 避免仅采中心点时遗漏旋转/镜像等对称变换。
 fn brep_geometry_matches(left: &Brep, right: &Brep, tolerance: f64) -> bool {
     if left.faces.len() != right.faces.len()
         || left.edges.len() != right.edges.len()
@@ -3882,17 +3985,21 @@ fn brep_geometry_matches(left: &Brep, right: &Brep, tolerance: f64) -> bool {
         {
             return false;
         }
-        match (
-            face_sample_point(left, index),
-            face_sample_point(right, index),
-        ) {
-            (Some(left_point), Some(right_point)) => {
-                if left_point.distance_to(right_point) > tolerance {
-                    return false;
+        let left_points = face_sample_points(left, index);
+        let right_points = face_sample_points(right, index);
+        if left_points.len() != right_points.len() {
+            return false;
+        }
+        for (left_sample, right_sample) in left_points.into_iter().zip(right_points) {
+            match (left_sample, right_sample) {
+                (Some(left_point), Some(right_point)) => {
+                    if left_point.distance_to(right_point) > tolerance {
+                        return false;
+                    }
                 }
+                (None, None) => {}
+                _ => return false,
             }
-            (None, None) => {}
-            _ => return false,
         }
     }
     true
@@ -4397,5 +4504,87 @@ pub fn run_fast_for_test() {
             assert_eq!(summary.count(Status::Error), 0, "fast 子集有执行错误算例");
         }
         Err(error) => panic!("corpus runner 失败：{error}"),
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn points_match_bijective_rejects_duplicate_hit() {
+        let reference = vec![json!([0.0, 0.0, 0.0]), json!([1.0, 0.0, 0.0])];
+        let tol = Tolerance {
+            relative: 1e-6,
+            absolute: 1e-6,
+        };
+        assert!(points_match_bijective(
+            &reference,
+            &[[1.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+            tol
+        ));
+        assert!(!points_match_bijective(
+            &reference,
+            &[[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+            tol
+        ));
+        // 两个期望点彼此很近时仍要求 1 对 1 匹配两个不同的实际点。
+        let close_ref = vec![json!([0.0, 0.0, 0.0]), json!([1e-7, 0.0, 0.0])];
+        assert!(!points_match_bijective(
+            &close_ref,
+            &[[0.0, 0.0, 0.0], [2.0, 0.0, 0.0]],
+            tol
+        ));
+    }
+
+    #[test]
+    fn relative_tolerance_applies_to_small_nonzero_values() {
+        let tol = Tolerance {
+            relative: 1e-3,
+            absolute: 0.0,
+        };
+        // 0 < |expected| < 1.0 时按相对误差判断，不能放大到 1.0 * relative。
+        assert!(!number_ok(1e-4, 2e-4, tol));
+        assert!(number_ok(1e-4, 1.0005e-4, tol));
+        // expected == 0.0 且 absolute == 0.0 时保留 1.0 回退尺度以便残差断言。
+        assert!(number_ok(0.0, 1e-12, tol));
+
+        // 3D 小向量同理。
+        assert!(!array_ok(&[1e-4, 0.0, 0.0], &[2e-4, 0.0, 0.0], tol));
+        assert!(array_ok(&[1e-4, 0.0, 0.0], &[1.0005e-4, 0.0, 0.0], tol));
+        assert!(array_ok(&[0.0, 0.0, 0.0], &[1e-12, 0.0, 0.0], tol));
+    }
+
+    #[test]
+    fn error_kind_fails_when_mismatches_are_non_empty() {
+        let case = Case {
+            id: "unit.error_extra_mismatch".into(),
+            feature: "pipe".into(),
+            op: "pipe_curve".into(),
+            params: json!({
+                "rail": { "kind": "line", "start": [0, 0, 0], "end": [0, 0, 3] },
+                "radius": 0.0,
+                "caps": true,
+            }),
+            reference: json!({
+                "kind": "error",
+                "values": {
+                    "error_code": "pipe.radius",
+                    "missing_metric": 1
+                }
+            }),
+            tolerance: Tolerance {
+                relative: 0.0,
+                absolute: 0.0,
+            },
+            tags: Vec::new(),
+            notes: String::new(),
+            status: None,
+            path: PathBuf::from("unit/error.json"),
+        };
+        let result = run_case(&case);
+        assert_eq!(result.status, Status::Fail);
+        assert!(!result.mismatches.is_empty());
     }
 }

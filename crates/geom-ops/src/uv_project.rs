@@ -306,3 +306,332 @@ pub fn unwrap_near(value: f64, reference: f64, period: f64) -> f64 {
     }
     value + ((reference - value) / period).round() * period
 }
+
+#[cfg(test)]
+mod tests {
+    use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+
+    use geom_core::curve::{Curve, LineCurve};
+    use geom_core::math::Vec3;
+    use geom_core::surface::{
+        ConeSurface, CylinderSurface, ExtrusionSurface, RevolutionSurface, SphereSurface,
+        TorusSurface,
+    };
+
+    use super::*;
+
+    fn curved_nurbs_patch() -> Surface {
+        let control_points = vec![
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(0.0, 1.0, 0.5),
+                Point3::new(0.0, 2.0, 0.0),
+            ],
+            vec![
+                Point3::new(1.0, 0.0, 0.5),
+                Point3::new(1.0, 1.0, 1.25),
+                Point3::new(1.0, 2.0, 0.5),
+            ],
+            vec![
+                Point3::new(2.0, 0.0, 0.0),
+                Point3::new(2.0, 1.0, 0.5),
+                Point3::new(2.0, 2.0, 0.0),
+            ],
+        ];
+        Surface::Nurbs(NurbsSurface {
+            degree_u: 2,
+            degree_v: 2,
+            knots_u: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            knots_v: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            control_points,
+            weights: Vec::new(),
+            rational: false,
+            periodic_u: false,
+            periodic_v: false,
+        })
+    }
+
+    fn closed_nurbs_cylinder(radius: f64, height: f64) -> Surface {
+        let w = FRAC_PI_4.cos();
+        let ring = [
+            (1.0, 0.0, 1.0),
+            (1.0, 1.0, w),
+            (0.0, 1.0, 1.0),
+            (-1.0, 1.0, w),
+            (-1.0, 0.0, 1.0),
+            (-1.0, -1.0, w),
+            (0.0, -1.0, 1.0),
+            (1.0, -1.0, w),
+            (1.0, 0.0, 1.0),
+        ];
+        let mut control_points = Vec::with_capacity(ring.len());
+        let mut weights = Vec::with_capacity(ring.len());
+        for (x, y, weight) in ring {
+            control_points.push(vec![
+                Point3::new(radius * x, radius * y, 0.0),
+                Point3::new(radius * x, radius * y, height),
+            ]);
+            weights.push(vec![weight, weight]);
+        }
+        Surface::Nurbs(NurbsSurface {
+            degree_u: 2,
+            degree_v: 1,
+            knots_u: vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0],
+            knots_v: vec![0.0, 0.0, 1.0, 1.0],
+            control_points,
+            weights,
+            rational: true,
+            // 故意设为 false：验证 detect_period_u 对几何闭合 NURBS 的识别。
+            periodic_u: false,
+            periodic_v: false,
+        })
+    }
+
+    #[test]
+    fn plane_projector_and_plane_uv_cover_non_unit_and_degenerate_axes() {
+        let plane = PlaneSurface {
+            origin: Point3::new(1.0, 2.0, 3.0),
+            normal: Vec3::Z,
+            x_axis: Vec3::new(2.0, 0.0, 0.0),
+        };
+        let uv = plane_uv(&plane, Point3::new(5.0, 8.0, 10.0));
+        assert!((uv[0] - 2.0).abs() < 1e-12);
+        assert!((uv[1] - 3.0).abs() < 1e-12);
+
+        let degenerate = PlaneSurface {
+            origin: Point3::ORIGIN,
+            normal: Vec3::Z,
+            x_axis: Vec3::Z,
+        };
+        let fallback = plane_uv(&degenerate, Point3::new(1.0, 2.0, 4.0));
+        assert!((fallback[0] - 4.0).abs() < 1e-12);
+        assert!(fallback[1].abs() < 1e-12);
+
+        let mut projector = UvProjector::new(Surface::Plane(plane)).expect("plane projector");
+        assert!(projector.domain().is_none());
+        assert!(projector.period_u().is_none());
+        assert!(matches!(projector.surface(), Surface::Plane(_)));
+        assert_eq!(projector.wrap([-1.5, 2.5]), [-1.5, 2.5]);
+
+        let projected = projector
+            .project(Point3::new(4.0, 6.0, 3.0), None)
+            .expect("project");
+        let evaluated = projector.eval(projected).expect("eval");
+        assert!(evaluated.distance_to(Point3::new(4.0, 6.0, 3.0)) < 1e-12);
+        let partials = projector.derivatives(projected).expect("derivatives");
+        assert!(partials.point.distance_to(evaluated) < 1e-12);
+        assert!(partials.du.distance_to(Vec3::new(2.0, 0.0, 0.0)) < 1e-12);
+        assert!(partials.dv.distance_to(Vec3::new(0.0, 2.0, 0.0)) < 1e-12);
+    }
+
+    #[test]
+    fn cylinder_projector_wraps_and_rejects_degenerate_axes() {
+        let cylinder = CylinderSurface {
+            origin: Point3::new(0.0, 0.0, 1.0),
+            axis: Vec3::Z,
+            x_axis: Vec3::X,
+            radius: 2.0,
+        };
+        let mut projector =
+            UvProjector::new(Surface::Cylinder(cylinder)).expect("cylinder projector");
+        assert_eq!(
+            projector.domain(),
+            Some(([0.0, TAU], [f64::NEG_INFINITY, f64::INFINITY]))
+        );
+        assert_eq!(projector.period_u(), Some(TAU));
+        let wrapped = projector.wrap([-0.25, 3.0]);
+        assert!((wrapped[0] - (TAU - 0.25)).abs() < 1e-12);
+        assert_eq!(wrapped[1], 3.0);
+
+        let point = Point3::new(0.0, -2.0, 4.5);
+        let uv = projector.project(point, None).expect("cylinder project");
+        assert!((uv[0] - 1.5 * PI).abs() < 1e-12);
+        assert!((uv[1] - 3.5).abs() < 1e-12);
+        assert!(projector.eval(uv).unwrap().distance_to(point) < 1e-12);
+        let partials = projector.derivatives([-FRAC_PI_2, 3.5]).unwrap();
+        assert!(partials.point.distance_to(point) < 1e-12);
+
+        let bad_axis = Surface::Cylinder(CylinderSurface {
+            origin: Point3::ORIGIN,
+            axis: Vec3::ZERO,
+            x_axis: Vec3::X,
+            radius: 1.0,
+        });
+        let err = UvProjector::new(bad_axis)
+            .unwrap()
+            .project(Point3::new(1.0, 0.0, 0.0), None)
+            .unwrap_err();
+        assert_eq!(err.code, "uv-project.cylinder-axis");
+
+        let bad_x = Surface::Cylinder(CylinderSurface {
+            origin: Point3::ORIGIN,
+            axis: Vec3::Z,
+            x_axis: Vec3::ZERO,
+            radius: 1.0,
+        });
+        let err = UvProjector::new(bad_x)
+            .unwrap()
+            .project(Point3::new(1.0, 0.0, 0.0), None)
+            .unwrap_err();
+        assert_eq!(err.code, "uv-project.cylinder-axis");
+    }
+
+    #[test]
+    fn sphere_projector_round_trips_and_handles_pole_singularity() {
+        let sphere = SphereSurface {
+            center: Point3::new(1.0, -1.0, 2.0),
+            radius: 3.0,
+        };
+        let mut projector = UvProjector::new(Surface::Sphere(sphere)).expect("sphere projector");
+        assert_eq!(
+            projector.domain(),
+            Some(([0.0, TAU], [-FRAC_PI_2, FRAC_PI_2]))
+        );
+        assert_eq!(projector.period_u(), Some(TAU));
+
+        let north_pole = Point3::new(1.0, -1.0, 5.0);
+        let uv_default = projector.project(north_pole, None).expect("pole default");
+        assert_eq!(uv_default[0], 0.0);
+        assert!((uv_default[1] - FRAC_PI_2).abs() < 1e-12);
+
+        let south_pole = Point3::new(1.0, -1.0, -1.0);
+        let uv_seeded = projector
+            .project(south_pole, Some([1.23, 0.0]))
+            .expect("pole seeded");
+        assert!((uv_seeded[0] - 1.23).abs() < 1e-12);
+        assert!((uv_seeded[1] + FRAC_PI_2).abs() < 1e-12);
+
+        let sample = projector.eval([0.75, 0.4]).expect("eval");
+        let uv_mid = projector.project(sample, None).expect("mid project");
+        assert!((uv_mid[0] - 0.75).abs() < 1e-12);
+        assert!((uv_mid[1] - 0.4).abs() < 1e-12);
+
+        // 上一次求值设置了 last[0] = 0.75，极点未传 seed 时应继承该经度。
+        let uv_pole_last = projector.project(north_pole, None).expect("pole last");
+        assert!((uv_pole_last[0] - 0.75).abs() < 1e-12);
+    }
+
+    #[test]
+    fn nurbs_projector_covers_open_closed_warm_start_residual_and_errors() {
+        let patch = curved_nurbs_patch();
+        let mut projector = UvProjector::new(patch.clone()).expect("nurbs projector");
+        assert_eq!(projector.domain(), Some(([0.0, 1.0], [0.0, 1.0])));
+        assert_eq!(projector.period_u(), None);
+
+        let target = projector.eval([0.37, 0.68]).expect("eval patch");
+        let uv = projector.project(target, None).expect("grid seed newton");
+        assert!((uv[0] - 0.37).abs() < 1e-9);
+        assert!((uv[1] - 0.68).abs() < 1e-9);
+
+        let uv_warm = projector
+            .project(target, Some([0.35, 0.70]))
+            .expect("warm start newton");
+        assert!((uv_warm[0] - 0.37).abs() < 1e-9);
+        assert!((uv_warm[1] - 0.68).abs() < 1e-9);
+
+        // 偏离曲面 0.4 的点：严格残差应报收敛失败，宽松残差允许通过。
+        let partials = projector.derivatives([0.5, 0.5]).expect("derivatives");
+        let normal = partials.du.cross(partials.dv).normalized().unwrap();
+        let off_surface = partials.point + normal * 0.4;
+        let strict_err = projector.project(off_surface, None).unwrap_err();
+        assert_eq!(strict_err.code, "uv-project.nurbs-convergence");
+
+        let mut clamped_low = UvProjector::new_with_residual(patch.clone(), 0.0).unwrap();
+        let low_err = clamped_low.project(off_surface, None).unwrap_err();
+        assert_eq!(low_err.code, "uv-project.nurbs-convergence");
+
+        let mut relaxed = UvProjector::new_with_residual(patch, 0.5).unwrap();
+        let relaxed_uv = relaxed.project(off_surface, None).expect("relaxed");
+        assert!((relaxed_uv[0] - 0.5).abs() < 1e-6);
+        assert!((relaxed_uv[1] - 0.5).abs() < 1e-6);
+
+        // 几何闭合 NURBS（periodic_u = false）也应检测出周期，且坏 seed 能兜底回网格。
+        let closed = closed_nurbs_cylinder(2.0, 3.0);
+        let mut closed_proj = UvProjector::new(closed).expect("closed nurbs");
+        assert_eq!(closed_proj.period_u(), Some(4.0));
+        let wrapped = closed_proj.wrap([-0.5, 0.5]);
+        assert!((wrapped[0] - 3.5).abs() < 1e-12);
+        let seam_target = closed_proj.eval([0.1, 0.5]).unwrap();
+        // 给定对侧（u=2.1）的坏 seed 触发 Newton 回退到 7x7 网格播种。
+        let recovered = closed_proj
+            .project(seam_target, Some([2.1, 0.5]))
+            .expect("grid fallback");
+        assert!(
+            closed_proj
+                .eval(recovered)
+                .unwrap()
+                .distance_to(seam_target)
+                < 1e-8
+        );
+
+        // 无有限域 NURBS 报错。
+        let invalid_domain = Surface::Nurbs(NurbsSurface {
+            degree_u: 1,
+            degree_v: 1,
+            knots_u: Vec::new(),
+            knots_v: vec![0.0, 0.0, 1.0, 1.0],
+            control_points: vec![vec![Point3::ORIGIN; 2]; 2],
+            weights: Vec::new(),
+            rational: false,
+            periodic_u: false,
+            periodic_v: false,
+        });
+        let mut bad_domain = UvProjector::new(invalid_domain).unwrap();
+        let err = bad_domain.project(Point3::ORIGIN, None).unwrap_err();
+        assert_eq!(err.code, "uv-project.nurbs-domain");
+    }
+
+    #[test]
+    fn unsupported_surfaces_return_explicit_error() {
+        let unsupported = [
+            Surface::Cone(ConeSurface {
+                apex: Point3::ORIGIN,
+                axis: Vec3::Z,
+                x_axis: Vec3::X,
+                half_angle: 0.2,
+            }),
+            Surface::Torus(TorusSurface {
+                center: Point3::ORIGIN,
+                axis: Vec3::Z,
+                x_axis: Vec3::X,
+                major_radius: 3.0,
+                minor_radius: 1.0,
+            }),
+            Surface::Revolution(RevolutionSurface {
+                curve: Curve::Line(LineCurve {
+                    reversed: false,
+                    start: Point3::new(1.0, 0.0, 0.0),
+                    end: Point3::new(1.0, 0.0, 1.0),
+                }),
+                axis_origin: Point3::ORIGIN,
+                axis_direction: Vec3::Z,
+                u_domain: None,
+                v_domain: None,
+            }),
+            Surface::Extrusion(ExtrusionSurface {
+                profile: Curve::Line(LineCurve {
+                    reversed: false,
+                    start: Point3::ORIGIN,
+                    end: Point3::new(1.0, 0.0, 0.0),
+                }),
+                vector: Vec3::Z,
+                u_domain: None,
+                v_domain: None,
+            }),
+        ];
+        for surface in unsupported {
+            let mut projector = UvProjector::new(surface).expect("projector");
+            let err = projector.project(Point3::ORIGIN, None).unwrap_err();
+            assert_eq!(err.code, "uv-project.unsupported-surface");
+        }
+    }
+
+    #[test]
+    fn unwrap_near_shifts_across_period_and_ignores_non_positive_period() {
+        assert!((unwrap_near(0.1, TAU - 0.1, TAU) - (TAU + 0.1)).abs() < 1e-12);
+        assert!((unwrap_near(TAU - 0.1, 0.1, TAU) - (-0.1)).abs() < 1e-12);
+        assert!((unwrap_near(0.5, 0.5 + 3.0 * TAU, TAU) - (0.5 + 3.0 * TAU)).abs() < 1e-12);
+        assert_eq!(unwrap_near(1.23, 5.0, 0.0), 1.23);
+        assert_eq!(unwrap_near(1.23, 5.0, -2.0), 1.23);
+    }
+}

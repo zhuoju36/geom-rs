@@ -68,7 +68,11 @@ fn valid_surface_evaluates_and_validates() {
 
     let rational = Surface::Nurbs(rational_base());
     validate_surface(&rational).expect("合法有理曲面应通过完整校验");
-    assert!(evaluate_surface(&rational, 0.25, 0.75).is_ok());
+    let rational_point = evaluate_surface(&rational, 0.25, 0.75).expect("合法有理曲面应可求值");
+    assert!(
+        rational_point.approx_eq(Point3::new(0.5, 0.75, 0.375), 1e-12),
+        "point = {rational_point:?}"
+    );
 }
 
 #[test]

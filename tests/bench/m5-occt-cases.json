@@ -1,5 +1,5 @@
 {
-  "comment": "M5 OCCT 对拍用例（geom-rs boolean_curved ↔ bio NativeOcctSidecar bodyBoolean）。两侧从本文件读取同一组尺寸；op=union/intersection/difference，difference=A-B。sphere 的 phase 只是 geom-rs 球切片经线起点（OCCT 球旋转对称），修复后布尔结果与 phase 无关：corner 用例显式覆盖 phase=0.0/0.27/0.4/0.14711199234250705 四组（见 docs/m5.1-curved-boolean.md §6）。 M6.0 扩展：fitNurbs（NURBS 拟合输出）、axisVector（任意轴圆柱）、sphere-pole（极点球表示）、box-with-through-hole（带孔面输入）。hole 用例的 A 实体由 geom 侧构造，OCCT 侧同尺寸盒子挖孔。",
+  "comment": "M5/M6 OCCT 对拍用例（共 33 例，geom-rs boolean_curved ↔ bio NativeOcctSidecar bodyBoolean）。两侧从本文件读取同一组尺寸；op=union/intersection/difference，difference=A-B。sphere 的 phase 只是 geom-rs 球切片经线起点（OCCT 球旋转对称），修复后布尔结果与 phase 无关：corner 用例显式覆盖 phase=0.0/0.27/0.4/0.14711199234250705 四组（见 docs/m5.1-curved-boolean.md §6）。M6.0 扩展覆盖 fitNurbs（NURBS 拟合输出）、axisVector（任意轴圆柱）与 sphere-pole（极点球表示）；box-with-through-hole 见独立 Rust 测试 crates/geom-adv/tests/m45_volume_cavity.rs，不在此文件内。",
   "cases": [
     {
       "id": "box-cyl-r1.2-h1-union",

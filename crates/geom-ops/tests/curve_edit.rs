@@ -10,8 +10,9 @@ use geom_core::{Point3, Vec3};
 use geom_nurbs::{arc_length, arc_length_between, derivatives, to_nurbs};
 
 use geom_ops::{
-    curve_domain, curve_evaluate, curve_is_closed, curve_is_periodic, extend_curve, join_curves,
-    reverse_curve, split_curve, trim_curve, CurveEnd, ExtendMode, OpsError, TrimMode,
+    curve_domain, curve_evaluate, curve_is_closed, curve_is_periodic, curve_tangent, extend_curve,
+    join_curves, reverse_curve, safe_domain, split_curve, trim_curve, CurveEnd, ExtendMode,
+    OpsError, TrimMode,
 };
 
 /* ───────────────────────────── 构造器 ───────────────────────────── */
@@ -467,4 +468,104 @@ fn domain_periodic_closed_and_evaluation_queries() {
         periodic: false,
     });
     assert!(curve_domain(&bad).is_err());
+    assert_eq!(safe_domain(&bad), None);
+    assert_eq!(safe_domain(&plain), Some([0.0, 1.0]));
+    assert_eq!(safe_domain(&circle), Some([0.0, 4.0]));
+}
+
+#[test]
+fn curve_tangent_matches_analytic_derivatives() {
+    let seg = line(Point3::new(1.0, 2.0, 3.0), Point3::new(4.0, 6.0, 3.0));
+    let tan = curve_tangent(&seg, 0.5).expect("直线切向");
+    assert!(tan.distance_to(Vec3::new(3.0, 4.0, 0.0)) < 1e-12);
+
+    let quarter = arc(Point3::ORIGIN, 2.0, 0.0, FRAC_PI_2);
+    let tan_start = curve_tangent(&quarter, 0.0).expect("圆弧起点切向");
+    let tan_mid = curve_tangent(&quarter, FRAC_PI_4).expect("圆弧中点切向");
+    assert!(tan_start.distance_to(Vec3::new(0.0, 2.0, 0.0)) < 1e-12);
+    assert!(
+        tan_mid.distance_to(Vec3::new(
+            -2.0 * FRAC_PI_4.sin(),
+            2.0 * FRAC_PI_4.cos(),
+            0.0
+        )) < 1e-12
+    );
+
+    assert!(curve_tangent(&seg, f64::NAN).is_err());
+}
+
+#[test]
+fn extend_curve_reports_tangent_curvature_and_invalid_nurbs_errors() {
+    // 1) extend.tangent：二次 Bezier 前两个控制点重合导致起点切向为零。
+    let zero_tangent = Curve::Nurbs(NurbsCurve {
+        reversed: false,
+        degree: 2,
+        knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        control_points: vec![Point3::ORIGIN, Point3::ORIGIN, Point3::new(2.0, 0.0, 0.0)],
+        weights: Vec::new(),
+        rational: false,
+        closed: false,
+        periodic: false,
+    });
+    let err = extend_curve(&zero_tangent, 1.0, CurveEnd::Start, ExtendMode::Tangent).unwrap_err();
+    assert_eq!(err.code, "extend.tangent");
+
+    // 2) extend.curvature：极小首切向使 speed_squared^2 下溢为 0，曲率向量归一化失败。
+    let underflow_curvature = Curve::Nurbs(NurbsCurve {
+        reversed: false,
+        degree: 2,
+        knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        control_points: vec![
+            Point3::ORIGIN,
+            Point3::new(1e-90, 0.0, 0.0),
+            Point3::new(0.0, 1e-10, 0.0),
+        ],
+        weights: Vec::new(),
+        rational: false,
+        closed: false,
+        periodic: false,
+    });
+    let err = extend_curve(
+        &underflow_curvature,
+        1.0,
+        CurveEnd::Start,
+        ExtendMode::Curvature,
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "extend.curvature");
+
+    // 3) degree == 0 与非正权重在 to_nurbs/curve_domain 阶段先被拦截（curve.degree / curve.weights）。
+    let deg0 = Curve::Nurbs(NurbsCurve {
+        reversed: false,
+        degree: 0,
+        knots: vec![0.0, 1.0],
+        control_points: vec![Point3::ORIGIN],
+        weights: Vec::new(),
+        rational: false,
+        closed: false,
+        periodic: false,
+    });
+    assert_eq!(
+        extend_curve(&deg0, 1.0, CurveEnd::End, ExtendMode::Tangent)
+            .unwrap_err()
+            .code,
+        "curve.degree"
+    );
+
+    let bad_weight = Curve::Nurbs(NurbsCurve {
+        reversed: false,
+        degree: 1,
+        knots: vec![0.0, 0.0, 1.0, 1.0],
+        control_points: vec![Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)],
+        weights: vec![1.0, 0.0],
+        rational: true,
+        closed: false,
+        periodic: false,
+    });
+    assert_eq!(
+        extend_curve(&bad_weight, 1.0, CurveEnd::End, ExtendMode::Tangent)
+            .unwrap_err()
+            .code,
+        "curve.weights"
+    );
 }

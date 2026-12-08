@@ -413,6 +413,24 @@ fn m5_stress_curved_boolean() {
         buckets_json(&bucket_list)
     );
     write_json("m5-stress-curved-boolean.json", &json);
+
+    assert!(
+        success >= 48,
+        "M5 曲面布尔成功数不应退化（当前健康基线 48/{}，实际 {success}/{}）；failures={failures:?}",
+        cases.len(),
+        cases.len()
+    );
+    assert!(
+        explicit_errors <= 3,
+        "M5 曲面布尔显式错误数不应超过基线 3，实际 {explicit_errors}：{failures:?}"
+    );
+    for (name, bucket) in &bucket_list {
+        assert!(
+            bucket.success > 0,
+            "类别 {name} 成功数不能为 0（errors={:?}）",
+            bucket.errors
+        );
+    }
 }
 
 /* ───────────────────────── 2. 曲面-曲面 S-S 压力 ───────────────────────── */

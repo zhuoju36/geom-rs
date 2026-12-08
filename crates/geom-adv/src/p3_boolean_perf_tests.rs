@@ -19,9 +19,13 @@ use std::time::Instant;
 
 use geom_core::math::Point3;
 
-use crate::boolean_curved::{boolean_curved, CurvedBooleanOptions};
+use crate::boolean::BooleanOp;
+use crate::boolean_curved::{
+    boolean_curved, trimmed_solid_area, trimmed_solid_volume, CurvedBooleanOptions,
+};
 use crate::m5_stress_tests::curved_boolean_cases;
 use crate::planar::PlanarSolid;
+use crate::test_support::assert_watertight_solid;
 
 fn median(values: &[f64]) -> f64 {
     if values.is_empty() {
@@ -52,6 +56,10 @@ fn p3_boolean_snapshot() {
                 .map_or(true, |wanted| case.category == wanted)
         })
         .collect();
+    assert!(
+        !cases.is_empty(),
+        "P3_FILTER={filter:?} 未匹配到任何曲面布尔快照用例"
+    );
     let mut box_cyl = Vec::new();
     let mut cyl_cyl = Vec::new();
     let mut sphere_box = Vec::new();
@@ -77,6 +85,58 @@ fn p3_boolean_snapshot() {
                 successes += 1;
                 bucket.push(ms);
                 let brep = &result.brep;
+                assert_eq!(
+                    result.report.naked_edges, 0,
+                    "{}: 成功快照必须 naked_edges=0",
+                    case.label
+                );
+                assert_eq!(
+                    result.report.face_count,
+                    brep.faces.len(),
+                    "{}: report.face_count 不一致",
+                    case.label
+                );
+                if result.report.empty {
+                    brep.validate().unwrap_or_else(|err| {
+                        panic!("{}: 空结果 validate 失败：{err}", case.label)
+                    });
+                    assert!(brep.faces.is_empty());
+                    assert_eq!(result.report.volume, 0.0);
+                } else {
+                    assert_watertight_solid(brep);
+                    assert!(
+                        result.report.volume.is_finite() && result.report.volume > 0.0,
+                        "{}: 体积必须 > 0（实际 {}）",
+                        case.label,
+                        result.report.volume
+                    );
+                    assert!(
+                        result.report.area.is_finite() && result.report.area > 0.0,
+                        "{}: 面积必须 > 0（实际 {}）",
+                        case.label,
+                        result.report.area
+                    );
+                    let trimmed_vol = trimmed_solid_volume(brep, 1e-7).unwrap_or_else(|err| {
+                        panic!("{}: trimmed_solid_volume 失败：{err}", case.label)
+                    });
+                    let trimmed_area = trimmed_solid_area(brep, 1e-7).unwrap_or_else(|err| {
+                        panic!("{}: trimmed_solid_area 失败：{err}", case.label)
+                    });
+                    assert!(
+                        (trimmed_vol - result.report.volume).abs()
+                            <= 1e-6 * result.report.volume.max(1.0),
+                        "{}: 体积不一致 report={} trimmed={trimmed_vol}",
+                        case.label,
+                        result.report.volume
+                    );
+                    assert!(
+                        (trimmed_area - result.report.area).abs()
+                            <= 1e-6 * result.report.area.max(1.0),
+                        "{}: 面积不一致 report={} trimmed={trimmed_area}",
+                        case.label,
+                        result.report.area
+                    );
+                }
                 println!(
                     "CASE {} op={:?} status=ok V={:.17e} A={:.17e} faces={} edges={} verts={} trims={} loops={} shells={} naked={}",
                     case.label,
@@ -93,6 +153,11 @@ fn p3_boolean_snapshot() {
                 );
             }
             Err(error) => {
+                assert!(
+                    error.code.starts_with("boolean.") && !error.message.is_empty(),
+                    "{}: 错误必须是可读 boolean.* 错误码，实际 {error}",
+                    case.label
+                );
                 errors += 1;
                 println!(
                     "CASE {} op={:?} status=err code={}",
@@ -101,6 +166,7 @@ fn p3_boolean_snapshot() {
             }
         }
     }
+    assert_eq!(successes + errors, cases.len());
     println!(
         "P3STRESS cases={} success={} errors={} box-cylinder-median-ms={:.4} cylinder-cylinder-median-ms={:.4} sphere-box-median-ms={:.4}",
         cases.len(),
@@ -111,9 +177,19 @@ fn p3_boolean_snapshot() {
         median(&sphere_box),
     );
 
-    if filter.is_some() {
+    if let Some(wanted) = filter.as_deref() {
+        assert!(
+            successes >= 1,
+            "P3_FILTER={wanted} 至少应有 1 个成功用例，实际 0（errors={errors}）"
+        );
+        println!("P3NURBS skipped: P3_FILTER={wanted} 只测指定类别");
         return;
     }
+    assert!(
+        successes >= 48 && errors <= 3,
+        "全量快照健康度退化：success={successes}/{} errors={errors}（基线 >= 48 成功 / <= 3 错误）",
+        cases.len()
+    );
     // NURBS 圆柱 × box（与 P0 / `m51_performance_smoke` 同口径：r=1.2、h=1.0、
     // 轴穿盒 [-1,1]×[-1,1]×[-1,2] 的交集）。P2 已去掉逐次求值结构校验，
     // 这里记录 P3 之后的数字，供与 P0 的 0.83–0.92 s 对比。
@@ -123,39 +199,34 @@ fn p3_boolean_snapshot() {
             .expect("盒子平面体")
             .to_brep()
             .expect("盒子 Brep");
-    let _ = boolean_curved(
-        &nurbs,
-        &boxb,
-        crate::boolean::BooleanOp::Intersection,
-        &options,
-    );
+    let _ = boolean_curved(&nurbs, &boxb, BooleanOp::Intersection, &options);
     let mut times = Vec::new();
     let mut last = None;
     for _ in 0..3 {
         let start = Instant::now();
-        let outcome = boolean_curved(
-            &nurbs,
-            &boxb,
-            crate::boolean::BooleanOp::Intersection,
-            &options,
-        );
+        let outcome = boolean_curved(&nurbs, &boxb, BooleanOp::Intersection, &options);
         times.push(start.elapsed().as_secs_f64() * 1000.0);
         last = Some(outcome);
     }
-    match last.expect("至少运行一次") {
-        Ok(result) => println!(
-            "P3NURBS status=ok median-ms={:.4} V={:.17e} A={:.17e} faces={}",
-            median(&times),
-            result.report.volume,
-            result.report.area,
-            result.report.face_count
-        ),
-        Err(error) => println!(
-            "P3NURBS status=err median-ms={:.4} code={}",
-            median(&times),
-            error.code
-        ),
-    }
+    let result = last.expect("至少运行一次").expect("P3NURBS 交集必须成功");
+    assert_watertight_solid(&result.brep);
+    assert_eq!(result.report.naked_edges, 0);
+    assert!(result.report.face_count > 0);
+    let r = 1.2_f64;
+    let segment = r * r * (1.0 / r).acos() - (r * r - 1.0).sqrt();
+    let expected_volume = std::f64::consts::PI * r * r - 4.0 * segment;
+    assert!(
+        (result.report.volume - expected_volume).abs() <= 1e-4 * expected_volume,
+        "P3NURBS 体积不符：实际 {}，期望 {expected_volume}",
+        result.report.volume
+    );
+    println!(
+        "P3NURBS status=ok median-ms={:.4} V={:.17e} A={:.17e} faces={}",
+        median(&times),
+        result.report.volume,
+        result.report.area,
+        result.report.face_count
+    );
 }
 
 /* ───────────────────── 结构性性能回归（不写墙钟） ───────────────────── */

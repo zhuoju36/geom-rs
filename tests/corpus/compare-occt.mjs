@@ -11,7 +11,7 @@
 //
 // 输出：stdout 20 行表 + 汇总；tests/corpus/results.json 明细。
 import { execFileSync } from 'node:child_process'
-import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -39,24 +39,29 @@ if (breps.length !== manifest.length) {
 
 // 1) geom-rs 三角化：一条命令处理 20 个 Brep。
 const temp = mkdtempSync(join(tmpdir(), 'geom-corpus-'))
-const meshPath = join(temp, 'geom-mesh.ndjson')
-const meshText = execFileSync(
-  geomSidecar,
-  [
-    '--tessellate',
-    '--deflection',
-    String(deflection),
-    '--angle',
-    String(angle),
-    '--max-triangles',
-    String(maxTriangles),
-    '--input',
-    join(scriptDir, 'corpus20.ndjson'),
-  ],
-  { stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 1 << 30, encoding: 'utf8' },
-)
-writeFileSync(meshPath, meshText)
-const geomLines = meshText.split('\n').filter(Boolean).map((line) => JSON.parse(line))
+let geomLines
+try {
+  const meshPath = join(temp, 'geom-mesh.ndjson')
+  const meshText = execFileSync(
+    geomSidecar,
+    [
+      '--tessellate',
+      '--deflection',
+      String(deflection),
+      '--angle',
+      String(angle),
+      '--max-triangles',
+      String(maxTriangles),
+      '--input',
+      join(scriptDir, 'corpus20.ndjson'),
+    ],
+    { stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 1 << 30, encoding: 'utf8' },
+  )
+  writeFileSync(meshPath, meshText)
+  geomLines = meshText.split('\n').filter(Boolean).map((line) => JSON.parse(line))
+} finally {
+  rmSync(temp, { recursive: true, force: true })
+}
 if (geomLines.length !== breps.length) {
   throw new Error(`geom 输出 ${geomLines.length} 行，期望 ${breps.length} 行`)
 }
@@ -412,3 +417,6 @@ summary.occtMs = rows.reduce((sum, row) => sum + (row.occt?.ms ?? 0), 0)
 console.log('\n汇总', JSON.stringify(summary))
 console.log('失败原因', JSON.stringify(rows.filter(r => !r.verdict.startsWith('pass')).map(r => [r.index, r.verdict, r.occtError ?? ''])))
 writeFileSync(join(scriptDir, process.env.RESULTS_FILE ?? 'results.json'), JSON.stringify({ params: { deflection, angle, maxTriangles }, summary, rows }, null, 1))
+if (summary.failed > 0) {
+  process.exitCode = 1
+}

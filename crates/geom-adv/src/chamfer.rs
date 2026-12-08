@@ -337,7 +337,7 @@ fn check_on_segment(start: Point3, end: Point3, point: Point3, tolerance: f64) -
 mod tests {
     use super::*;
     use crate::test_support::{
-        assert_close, error_code, find_edge, l_prism_brep, point, unit_box_brep,
+        assert_close, assert_euler_solid, error_code, find_edge, l_prism_brep, point, unit_box_brep,
     };
     use geom_core::curve::{Curve, PolylineCurve};
 
@@ -420,7 +420,7 @@ mod tests {
             .collect();
         let distance = 0.1;
         let result = chamfer_edges(&brep, &edges, distance).expect("四条竖边同时倒角");
-        assert_eq!(crate::naked_edge_count(&result), 0);
+        assert_euler_solid(&result, 0);
         assert_eq!(result.counts().faces, 10);
         let volume = geom_ops::solid_volume(&result, 1e-9).expect("体积");
         assert_close(
@@ -429,6 +429,10 @@ mod tests {
             1e-9,
             "四边倒角体积",
         );
+        let area = geom_ops::solid_area(&result, 1e-9).expect("面积");
+        let expected_area = 6.0 - 8.0 * distance + 4.0 * std::f64::consts::SQRT_2 * distance
+            - 4.0 * distance * distance;
+        assert_close(area, expected_area, 1e-9, "四边倒角面积");
     }
 
     #[test]

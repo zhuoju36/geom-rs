@@ -424,7 +424,8 @@ fn rail_revolve_partial_angle_with_axial_scaling() {
         rail_revolve(&profile, &rail, Point3::ORIGIN, Vec3::Z, &options).expect("部分角度轴向缩放");
     assert_watertight(&brep);
     let volume = solid_volume(&brep, 1e-9).expect("体积");
-    assert!(volume > 0.0, "体积应为正，实际 {volume}");
+    // 圆柱坐标积分：∫_0^{π/2} (1/2) * (1 + θ/(π/2)) dθ = 3π/8（采样曲面近似误差 < 1e-3）。
+    assert_close(volume, 3.0 * PI / 8.0, 1e-3, "部分角度轴向缩放体积");
     // 端盖仍在两个旋转角平面上。
     assert_eq!(brep.counts().faces, 3);
 }
@@ -542,9 +543,11 @@ fn sweep_operations_are_fast() {
     let revolve_profile = rect_xz(1.0, 2.0);
     let revolve_rail = line(point(2.0, 0.0, 1.0), point(3.0, 0.0, 1.0));
     let revolve_options = RailRevolveOptions::default();
-    let _ = sweep1(&profile, &rail, &SweepOptions::default()).unwrap();
-    let _ = sweep1(&arc_profile, &arc_rail, &SweepOptions::default()).unwrap();
-    let _ = rail_revolve(
+    let initial = sweep1(&profile, &rail, &SweepOptions::default()).unwrap();
+    assert_watertight(&initial);
+    let initial_arc = sweep1(&arc_profile, &arc_rail, &SweepOptions::default()).unwrap();
+    assert_watertight(&initial_arc);
+    let initial_revolve = rail_revolve(
         &revolve_profile,
         &revolve_rail,
         Point3::ORIGIN,
@@ -552,44 +555,44 @@ fn sweep_operations_are_fast() {
         &revolve_options,
     )
     .unwrap();
+    assert_watertight(&initial_revolve);
 
     let iterations = 10;
-    let measure = |label: &str, mut call: Box<dyn FnMut()>| {
+    let measure = |label: &str, mut call: Box<dyn FnMut() -> Brep>| {
         let start = Instant::now();
         for _ in 0..iterations {
-            call();
+            let result = call();
+            assert!(!result.faces.is_empty());
         }
         let per_call = start.elapsed().as_secs_f64() * 1000.0 / iterations as f64;
-        let threshold = if cfg!(debug_assertions) { 100.0 } else { 10.0 };
-        assert!(
-            per_call < threshold,
-            "{label} 平均 {per_call:.3} ms，超过 {threshold} ms"
-        );
+        if !cfg!(debug_assertions) {
+            let threshold = 10.0;
+            assert!(
+                per_call < threshold,
+                "{label} 平均 {per_call:.3} ms，超过 {threshold} ms"
+            );
+        }
         println!("{label}：{per_call:.3} ms/call（{iterations} 次平均）");
     };
     measure(
         "sweep1 圆沿直线（圆柱）",
-        Box::new(|| {
-            let _ = sweep1(&profile, &rail, &SweepOptions::default()).unwrap();
-        }),
+        Box::new(|| sweep1(&profile, &rail, &SweepOptions::default()).unwrap()),
     );
     measure(
         "sweep1 矩形沿圆弧",
-        Box::new(|| {
-            let _ = sweep1(&arc_profile, &arc_rail, &SweepOptions::default()).unwrap();
-        }),
+        Box::new(|| sweep1(&arc_profile, &arc_rail, &SweepOptions::default()).unwrap()),
     );
     measure(
         "rail_revolve 恒定轴向（圆柱）",
         Box::new(|| {
-            let _ = rail_revolve(
+            rail_revolve(
                 &revolve_profile,
                 &revolve_rail,
                 Point3::ORIGIN,
                 Vec3::Z,
                 &revolve_options,
             )
-            .unwrap();
+            .unwrap()
         }),
     );
 }

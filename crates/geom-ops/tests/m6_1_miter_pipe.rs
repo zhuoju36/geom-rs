@@ -3,8 +3,8 @@
 
 use std::f64::consts::{PI, TAU};
 
-use geom_core::curve::{Curve, PolylineCurve};
-use geom_core::{Brep, Point3};
+use geom_core::curve::{ArcCurve, Curve, LineCurve, PolylineCurve};
+use geom_core::{Brep, Point3, Vec3};
 use geom_ops::{
     edge_trim_counts, naked_edges, pipe_curve, pipe_curve_mitered, solid_area, solid_volume,
     ClosedMode, OpsError, PipeOptions,
@@ -283,8 +283,9 @@ fn miter_near_reversal_is_explicit() {
 }
 
 #[test]
-fn miter_rejects_unsupported_closed_mode() {
-    let rail = polyline(
+fn miter_closed_mode_and_options_and_delegation() {
+    let radius = 0.5;
+    let open_bent = polyline(
         vec![
             point(0.0, 0.0, 0.0),
             point(2.0, 0.0, 0.0),
@@ -292,10 +293,184 @@ fn miter_rejects_unsupported_closed_mode() {
         ],
         false,
     );
-    let options = PipeOptions {
+    let auto_options = PipeOptions {
         closed: ClosedMode::Auto,
         ..PipeOptions::default()
     };
-    // Auto + 开放折线仍应成功（这里只确认选项组合不误报）。
-    assert!(pipe_curve_mitered(&rail, 0.5, &options).is_ok());
+    let auto_brep = pipe_curve_mitered(&open_bent, radius, &auto_options).expect("Auto + 开放折线");
+    assert_watertight(&auto_brep);
+    assert_close(
+        solid_volume(&auto_brep, 1e-9).unwrap(),
+        PI * radius * radius * 4.0,
+        1e-6,
+        "Auto miter 体积",
+    );
+
+    // ClosedMode::Closed 用于开放折线必须报错 pipe.open-rail。
+    let closed_mode = PipeOptions {
+        closed: ClosedMode::Closed,
+        ..PipeOptions::default()
+    };
+    assert_eq!(
+        error_code(pipe_curve_mitered(&open_bent, radius, &closed_mode)),
+        "pipe.open-rail"
+    );
+
+    // ClosedMode::Open 用于闭合折线必须报错 pipe.closed-rail。
+    let closed_bent = polyline(
+        vec![
+            point(0.0, 0.0, 0.0),
+            point(2.0, 0.0, 0.0),
+            point(2.0, 2.0, 0.0),
+            point(0.0, 2.0, 0.0),
+        ],
+        true,
+    );
+    let open_mode = PipeOptions {
+        closed: ClosedMode::Open,
+        ..PipeOptions::default()
+    };
+    assert_eq!(
+        error_code(pipe_curve_mitered(&closed_bent, radius, &open_mode)),
+        "pipe.closed-rail"
+    );
+
+    // options.up 与起点切向平行时报错 pipe.up。
+    let parallel_up = PipeOptions {
+        up: Some(Vec3::X),
+        ..PipeOptions::default()
+    };
+    assert_eq!(
+        error_code(pipe_curve_mitered(&open_bent, radius, &parallel_up)),
+        "pipe.up"
+    );
+
+    // 非 Polyline 轨道（Line / Arc）直接委托给 pipe_curve，结果逐值一致。
+    let line_rail = Curve::Line(LineCurve {
+        reversed: false,
+        start: Point3::ORIGIN,
+        end: point(0.0, 0.0, 3.0),
+    });
+    let line_miter = pipe_curve_mitered(&line_rail, radius, &miter_options()).expect("Line 委托");
+    let line_plain = pipe_curve(&line_rail, radius, &miter_options()).expect("Line 普通");
+    assert_watertight(&line_miter);
+    assert_close(
+        solid_volume(&line_miter, 1e-9).unwrap(),
+        solid_volume(&line_plain, 1e-9).unwrap(),
+        1e-12,
+        "Line 委托体积",
+    );
+
+    let arc_rail = Curve::Arc(ArcCurve {
+        reversed: false,
+        center: Point3::ORIGIN,
+        radius: 2.0,
+        normal: Vec3::Z,
+        x_axis: Vec3::X,
+        start_angle: 0.0,
+        end_angle: std::f64::consts::FRAC_PI_2,
+    });
+    let arc_miter = pipe_curve_mitered(&arc_rail, radius, &miter_options()).expect("Arc 委托");
+    let arc_plain = pipe_curve(&arc_rail, radius, &miter_options()).expect("Arc 普通");
+    assert_watertight(&arc_miter);
+    assert_close(
+        solid_volume(&arc_miter, 1e-9).unwrap(),
+        solid_volume(&arc_plain, 1e-9).unwrap(),
+        1e-12,
+        "Arc 委托体积",
+    );
+}
+
+#[test]
+fn miter_handles_duplicate_vertices_collinear_bends_and_non_planar_3d_rail() {
+    let radius = 0.4;
+
+    // 含连续重复点的折角折线：自动去重后仍正常构造斜接管道。
+    let dup_bent = polyline(
+        vec![
+            point(0.0, 0.0, 0.0),
+            point(2.0, 0.0, 0.0),
+            point(2.0, 0.0, 0.0),
+            point(2.0, 2.0, 0.0),
+        ],
+        false,
+    );
+    let dup_pipe =
+        pipe_curve_mitered(&dup_bent, radius, &miter_options()).expect("重复点去重 miter");
+    assert_watertight(&dup_pipe);
+    assert_eq!(dup_pipe.faces.len(), 4);
+    assert_close(
+        solid_volume(&dup_pipe, 1e-9).unwrap(),
+        PI * radius * radius * 4.0,
+        1e-6,
+        "重复点去重体积",
+    );
+
+    // 全部点重合的退化折线报错 pipe.rail-degenerate。
+    let all_same = polyline(
+        vec![
+            point(1.0, 1.0, 1.0),
+            point(1.0, 1.0, 1.0),
+            point(1.0, 1.0, 1.0),
+        ],
+        false,
+    );
+    assert_eq!(
+        error_code(pipe_curve_mitered(&all_same, radius, &miter_options())),
+        "pipe.rail-degenerate"
+    );
+
+    // 共线分段 + 90° 弯头：3 段侧片 + 2 个端盖。
+    let collinear_plus_bend = polyline(
+        vec![
+            point(0.0, 0.0, 0.0),
+            point(1.0, 0.0, 0.0),
+            point(2.0, 0.0, 0.0),
+            point(2.0, 2.0, 0.0),
+        ],
+        false,
+    );
+    let col_pipe =
+        pipe_curve_mitered(&collinear_plus_bend, radius, &miter_options()).expect("共线+直角");
+    assert_watertight(&col_pipe);
+    assert_eq!(col_pipe.faces.len(), 5);
+    assert_close(
+        solid_volume(&col_pipe, 1e-9).unwrap(),
+        PI * radius * radius * 4.0,
+        1e-6,
+        "共线+直角体积",
+    );
+    assert_close(
+        solid_area(&col_pipe, 1e-9).unwrap(),
+        TAU * radius * 4.0 + 2.0 * PI * radius * radius,
+        1e-5,
+        "共线+直角面积",
+    );
+
+    // 非平面三维多弯头折线（X -> Y -> Z 三个正交方向）。
+    let spatial = polyline(
+        vec![
+            point(0.0, 0.0, 0.0),
+            point(2.0, 0.0, 0.0),
+            point(2.0, 2.0, 0.0),
+            point(2.0, 2.0, 2.0),
+        ],
+        false,
+    );
+    let spatial_pipe =
+        pipe_curve_mitered(&spatial, radius, &miter_options()).expect("三维非平面多弯头");
+    assert_watertight(&spatial_pipe);
+    assert_eq!(spatial_pipe.faces.len(), 5);
+    assert_close(
+        solid_volume(&spatial_pipe, 1e-9).unwrap(),
+        PI * radius * radius * 6.0,
+        1e-6,
+        "三维多弯头体积",
+    );
+    assert_close(
+        solid_area(&spatial_pipe, 1e-9).unwrap(),
+        TAU * radius * 6.0 + 2.0 * PI * radius * radius,
+        1e-5,
+        "三维多弯头面积",
+    );
 }

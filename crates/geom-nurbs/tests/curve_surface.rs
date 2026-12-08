@@ -275,10 +275,18 @@ fn line_sphere_zero_one_two_hits() {
     let through = line_curve(Point3::new(-2.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0));
     let hits = intersect_curve_surface(&through, &sphere(1.0), &options()).unwrap();
     assert_eq!(hits.len(), 2, "hits = {hits:?}");
+    let (mut seen_pos, mut seen_neg) = (false, false);
     for hit in &hits {
         assert!((hit.point.to_vec3().length() - 1.0).abs() < 1e-9);
+        assert!(hit.point.y.abs() < 1e-9 && hit.point.z.abs() < 1e-9);
         assert!(hit.transverse);
+        if (hit.point.x - 1.0).abs() < 1e-9 {
+            seen_pos = true;
+        } else if (hit.point.x + 1.0).abs() < 1e-9 {
+            seen_neg = true;
+        }
     }
+    assert!(seen_pos && seen_neg, "应同时命中 x=±1：{hits:?}");
 }
 
 #[test]
@@ -288,6 +296,7 @@ fn arc_cylinder_two_known_hits() {
     let hits = intersect_curve_surface(&curve, &cylinder_x(1.0), &options()).unwrap();
     assert_eq!(hits.len(), 2, "hits = {hits:?}");
     let expected = 3.0_f64.sqrt();
+    let (mut seen_pos, mut seen_neg) = (false, false);
     for hit in &hits {
         assert!((hit.point.y - 1.0).abs() < 1e-8, "point = {:?}", hit.point);
         assert!(
@@ -295,10 +304,16 @@ fn arc_cylinder_two_known_hits() {
             "x = {}",
             hit.point.x
         );
+        if (hit.point.x - expected).abs() < 1e-8 {
+            seen_pos = true;
+        } else if (hit.point.x + expected).abs() < 1e-8 {
+            seen_neg = true;
+        }
         assert!(hit.point.z.abs() < 1e-9);
         assert!(hit.residual < 1e-9);
         assert!(hit.transverse);
     }
+    assert!(seen_pos && seen_neg, "应同时命中 ±√3：{hits:?}");
     println!(
         "arc-cylinder hits: ({:.12},{:.12}) ({:.12},{:.12})",
         hits[0].point.x, hits[0].point.y, hits[1].point.x, hits[1].point.y
@@ -337,14 +352,21 @@ fn line_cone_two_hits() {
     let curve = line_curve(Point3::new(-2.0, 0.0, 1.0), Point3::new(2.0, 0.0, 1.0));
     let hits = intersect_curve_surface(&curve, &cone, &options()).unwrap();
     assert_eq!(hits.len(), 2, "hits = {hits:?}");
+    let (mut seen_pos, mut seen_neg) = (false, false);
     for hit in &hits {
         assert!(
             (hit.point.x.abs() - 1.0).abs() < 1e-8,
             "x = {}",
             hit.point.x
         );
+        if (hit.point.x - 1.0).abs() < 1e-8 {
+            seen_pos = true;
+        } else if (hit.point.x + 1.0).abs() < 1e-8 {
+            seen_neg = true;
+        }
         assert!((hit.v - 1.0).abs() < 1e-8, "v = {}", hit.v);
     }
+    assert!(seen_pos && seen_neg, "应同时命中 x=±1：{hits:?}");
 }
 
 #[test]
@@ -360,10 +382,17 @@ fn line_revolution_surface_two_hits() {
     let curve = line_curve(Point3::new(-2.0, 0.0, 1.0), Point3::new(2.0, 0.0, 1.0));
     let hits = intersect_curve_surface(&curve, &surface, &options()).unwrap();
     assert_eq!(hits.len(), 2, "hits = {hits:?}");
+    let (mut seen_pos, mut seen_neg) = (false, false);
     for hit in &hits {
         assert!((hit.point.x.abs() - 1.0).abs() < 1e-8);
-        assert!(hit.point.z.abs() - 1.0 < 1e-8);
+        assert!((hit.point.z - 1.0).abs() < 1e-8, "z = {}", hit.point.z);
+        if (hit.point.x - 1.0).abs() < 1e-8 {
+            seen_pos = true;
+        } else if (hit.point.x + 1.0).abs() < 1e-8 {
+            seen_neg = true;
+        }
     }
+    assert!(seen_pos && seen_neg, "应同时命中 x=±1：{hits:?}");
 }
 
 #[test]
@@ -586,15 +615,16 @@ fn performance_one_thousand_candidates() {
         report.hits.len(),
         elapsed
     );
+    let budget = if cfg!(debug_assertions) { 15.0 } else { 1.0 };
     assert!(
-        elapsed.as_secs_f64() < 5.0,
-        "1k 候选耗时 {elapsed:?} 超过 5 s（debug）"
+        elapsed.as_secs_f64() < budget,
+        "1k 候选耗时 {elapsed:?} 超过 {budget} s"
     );
 }
 
 #[test]
 fn performance_typical_single_pairs_under_10ms() {
-    // 典型单对曲线-曲面：解析平面/圆柱/球各跑 200 次，取平均。
+    // 典型单对曲线-曲面：解析平面/圆柱/球各跑 100 次，取最优。
     let cases: Vec<(&str, Curve, Surface)> = vec![
         (
             "line-plane",
@@ -612,6 +642,7 @@ fn performance_typical_single_pairs_under_10ms() {
             sphere(1.0),
         ),
     ];
+    let budget = if cfg!(debug_assertions) { 0.1 } else { 0.01 };
     for (name, curve, surface) in cases {
         let iterations = 100;
         let start = Instant::now();
@@ -628,12 +659,13 @@ fn performance_typical_single_pairs_under_10ms() {
             average * 1000.0,
             best * 1000.0
         );
-        // 取单次最优值规避 debug 构建下测试线程并发造成的抖动；release 实测
+        // 取单次最优值并区分 debug/release 阈值，规避 debug 构建及测试并发抖动；release 实测
         // 见 docs/m4a-report.md（直线-平面 0.014 ms、圆柱 0.94 ms、球 0.37 ms）。
         assert!(
-            best < 0.01,
-            "{name} 单次最优 {:.3} ms 超过 10 ms",
-            best * 1000.0
+            best < budget,
+            "{name} 单次最优 {:.3} ms 超过 {:.1} ms",
+            best * 1000.0,
+            budget * 1000.0
         );
     }
 }

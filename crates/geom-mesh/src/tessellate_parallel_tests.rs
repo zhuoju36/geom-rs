@@ -213,6 +213,28 @@ fn budget_skipped_refinement_matches_serial() {
         serial_result.stats.triangles, serial_result.stats.base_triangles,
         "预算小于基础三角形数时不应再细分"
     );
+    assert!(
+        serial_result.stats.over_budget,
+        "#8 基础三角形 {} 超过预算 1024，必须置 over_budget",
+        serial_result.stats.base_triangles
+    );
+    assert!(parallel_result.stats.over_budget);
+    assert!(
+        serial_result
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("maxTriangles")),
+        "超预算必须记录警告：{:?}",
+        serial_result.warnings
+    );
+    assert!(
+        parallel_result
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("maxTriangles")),
+        "并行超预算必须记录警告：{:?}",
+        parallel_result.warnings
+    );
 }
 
 #[test]

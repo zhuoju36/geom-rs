@@ -753,4 +753,49 @@ mod tests {
         );
         assert!(error.message.contains("拟合"), "原因：{}", error.message);
     }
+
+    #[test]
+    fn fit_curve_2d_fits_arc_and_line_within_tolerance() {
+        let count = 1024usize;
+        let arc: Vec<[f64; 2]> = (0..=count)
+            .map(|index| {
+                let angle = std::f64::consts::FRAC_PI_2 * index as f64 / count as f64;
+                [angle.cos(), angle.sin()]
+            })
+            .collect();
+        let result = fit_curve_2d(&arc, 2e-6).expect("2D 圆弧拟合");
+        assert!(result.max_error <= 2e-6, "2D 误差 {}", result.max_error);
+        let Curve::Nurbs(curve) = result.curve else {
+            panic!("光滑 2D 圆弧应拟合为单条 NURBS");
+        };
+        assert!(curve.control_points.iter().all(|p| p.z == 0.0));
+        assert_eq!(curve.control_points[0], Point3::new(1.0, 0.0, 0.0));
+        assert_eq!(
+            *curve.control_points.last().unwrap(),
+            Point3::new(arc[count][0], arc[count][1], 0.0)
+        );
+
+        let straight = [[0.0, 0.0], [0.5, 0.25], [1.0, 0.5]];
+        let line = fit_curve_2d(&straight, 1e-9).expect("2D 直线拟合");
+        assert_eq!(line.control_points, 2);
+        assert_eq!(line.max_error, 0.0);
+    }
+
+    #[test]
+    fn rejects_invalid_tolerance_too_few_samples_and_coincident_points() {
+        let line = [Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)];
+        for tolerance in [0.0, -1e-3, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let err = fit_curve(&line, tolerance).expect_err("非法容差应拒绝");
+            assert!(err.best_error.is_infinite(), "非法容差应无有效拟合");
+        }
+        assert!(fit_curve(&[], 1e-6).is_err());
+        assert!(fit_curve(&[Point3::ORIGIN], 1e-6).is_err());
+        assert!(fit_curve_2d(&[[0.0, 0.0]], 1e-6).is_err());
+
+        let coincident_two = [Point3::ORIGIN, Point3::ORIGIN];
+        assert!(fit_curve(&coincident_two, 1e-6).is_err());
+        let coincident_many = [Point3::new(1.0, 2.0, 3.0); 5];
+        assert!(fit_curve(&coincident_many, 1e-6).is_err());
+        assert!(fit_curve_2d(&[[0.5, 0.5]; 4], 1e-6).is_err());
+    }
 }

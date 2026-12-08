@@ -462,7 +462,10 @@ fn sphere_octant_from_details(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{assert_close, error_code, find_edge, point, unit_box_brep};
+    use crate::test_support::{
+        assert_close, assert_euler_solid, error_code, find_edge, point, sheared_box_brep,
+        unit_box_brep,
+    };
 
     fn corner_edges(brep: &Brep) -> Vec<usize> {
         vec![
@@ -478,8 +481,7 @@ mod tests {
         let edges = corner_edges(&brep);
         let radius = 0.2;
         let result = fillet_edges_corner(&brep, &edges, radius).expect("盒子角部混合");
-        assert_eq!(crate::naked_edge_count(&result), 0);
-        result.validate().expect("Brep 校验");
+        assert_euler_solid(&result, 0);
         assert_eq!(
             result
                 .surfaces
@@ -535,6 +537,95 @@ mod tests {
         assert_eq!(
             error_code(fillet_edges_corner(&brep, &opposite, 0.2)),
             "fillet.corner"
+        );
+        // 边索引越界。
+        assert_eq!(
+            error_code(fillet_edges_corner(
+                &brep,
+                &[edges[0], edges[1], brep.edges.len()],
+                0.2
+            )),
+            "fillet.edge-index"
+        );
+        // 非流形输入（缺一个面）：PlanarInput::extract 先于 fillet.non-manifold 返回 blend.non-manifold。
+        let mut open = unit_box_brep();
+        open.faces.pop();
+        assert_eq!(
+            error_code(fillet_edges_corner(&open, &edges, 0.2)),
+            "blend.non-manifold"
+        );
+    }
+
+    #[test]
+    fn corner_blend_rejects_non_orthogonal_and_rotated_corners() {
+        use crate::planar::{PlanarFace, PlanarSolid};
+        use geom_core::surface::PlaneSurface;
+
+        // 1) 斜切盒：角点相邻面不垂直，触发 fillet.corner-unsupported。
+        let sheared = sheared_box_brep();
+        let corner_pt = point(1.3, 0.2, 1.0);
+        let sheared_edges = vec![
+            find_edge(&sheared, point(1.0, 0.0, 0.0), corner_pt),
+            find_edge(&sheared, point(0.3, 0.2, 1.0), corner_pt),
+            find_edge(&sheared, point(1.3, 1.2, 1.0), corner_pt),
+        ];
+        assert_eq!(
+            error_code(fillet_edges_corner(&sheared, &sheared_edges, 0.1)),
+            "fillet.corner-unsupported"
+        );
+
+        // 2) 正交但绕 Z 轴旋转 45° 的盒子：法向不平行世界坐标轴，触发 fillet.corner-unsupported。
+        let angle = std::f64::consts::FRAC_PI_4;
+        let (sin, cos) = angle.sin_cos();
+        let rotate = |x: f64, y: f64, z: f64| point(x * cos - y * sin, x * sin + y * cos, z);
+        let corners = [
+            rotate(0.0, 0.0, 0.0),
+            rotate(1.0, 0.0, 0.0),
+            rotate(1.0, 1.0, 0.0),
+            rotate(0.0, 1.0, 0.0),
+            rotate(0.0, 0.0, 1.0),
+            rotate(1.0, 0.0, 1.0),
+            rotate(1.0, 1.0, 1.0),
+            rotate(0.0, 1.0, 1.0),
+        ];
+        let mut faces = Vec::new();
+        for (idx, normal) in [
+            ([0, 3, 2, 1], -Vec3::Z),
+            ([4, 5, 6, 7], Vec3::Z),
+            ([0, 1, 5, 4], Vec3::new(sin, -cos, 0.0)),
+            ([2, 3, 7, 6], Vec3::new(-sin, cos, 0.0)),
+            ([1, 2, 6, 5], Vec3::new(cos, sin, 0.0)),
+            ([0, 4, 7, 3], Vec3::new(-cos, -sin, 0.0)),
+        ] {
+            let outer: Vec<Point3> = idx.iter().map(|i| corners[*i]).collect();
+            faces.push(
+                PlanarFace::new(
+                    PlaneSurface {
+                        origin: outer[0],
+                        normal,
+                        x_axis: if normal.z.abs() < 0.9 {
+                            Vec3::Z
+                        } else {
+                            Vec3::new(cos, sin, 0.0)
+                        },
+                    },
+                    outer,
+                )
+                .expect("旋转盒面片"),
+            );
+        }
+        let rotated = PlanarSolid::new(faces)
+            .expect("旋转盒子")
+            .to_brep()
+            .expect("旋转盒子 Brep");
+        let rotated_edges = vec![
+            find_edge(&rotated, corners[2], corners[6]),
+            find_edge(&rotated, corners[5], corners[6]),
+            find_edge(&rotated, corners[7], corners[6]),
+        ];
+        assert_eq!(
+            error_code(fillet_edges_corner(&rotated, &rotated_edges, 0.1)),
+            "fillet.corner-unsupported"
         );
     }
 

@@ -142,7 +142,9 @@ fn disjoint_union_volume_sums_both_shells() {
     let first = box_solid(point(0.0, 0.0, 0.0), point(1.0, 1.0, 1.0));
     let second = box_solid(point(3.0, 0.0, 0.0), point(4.0, 1.0, 1.0));
     let result = union(&first, &second, &Default::default()).expect("相离并集");
+    assert_watertight(&result.brep);
     assert_eq!(result.brep.shells.len(), 2);
+    assert_eq!(result.report.shell_count, 2);
     let volume = geom_ops::solid_volume(&result.brep, 1e-9).expect("体积");
     assert_close(volume, 2.0, 1e-9, "相离并集体积");
     assert_close(
@@ -151,6 +153,9 @@ fn disjoint_union_volume_sums_both_shells() {
         1e-9,
         "geom-ops 与布尔报告体积",
     );
+    let area = geom_ops::solid_area(&result.brep, 1e-9).expect("面积");
+    assert_close(area, 12.0, 1e-9, "相离并集面积");
+    assert_close(area, result.report.area, 1e-9, "geom-ops 与布尔报告面积");
 }
 
 #[test]

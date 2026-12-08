@@ -460,14 +460,21 @@ fn coarse_grid_limits_still_find_known_line_cylinder_hits() {
     };
     let hits = intersect_curve_surface(&curve, &cylinder_z(1.0), &coarse).unwrap();
     assert_eq!(hits.len(), 2, "hits = {hits:?}");
+    let (mut seen_pos, mut seen_neg) = (false, false);
     for hit in &hits {
         assert!(
             (hit.point.x.abs() - 1.0).abs() < 1e-7,
             "x = {}",
             hit.point.x
         );
+        if (hit.point.x - 1.0).abs() < 1e-7 {
+            seen_pos = true;
+        } else if (hit.point.x + 1.0).abs() < 1e-7 {
+            seen_neg = true;
+        }
         assert!(hit.residual < 1e-7, "residual = {}", hit.residual);
     }
+    assert!(seen_pos && seen_neg, "应同时命中 x=±1：{hits:?}");
 }
 
 #[test]
@@ -548,6 +555,7 @@ fn periodic_nurbs_circle_crosses_vertical_plane_and_wraps_parameters() {
     let curve = Curve::Nurbs(periodic_circle(1.0));
     let hits = intersect_curve_surface(&curve, &surface, &options()).unwrap();
     assert_eq!(hits.len(), 2, "hits = {hits:?}");
+    let (mut seen_pos, mut seen_neg) = (false, false);
     for hit in &hits {
         assert!(hit.point.x.abs() < 1e-8, "point = {:?}", hit.point);
         assert!(
@@ -555,6 +563,11 @@ fn periodic_nurbs_circle_crosses_vertical_plane_and_wraps_parameters() {
             "point = {:?}",
             hit.point
         );
+        if (hit.point.y - 1.0).abs() < 1e-8 {
+            seen_pos = true;
+        } else if (hit.point.y + 1.0).abs() < 1e-8 {
+            seen_neg = true;
+        }
         assert!(hit.point.z.abs() < 1e-9);
         assert!(hit.t >= 0.0 && hit.t <= 4.0, "t = {}", hit.t);
         // 平面 x_axis = Y：u 就是命中点 y 坐标（非周期方向，允许 [-1, 1]）。
@@ -567,6 +580,7 @@ fn periodic_nurbs_circle_crosses_vertical_plane_and_wraps_parameters() {
         assert!(hit.residual < 1e-9);
         assert!(hit.transverse);
     }
+    assert!(seen_pos && seen_neg, "应同时命中 y=±1：{hits:?}");
     // 圆参数域跨度 4：两个交点把圆分成两半，参数差应约为 2。
     let delta = (hits[0].t - hits[1].t).abs();
     assert!((delta - 2.0).abs() < 1e-6, "t 差 = {delta}");
@@ -580,16 +594,23 @@ fn line_tangent_to_torus_is_reported_as_non_transverse() {
     let curve = line(Point3::new(-5.0, 0.0, 0.5), Point3::new(5.0, 0.0, 0.5));
     let report = intersect_curve_surface_report(&curve, &torus(2.0, 0.5), &options()).unwrap();
     assert_eq!(report.hits.len(), 2, "hits = {:?}", report.hits);
+    let (mut seen_pos, mut seen_neg) = (false, false);
     for hit in &report.hits {
         assert!(
             (hit.point.x.abs() - 2.0).abs() < 1e-5,
             "x = {}",
             hit.point.x
         );
+        if (hit.point.x - 2.0).abs() < 1e-5 {
+            seen_pos = true;
+        } else if (hit.point.x + 2.0).abs() < 1e-5 {
+            seen_neg = true;
+        }
         assert!(hit.point.y.abs() < 1e-7 && (hit.point.z - 0.5).abs() < 1e-7);
         assert!(!hit.transverse, "相切命中必须 transverse=false：{hit:?}");
         assert!(hit.residual < 1e-7, "residual = {}", hit.residual);
     }
+    assert!(seen_pos && seen_neg, "应同时命中 x=±2：{:?}", report.hits);
 }
 
 #[test]
@@ -785,7 +806,7 @@ fn ellipse_and_polycurve_curves_intersect_plane() {
         hits[0].point
     );
 
-    // PolyCurve（直线 + 圆弧）穿过平面：to_nurbs 支持拼接。
+    // PolyCurve（直线 + 圆弧）穿过平面：分别穿过直线段（z=-0.5）与圆弧段（x=0）。
     let polycurve = Curve::PolyCurve(
         geom_core::PolyCurve::new(
             vec![
@@ -796,11 +817,53 @@ fn ellipse_and_polycurve_curves_intersect_plane() {
         )
         .unwrap(),
     );
-    let hits = intersect_curve_surface(&polycurve, &plane_z(0.0), &options()).unwrap();
-    assert!(!hits.is_empty(), "hits = {hits:?}");
-    for hit in &hits {
-        assert!(hit.point.z.abs() < 1e-7);
-    }
+    let hits = intersect_curve_surface(&polycurve, &plane_z(-0.5), &options()).unwrap();
+    assert_eq!(hits.len(), 1, "hits = {hits:?}");
+    assert!(
+        hits[0].point.approx_eq(Point3::new(-1.0, 0.0, -0.5), 1e-7),
+        "point = {:?}",
+        hits[0].point
+    );
+
+    let hits = intersect_curve_surface(&polycurve, &surface, &options()).unwrap();
+    assert_eq!(hits.len(), 1, "hits = {hits:?}");
+    assert!(
+        hits[0].point.approx_eq(Point3::new(0.0, -1.0, 0.0), 1e-7),
+        "point = {:?}",
+        hits[0].point
+    );
+
+    // 立面 PolyCurve（直线 + xz 平面圆弧）横截穿过 z=0 平面两次。
+    let vertical_polycurve = Curve::PolyCurve(
+        geom_core::PolyCurve::new(
+            vec![
+                line(Point3::new(-1.0, 0.0, -1.0), Point3::new(-1.0, 0.0, 0.0)),
+                Curve::Arc(geom_core::ArcCurve {
+                    reversed: false,
+                    center: Point3::ORIGIN,
+                    radius: 1.0,
+                    normal: Vec3::Y,
+                    x_axis: Vec3::X,
+                    start_angle: PI,
+                    end_angle: PI + 1.5 * PI,
+                }),
+            ],
+            Vec::new(),
+        )
+        .unwrap(),
+    );
+    let hits = intersect_curve_surface(&vertical_polycurve, &plane_z(0.0), &options()).unwrap();
+    assert_eq!(hits.len(), 2, "hits = {hits:?}");
+    assert!(
+        hits[0].point.approx_eq(Point3::new(-1.0, 0.0, 0.0), 1e-7),
+        "hit[0] = {:?}",
+        hits[0].point
+    );
+    assert!(
+        hits[1].point.approx_eq(Point3::new(1.0, 0.0, 0.0), 1e-7),
+        "hit[1] = {:?}",
+        hits[1].point
+    );
 }
 
 #[test]
@@ -863,4 +926,24 @@ fn cone_and_sphere_hit_normals_are_unit_and_consistent() {
         );
         assert!((hit.surface_normal.length() - 1.0).abs() < 1e-9);
     }
+}
+
+#[test]
+fn closed_polyline_closing_segment_hits_plane() {
+    // 闭合三角形折线：points 不重复首点，闭合段从 (1,0,1) 回到 (1,0,-1)，穿过 z=0。
+    let closed_poly = Curve::Polyline(geom_core::PolylineCurve {
+        reversed: false,
+        points: vec![
+            Point3::new(-1.0, 0.0, -1.0),
+            Point3::new(-1.0, 0.0, 1.0),
+            Point3::new(1.0, 0.0, 1.0),
+        ],
+        closed: true,
+    });
+    let hits = intersect_curve_surface(&closed_poly, &plane_z(0.0), &options()).unwrap();
+    assert_eq!(hits.len(), 2, "hits = {hits:?}");
+    assert!(hits[0].point.approx_eq(Point3::new(-1.0, 0.0, 0.0), 1e-9));
+    assert!(hits[1].point.approx_eq(Point3::new(0.0, 0.0, 0.0), 1e-9));
+    assert!((hits[0].t - 1.0 / 6.0).abs() < 1e-9, "t0 = {}", hits[0].t);
+    assert!((hits[1].t - 5.0 / 6.0).abs() < 1e-9, "t1 = {}", hits[1].t);
 }

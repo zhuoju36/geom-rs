@@ -521,7 +521,20 @@ fn pipe_up_option_is_accepted_for_sampled_curve() {
         up: Some(Vec3::Z),
         ..PipeOptions::default()
     };
-    let brep = pipe_curve(&rail, 0.2, &options).expect("up 模式椭圆管道");
+    let radius = 0.2;
+    let brep = pipe_curve(&rail, radius, &options).expect("up 模式椭圆管道");
     assert_watertight(&brep);
-    assert!(solid_volume(&brep, 1e-9).unwrap() > 0.0);
+    let length = geom_nurbs::arc_length(&geom_nurbs::to_nurbs(&rail).unwrap(), 1e-12).unwrap();
+    let expected_volume = PI * radius * radius * length;
+    let expected_area = TAU * radius * length + 2.0 * PI * radius * radius;
+    let volume = solid_volume(&brep, 1e-9).unwrap();
+    let area = solid_area(&brep, 1e-9).unwrap();
+    assert!(
+        (volume - expected_volume).abs() <= expected_volume * 1e-3,
+        "椭圆轨道管道体积 {volume} vs Pappus {expected_volume}"
+    );
+    assert!(
+        (area - expected_area).abs() <= expected_area * 1e-3,
+        "椭圆轨道管道面积 {area} vs Pappus {expected_area}"
+    );
 }

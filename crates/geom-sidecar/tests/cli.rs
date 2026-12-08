@@ -19,7 +19,12 @@ fn fixture_line() -> String {
         .to_string()
 }
 
-fn run(input: &str, args: &[&str]) -> Output {
+fn run_bytes(input: &[u8], args: &[&str]) -> Output {
+    use std::io::Read as _;
+    use std::time::{Duration, Instant};
+
+    const SUBPROCESS_TIMEOUT: Duration = Duration::from_secs(15);
+
     let mut child = Command::new(env!("CARGO_BIN_EXE_geom-sidecar"))
         .args(args)
         .stdin(Stdio::piped())
@@ -27,11 +32,66 @@ fn run(input: &str, args: &[&str]) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .expect("启动 geom-sidecar 失败");
-    if let Some(mut stdin) = child.stdin.take() {
-        // fail-fast 时子进程可能提前退出，忽略 BrokenPipe。
-        let _ = stdin.write_all(input.as_bytes());
+
+    let stdin_handle = child.stdin.take().map(|mut stdin| {
+        let payload = input.to_vec();
+        std::thread::spawn(move || {
+            // fail-fast 时子进程可能提前退出，忽略 BrokenPipe。
+            let _ = stdin.write_all(&payload);
+        })
+    });
+
+    let mut stdout_pipe = child.stdout.take().expect("stdout");
+    let stdout_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout_pipe.read_to_end(&mut buf);
+        buf
+    });
+
+    let mut stderr_pipe = child.stderr.take().expect("stderr");
+    let stderr_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stderr_pipe.read_to_end(&mut buf);
+        buf
+    });
+
+    let deadline = Instant::now() + SUBPROCESS_TIMEOUT;
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("等待 geom-sidecar 失败") {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            if let Some(handle) = stdin_handle {
+                let _ = handle.join();
+            }
+            let stdout = stdout_handle.join().unwrap_or_default();
+            let stderr = stderr_handle.join().unwrap_or_default();
+            panic!(
+                "geom-sidecar 子进程超过 {}s 超时 (args={args:?}, stdout={}, stderr={})",
+                SUBPROCESS_TIMEOUT.as_secs(),
+                String::from_utf8_lossy(&stdout),
+                String::from_utf8_lossy(&stderr),
+            );
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+
+    if let Some(handle) = stdin_handle {
+        let _ = handle.join();
     }
-    child.wait_with_output().expect("等待 geom-sidecar 失败")
+    let stdout = stdout_handle.join().expect("读取 stdout 失败");
+    let stderr = stderr_handle.join().expect("读取 stderr 失败");
+    Output {
+        status,
+        stdout,
+        stderr,
+    }
+}
+
+fn run(input: &str, args: &[&str]) -> Output {
+    run_bytes(input.as_bytes(), args)
 }
 
 fn stderr_text(output: &Output) -> String {
@@ -551,4 +611,55 @@ fn degenerate_loop_warns_and_skips_face() {
     let stats: Value = serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
     assert_eq!(stats["skippedFaces"], 1);
     assert_eq!(stats["triangles"], 0);
+}
+
+#[test]
+fn invalid_utf8_stdin_exits_2() {
+    let output = run_bytes(b"{\"type\":\"done\"}\n\xff\xfe\xfd\n", &[]);
+    assert_exit_2(&output, "IO 错误");
+    assert!(
+        stderr_text(&output).contains("UTF-8"),
+        "stderr: {}",
+        stderr_text(&output)
+    );
+}
+
+#[test]
+fn tessellate_mixed_batch_continues_and_fail_fast_stops() {
+    let invalid_brep = r#"{"kind":"brep","faces":[{"surface":{"kind":"plane","origin":[0,0,0],"normal":[0,0,1],"xAxis":[1,0,0]},"orientation":"forward","loops":[]}]}"#;
+    let input = format!(
+        "{{\"type\":\"header\"}}\n{{bad json}}\n{invalid_brep}\n{}\n",
+        fixture_line()
+    );
+
+    let output = run(&input, &["--tessellate", "--stats"]);
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8(output.stdout.clone()).expect("stdout 应为 UTF-8");
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 1, "混合批次中仅合法 Brep 应输出网格");
+    let mesh: Value = serde_json::from_str(lines[0]).unwrap();
+    assert_eq!(mesh["format"], "bio-geom-mesh");
+    let stderr = stderr_text(&output);
+    assert!(
+        stderr.contains("第 2 行: JSON 解析失败"),
+        "stderr: {stderr}"
+    );
+    assert!(stderr.contains("第 3 行: 几何校验失败"), "stderr: {stderr}");
+    let stats: Value = serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
+    assert_eq!(stats["lines"], 4);
+    assert_eq!(stats["skippedLines"], 1);
+    assert_eq!(stats["failedLines"], 2);
+    assert_eq!(stats["breps"], 1);
+    assert_eq!(stats["tessellatedBreps"], 1);
+
+    let fast_output = run(&input, &["--tessellate", "--fail-fast", "--stats"]);
+    assert_eq!(fast_output.status.code(), Some(1));
+    assert!(fast_output.stdout.is_empty(), "fail-fast 不应输出网格");
+    let fast_stats: Value =
+        serde_json::from_str(stderr_text(&fast_output).lines().last().unwrap()).unwrap();
+    assert_eq!(fast_stats["lines"], 2);
+    assert_eq!(fast_stats["skippedLines"], 1);
+    assert_eq!(fast_stats["failedLines"], 1);
+    assert_eq!(fast_stats["breps"], 0);
+    assert_eq!(fast_stats["tessellatedBreps"], 0);
 }

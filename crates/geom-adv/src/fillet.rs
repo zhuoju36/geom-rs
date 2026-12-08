@@ -669,7 +669,8 @@ mod tests {
     use super::*;
     use crate::planar::PlanarSolid;
     use crate::test_support::{
-        assert_close, error_code, find_edge, l_prism_brep, point, sheared_box_brep, unit_box_brep,
+        assert_close, assert_euler_solid, error_code, find_edge, l_prism_brep, point,
+        sheared_box_brep, unit_box_brep,
     };
     use crate::topology::LoopSegment;
     use geom_core::curve::{Curve, PolylineCurve};
@@ -799,7 +800,7 @@ mod tests {
             .collect();
         let radius = 0.1;
         let result = fillet_edges(&brep, &edges, radius).expect("四条竖边同时圆角");
-        assert_eq!(crate::naked_edge_count(&result), 0);
+        assert_euler_solid(&result, 0);
         assert_eq!(
             result
                 .surfaces
@@ -811,6 +812,9 @@ mod tests {
         let volume = geom_ops::solid_volume(&result, 1e-9).expect("体积");
         let corner = radius * radius - std::f64::consts::PI * radius * radius / 4.0;
         assert_close(volume, 1.0 - 4.0 * corner, 1e-9, "四边圆角体积");
+        let area = geom_ops::solid_area(&result, 1e-9).expect("面积");
+        let expected_area = 6.0 - 8.0 * radius + 2.0 * std::f64::consts::PI * radius - 8.0 * corner;
+        assert_close(area, expected_area, 1e-9, "四边圆角面积");
     }
 
     #[test]
@@ -1043,8 +1047,7 @@ mod tests {
         let edge = find_edge(&brep, point(1.0, 1.0, 0.0), point(1.0, 1.0, 1.0));
         let radius = 0.2;
         let result = fillet_edges_concave(&brep, &[edge], radius).expect("L 形凹边圆角");
-        assert_eq!(crate::naked_edge_count(&result), 0, "凹边圆角必须水密");
-        result.validate().expect("Brep 校验");
+        assert_euler_solid(&result, 0);
         // L 形棱柱体积 3；凹边增加材料 r²−πr²/4。
         let expected_volume = 3.0 + (radius * radius - PI * radius * radius / 4.0);
         let volume = geom_ops::solid_volume(&result, 1e-10).expect("体积");

@@ -365,6 +365,7 @@ fn periodic_circle_seam_hit_is_deduped() {
     let curve = Curve::Nurbs(periodic_circle(1.0));
     let hits = intersect_curve_surface(&curve, &surface, &options()).unwrap();
     assert_eq!(hits.len(), 2, "hits = {hits:?}");
+    let (mut seen_pos, mut seen_neg) = (false, false);
     for hit in &hits {
         assert!(hit.point.y.abs() < 1e-8, "point = {:?}", hit.point);
         assert!(
@@ -372,9 +373,15 @@ fn periodic_circle_seam_hit_is_deduped() {
             "point = {:?}",
             hit.point
         );
+        if (hit.point.x - 1.0).abs() < 1e-8 {
+            seen_pos = true;
+        } else if (hit.point.x + 1.0).abs() < 1e-8 {
+            seen_neg = true;
+        }
         assert!(hit.t >= 0.0 && hit.t <= 4.0, "t = {}", hit.t);
         assert!(hit.transverse);
     }
+    assert!(seen_pos && seen_neg, "应同时命中 x=±1：{hits:?}");
     assert!(
         hits.iter()
             .any(|hit| hit.t < 1e-9 || (hit.t - 4.0).abs() < 1e-9),

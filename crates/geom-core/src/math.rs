@@ -510,6 +510,27 @@ mod tests {
             twice.apply_point(Point3::ORIGIN),
             Point3::new(2.0, 4.0, 6.0)
         );
+
+        // 非交换组合验证：旋转 90°(Z) 与平移 (1,0,0) 的不同先后顺序。
+        let rotate_z_90 = Transform::from_matrix([
+            [0.0, -1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ]);
+        let translate_x = Transform::from_translation(Vec3::new(1.0, 0.0, 0.0));
+        let rot_then_trans = rotate_z_90.then(translate_x);
+        let trans_then_rot = translate_x.then(rotate_z_90);
+        // 点 (1,0,0)：先旋转得 (0,1,0) 再平移得 (1,1,0)；先平移得 (2,0,0) 再旋转得 (0,2,0)。
+        assert_eq!(
+            rot_then_trans.apply_point(Point3::new(1.0, 0.0, 0.0)),
+            Point3::new(1.0, 1.0, 0.0)
+        );
+        assert_eq!(
+            trans_then_rot.apply_point(Point3::new(1.0, 0.0, 0.0)),
+            Point3::new(0.0, 2.0, 0.0)
+        );
+        assert_ne!(rot_then_trans, trans_then_rot);
     }
 
     #[test]

@@ -318,6 +318,42 @@ mod tests {
     }
 
     #[test]
+    fn available_threads_respects_geom_tess_threads_env() {
+        struct EnvGuard(Option<std::ffi::OsString>);
+        impl Drop for EnvGuard {
+            fn drop(&mut self) {
+                match &self.0 {
+                    Some(previous) => std::env::set_var("GEOM_TESS_THREADS", previous),
+                    None => std::env::remove_var("GEOM_TESS_THREADS"),
+                }
+            }
+        }
+        let _guard = EnvGuard(std::env::var_os("GEOM_TESS_THREADS"));
+
+        std::env::set_var("GEOM_TESS_THREADS", "1");
+        assert_eq!(available_threads(), 1);
+
+        std::env::set_var("GEOM_TESS_THREADS", " 3 ");
+        assert_eq!(available_threads(), 3);
+
+        std::env::set_var("GEOM_TESS_THREADS", "999");
+        assert_eq!(available_threads(), MAX_THREADS);
+
+        let fallback = std::thread::available_parallelism()
+            .map(|count| count.get())
+            .unwrap_or(1)
+            .clamp(1, MAX_THREADS);
+        std::env::set_var("GEOM_TESS_THREADS", "0");
+        assert_eq!(available_threads(), fallback);
+
+        std::env::set_var("GEOM_TESS_THREADS", "not_a_number");
+        assert_eq!(available_threads(), fallback);
+
+        std::env::remove_var("GEOM_TESS_THREADS");
+        assert_eq!(available_threads(), fallback);
+    }
+
+    #[test]
     fn worker_panic_propagates() {
         let values: Vec<usize> = (0..64).collect();
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

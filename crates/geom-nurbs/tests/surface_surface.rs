@@ -424,7 +424,7 @@ fn plane_cone_unbounded_hyperbola_is_truncated_with_warning() {
     for curve in &result.curves {
         assert!(!curve.closed);
         for sample in &curve.points {
-            assert!((sample.point.x.abs() - 1.0).abs() < 1e-10);
+            assert!((sample.point.x - 1.0).abs() < 1e-10);
             assert!(sample.point.z.abs() <= 100.0 + 1e-6);
         }
     }
@@ -577,29 +577,46 @@ fn cylinder_cylinder_crossing_axes_sampled_curves() {
 
 #[test]
 fn swapping_surface_order_keeps_geometry_and_parameters_consistent() {
-    let pairs: [(Surface, Surface); 5] = [
+    // (surface_a, surface_b, expected_line_dot): plane-plane 交换后法向叉积反向（-1），
+    // plane-cylinder 平行交线沿圆柱轴同向（+1）。
+    let pairs: [(Surface, Surface, f64); 7] = [
         (
             plane(Point3::new(0.0, 0.0, 0.5), Vec3::Z, Vec3::X),
             z_cylinder(2.0),
+            0.0,
         ),
         (
             plane(Point3::new(0.0, 0.0, 1.0), Vec3::Z, Vec3::X),
             sphere(Point3::ORIGIN, 2.0),
+            0.0,
         ),
         (
             sphere(Point3::ORIGIN, 2.0),
             sphere(Point3::new(2.0, 0.0, 0.0), 2.0),
+            0.0,
         ),
         (
             xy_plane(0.5),
             torus(Point3::ORIGIN, Vec3::Z, Vec3::X, 3.0, 1.0),
+            0.0,
         ),
         (
             z_cylinder(1.0),
             cylinder(Point3::ORIGIN, Vec3::X, Vec3::Y, 1.0),
+            0.0,
+        ),
+        (
+            plane(Point3::ORIGIN, Vec3::Z, Vec3::X),
+            plane(Point3::ORIGIN, Vec3::X, Vec3::Y),
+            -1.0,
+        ),
+        (
+            plane(Point3::new(0.5, 0.0, 0.0), Vec3::X, Vec3::Y),
+            z_cylinder(1.0),
+            1.0,
         ),
     ];
-    for (first, second) in pairs {
+    for (first, second, expected_line_dot) in pairs {
         let forward = intersect_surface_surface(&first, &second, &options());
         let backward = intersect_surface_surface(&second, &first, &options());
         assert_eq!(forward.curves.len(), backward.curves.len());
@@ -635,7 +652,10 @@ fn swapping_surface_order_keeps_geometry_and_parameters_consistent() {
                     }),
                 ) => {
                     assert!(oa.distance_to(ob) < 1e-12);
-                    assert!((da.dot(db).abs() - 1.0).abs() < 1e-12);
+                    assert!(
+                        (da.dot(db) - expected_line_dot).abs() < 1e-12,
+                        "da={da:?}, db={db:?}, expected_dot={expected_line_dot}"
+                    );
                 }
                 (None, None) => {}
                 other => panic!("解析描述类型不一致：{other:?}"),
@@ -794,4 +814,13 @@ fn coincident_and_parallel_never_fabricate_curves() {
         );
     }
     let _ = PI;
+}
+
+#[test]
+fn ss_curve_kind_as_str_matches_expected_names() {
+    assert_eq!(SsCurveKind::Line.as_str(), "line");
+    assert_eq!(SsCurveKind::Circle.as_str(), "circle");
+    assert_eq!(SsCurveKind::Ellipse.as_str(), "ellipse");
+    assert_eq!(SsCurveKind::Conic.as_str(), "conic");
+    assert_eq!(SsCurveKind::Sampled.as_str(), "sampled");
 }

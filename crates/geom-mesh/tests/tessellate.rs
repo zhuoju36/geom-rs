@@ -205,7 +205,9 @@ fn boundary_edges(mesh: &Mesh) -> Vec<((u32, u32), usize)> {
             *map.entry(key).or_insert(0) += 1;
         }
     }
-    map.into_iter().filter(|(_, count)| *count == 1).collect()
+    let mut result: Vec<_> = map.into_iter().filter(|(_, count)| *count == 1).collect();
+    result.sort_unstable_by_key(|(edge, _)| *edge);
+    result
 }
 
 fn assert_relative(actual: f64, expected: f64, relative: f64, label: &str) {
@@ -299,6 +301,7 @@ fn cylinder_area_with_periodic_seam_welded() {
     let check = check_mesh(&result.mesh);
     assert_eq!(check.degenerate_triangles, 0);
     assert_eq!(check.flipped_triangles, 0);
+    assert_eq!(check.self_intersections, 0);
 }
 
 #[test]
@@ -313,6 +316,7 @@ fn sphere_area_and_pole_handling() {
     assert_eq!(check.boundary_edges, 0, "sphere 仍有洞");
     assert_eq!(check.non_manifold_edges, 0);
     assert_eq!(check.flipped_triangles, 0);
+    assert_eq!(check.self_intersections, 0);
     assert!(result.mesh.triangle_count() > 500);
 }
 
@@ -326,6 +330,7 @@ fn torus_area_with_two_periodic_directions() {
     let check = check_mesh(&result.mesh);
     assert_eq!(check.boundary_edges, 0, "torus 仍有洞");
     assert_eq!(check.flipped_triangles, 0);
+    assert_eq!(check.self_intersections, 0);
 }
 
 /* ───────────────────────── 孔洞/裁剪 ───────────────────────── */
@@ -428,4 +433,158 @@ fn fixture_brep_tessellates_watertight() {
         result.stats.welded_vertices,
         result.stats.elapsed
     );
+}
+
+/* ───────────────────────── 选项兜底 / T-1 / 跳过面 / reversed ───────────────────────── */
+
+#[test]
+fn zero_triangle_budget_marks_over_budget_without_dropping_base_triangles() {
+    let mut brep = base_brep();
+    plane_face(
+        &mut brep,
+        PlaneSurface {
+            origin: Point3::ORIGIN,
+            normal: Vec3::Z,
+            x_axis: Vec3::X,
+        },
+        Vec::new(),
+    );
+    let mut opts = options(0.01);
+    opts.max_triangles = 0;
+    let result = tessellate(&brep, opts);
+    all_faces_tessellated(&result);
+    assert_eq!(result.mesh.triangle_count(), 2);
+    assert!(result.stats.over_budget);
+    assert!(result
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("maxTriangles")));
+}
+
+#[test]
+fn explicit_weld_tolerance_controls_cube_welding() {
+    let brep = unit_cube();
+    let mut unwelded_opts = options(0.01);
+    unwelded_opts.weld_tolerance = Some(0.0);
+    let unwelded = tessellate(&brep, unwelded_opts);
+    all_faces_tessellated(&unwelded);
+    assert_eq!(unwelded.stats.welded_vertices, 0);
+    assert_eq!(unwelded.mesh.vertex_count(), 24);
+    assert_eq!(check_mesh(&unwelded.mesh).boundary_edges, 24);
+
+    let mut welded_opts = options(0.01);
+    welded_opts.weld_tolerance = Some(1e-4);
+    let welded = tessellate(&brep, welded_opts);
+    all_faces_tessellated(&welded);
+    assert_eq!(welded.mesh.vertex_count(), 8);
+    assert!(welded.stats.welded_vertices >= 16);
+    assert_eq!(check_mesh(&welded.mesh).boundary_edges, 0);
+}
+
+#[test]
+fn non_positive_or_nan_deflection_and_angle_fall_back_gracefully() {
+    let brep = sphere();
+    for bad in [
+        TessellationOptions {
+            deflection: 0.0,
+            angle: 0.0,
+            max_triangles: 1_000_000,
+            weld_tolerance: None,
+        },
+        TessellationOptions {
+            deflection: -0.5,
+            angle: f64::NAN,
+            max_triangles: 1_000_000,
+            weld_tolerance: None,
+        },
+        TessellationOptions {
+            deflection: f64::NAN,
+            angle: -1.0,
+            max_triangles: 1_000_000,
+            weld_tolerance: None,
+        },
+    ] {
+        let result = tessellate(&brep, bad);
+        all_faces_tessellated(&result);
+        assert!(result.mesh.triangle_count() > 100);
+        assert_relative(result.mesh.area(), 4.0 * PI, 1e-3, "fallback sphere area");
+    }
+}
+
+#[test]
+fn skipped_face_sets_incomplete_and_preserves_valid_faces() {
+    let mut brep = base_brep();
+    plane_face(
+        &mut brep,
+        PlaneSurface {
+            origin: Point3::ORIGIN,
+            normal: Vec3::Z,
+            x_axis: Vec3::X,
+        },
+        Vec::new(),
+    );
+    // 追加一张缺少外环的非法面：必须被跳过，但不影响第一张面。
+    brep.faces.push(Face {
+        surface: 0,
+        loops: Vec::new(),
+        reversed: false,
+    });
+
+    let result = tessellate(&brep, options(0.01));
+    assert!(!result.is_complete());
+    assert_eq!(result.stats.faces, 2);
+    assert_eq!(result.stats.tessellated_faces, 1);
+    assert_eq!(result.stats.skipped_faces, 1);
+    assert_eq!(result.face_stats.len(), 2);
+    assert!(!result.face_stats[0].skipped);
+    assert!(result.face_stats[1].skipped);
+    assert!(result.face_stats[1].reason.is_some());
+    assert!(!result.warnings.is_empty());
+    assert_relative(result.mesh.area(), 9.0, 1e-12, "valid face area");
+}
+
+#[test]
+fn reversed_face_flips_triangle_winding_and_normals() {
+    let plane = Surface::Plane(PlaneSurface {
+        origin: Point3::ORIGIN,
+        normal: Vec3::Z,
+        x_axis: Vec3::X,
+    });
+    let mut forward_brep = base_brep();
+    add_face(
+        &mut forward_brep,
+        plane.clone(),
+        vec![(LoopKind::Outer, rectangle(0.0, 2.0, 0.0, 2.0, false))],
+        false,
+    );
+    let mut reversed_brep = base_brep();
+    add_face(
+        &mut reversed_brep,
+        plane,
+        vec![(LoopKind::Outer, rectangle(0.0, 2.0, 0.0, 2.0, false))],
+        true,
+    );
+
+    let forward = tessellate(&forward_brep, options(0.01));
+    let reversed = tessellate(&reversed_brep, options(0.01));
+    all_faces_tessellated(&forward);
+    all_faces_tessellated(&reversed);
+    assert_relative(
+        reversed.mesh.area(),
+        forward.mesh.area(),
+        1e-12,
+        "reversed area",
+    );
+    for triangle in &forward.mesh.indices {
+        assert_eq!(forward.mesh.triangle_normal(*triangle), Some(Vec3::Z));
+    }
+    for triangle in &reversed.mesh.indices {
+        assert_eq!(reversed.mesh.triangle_normal(*triangle), Some(-Vec3::Z));
+    }
+    for normal in &forward.mesh.normals {
+        assert!(normal.distance_to(Vec3::Z) < 1e-12);
+    }
+    for normal in &reversed.mesh.normals {
+        assert!(normal.distance_to(-Vec3::Z) < 1e-12);
+    }
 }

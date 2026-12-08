@@ -735,4 +735,108 @@ mod tests {
         assert_eq!(parsed, polycurve);
         assert_eq!(parsed.kind(), "polycurve");
     }
+
+    #[test]
+    fn polyline_effective_points_handles_open_closed_and_duplicate_endpoint() {
+        let p0 = Point3::ORIGIN;
+        let p1 = Point3::new(1.0, 0.0, 0.0);
+        let p2 = Point3::new(1.0, 1.0, 0.0);
+
+        let open = PolylineCurve {
+            reversed: false,
+            points: vec![p0, p1, p2],
+            closed: false,
+        };
+        assert_eq!(open.effective_points(), vec![p0, p1, p2]);
+
+        let closed_distinct = PolylineCurve {
+            reversed: false,
+            points: vec![p0, p1, p2],
+            closed: true,
+        };
+        assert_eq!(closed_distinct.effective_points(), vec![p0, p1, p2, p0]);
+
+        let closed_already = PolylineCurve {
+            reversed: false,
+            points: vec![p0, p1, p2, p0],
+            closed: true,
+        };
+        assert_eq!(closed_already.effective_points(), vec![p0, p1, p2, p0]);
+
+        let empty = PolylineCurve {
+            reversed: false,
+            points: Vec::new(),
+            closed: true,
+        };
+        assert!(empty.effective_points().is_empty());
+    }
+
+    #[test]
+    fn polycurve_continuity_is_g1_and_curve_is_periodic() {
+        assert!(!PolyCurveContinuity::G0.is_g1());
+        assert!(PolyCurveContinuity::G1.is_g1());
+
+        assert!(!line(false).is_periodic());
+
+        let closed_polyline = Curve::Polyline(PolylineCurve {
+            reversed: false,
+            points: vec![
+                Point3::ORIGIN,
+                Point3::new(1.0, 0.0, 0.0),
+                Point3::new(0.0, 1.0, 0.0),
+            ],
+            closed: true,
+        });
+        assert!(!closed_polyline.is_periodic());
+
+        let partial_arc = Curve::Arc(ArcCurve {
+            reversed: false,
+            center: Point3::ORIGIN,
+            radius: 1.0,
+            normal: Vec3::Z,
+            x_axis: Vec3::X,
+            start_angle: 0.0,
+            end_angle: std::f64::consts::PI,
+        });
+        assert!(!partial_arc.is_periodic());
+
+        let full_arc = Curve::Arc(ArcCurve {
+            reversed: false,
+            center: Point3::ORIGIN,
+            radius: 1.0,
+            normal: Vec3::Z,
+            x_axis: Vec3::X,
+            start_angle: 0.0,
+            end_angle: std::f64::consts::TAU,
+        });
+        assert!(full_arc.is_periodic());
+
+        let mut partial_ellipse = ellipse();
+        partial_ellipse.end_angle = std::f64::consts::PI;
+        assert!(!Curve::Ellipse(partial_ellipse).is_periodic());
+        assert!(Curve::Ellipse(ellipse()).is_periodic());
+
+        let non_periodic_nurbs = NurbsCurve {
+            reversed: false,
+            degree: 1,
+            knots: vec![0.0, 0.0, 1.0, 1.0],
+            control_points: vec![Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)],
+            weights: Vec::new(),
+            rational: false,
+            closed: false,
+            periodic: false,
+        };
+        assert!(!Curve::Nurbs(non_periodic_nurbs.clone()).is_periodic());
+
+        let mut periodic_nurbs = non_periodic_nurbs;
+        periodic_nurbs.periodic = true;
+        assert!(Curve::Nurbs(periodic_nurbs.clone()).is_periodic());
+
+        let open_poly = PolyCurve::new(vec![line(false), partial_arc], Vec::new()).unwrap();
+        assert!(!Curve::PolyCurve(open_poly).is_periodic());
+
+        let periodic_poly =
+            PolyCurve::new(vec![line(false), Curve::Nurbs(periodic_nurbs)], Vec::new()).unwrap();
+        assert!(Curve::PolyCurve(periodic_poly).is_periodic());
+    }
 }

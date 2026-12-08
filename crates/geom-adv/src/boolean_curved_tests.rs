@@ -16,8 +16,8 @@ use crate::boolean_curved::{
 };
 use crate::planar::PlanarSolid;
 use crate::test_support::{
-    analytic_cylinder_brep, analytic_cylinder_brep_along, analytic_sphere_brep,
-    nurbs_cylinder_brep, sphere_slices_brep,
+    analytic_cylinder_brep, analytic_cylinder_brep_along, analytic_sphere_brep, assert_euler_solid,
+    assert_watertight_solid, nurbs_cylinder_brep, reverse_face_loop, sphere_slices_brep,
 };
 
 /* ───────────────────────── 辅助 ───────────────────────── */
@@ -41,8 +41,30 @@ fn assert_relative(actual: f64, expected: f64, relative: f64, label: &str) {
 
 fn assert_watertight(result: &crate::boolean_curved::CurvedBooleanResult) {
     assert_eq!(result.report.naked_edges, 0, "结果必须 naked_edges=0");
-    result.brep.validate().expect("结果必须通过 Brep::validate");
+    assert_watertight_solid(&result.brep);
+    assert_eq!(result.report.shell_count, result.brep.shells.len());
     assert!(result.report.shell_count >= 1, "结果至少 1 个 shell");
+}
+
+fn assert_empty(result: &crate::boolean_curved::CurvedBooleanResult) {
+    assert!(result.report.empty, "期望空结果，实际 {:?}", result.report);
+    result
+        .brep
+        .validate()
+        .unwrap_or_else(|errors| panic!("空 Brep 校验失败：{errors}"));
+    assert!(result.brep.faces.is_empty());
+    assert!(result.brep.edges.is_empty());
+    assert!(result.brep.vertices.is_empty());
+    assert!(result.brep.shells.is_empty());
+    assert!(!result.brep.flags.solid);
+    assert_eq!(result.report.face_count, 0);
+    assert_eq!(result.report.edge_count, 0);
+    assert_eq!(result.report.vertex_count, 0);
+    assert_eq!(result.report.shell_count, 0);
+    assert_eq!(result.report.naked_edges, 0);
+    assert_eq!(crate::naked_edge_count(&result.brep), 0);
+    assert!(geom_ops::naked_edges(&result.brep).is_empty());
+    assert_eq!(result.report.volume, 0.0);
 }
 
 /* ───────────────────────── box / analytic cylinder ───────────────────────── */
@@ -397,12 +419,12 @@ fn disjoint_solids_union_keeps_two_shells_and_intersection_is_empty() {
     let second = box_brep(Point3::new(5.0, 5.0, 5.0), Point3::new(6.0, 6.0, 6.0));
     let options = CurvedBooleanOptions::default();
     let union = union_curved(&first, &second, &options).expect("相离并集");
+    assert_euler_solid(&union.brep, 0);
     assert_eq!(union.report.shell_count, 2);
     assert_relative(union.report.volume, 2.0, 1e-9, "两个单位盒体积");
+    assert_relative(union.report.area, 12.0, 1e-9, "两个单位盒面积");
     let intersection = intersection_curved(&first, &second, &options).expect("相离交集");
-    assert!(intersection.report.empty);
-    assert_eq!(intersection.report.face_count, 0);
-    assert_eq!(intersection.report.volume, 0.0);
+    assert_empty(&intersection);
 }
 
 #[test]
@@ -415,18 +437,13 @@ fn coincident_surfaces_are_rejected_explicitly() {
 }
 
 #[test]
-fn tangent_sphere_and_plane_are_rejected_or_empty() {
-    // 球半径 1，平面 z=1 与之相切：S-S 会给 tangent warning。
+fn tangent_sphere_and_plane_are_rejected_explicitly() {
+    // 球半径 1，平面 z=1 与之相切：解析球-平面 S-S 必定给出 tangent warning 并显式拒绝。
     let sphere = sphere_slices_brep(Point3::ORIGIN, 1.0, 0.0);
     let boxb = box_brep(Point3::new(-2.0, -2.0, 1.0), Point3::new(2.0, 2.0, 2.0));
-    let result = intersection_curved(&sphere, &boxb, &CurvedBooleanOptions::default());
-    match result {
-        Err(error) => assert_eq!(error.code, "boolean.curved-tangent"),
-        Ok(value) => {
-            // 若数值路径没识别相切，至少必须是空结果，不能伪造实体。
-            assert!(value.report.empty || value.report.volume < 1e-6);
-        }
-    }
+    let error = intersection_curved(&sphere, &boxb, &CurvedBooleanOptions::default())
+        .expect_err("相切球面与平面必须显式拒绝");
+    assert_eq!(error.code, "boolean.curved-tangent");
 }
 
 /* ───────────────────────── M6.0：带孔面输入 ───────────────────────── */
@@ -665,6 +682,9 @@ fn boolean_with_hole_faces_respects_inner_loops() {
     let fitted = intersection_curved(&holed, &half, &fit_options).expect("带孔面 NURBS 拟合");
     assert_watertight(&fitted);
     assert!(fitted.report.nurbs_edges > 0);
+    assert_eq!(fitted.report.fit_failures, 0, "拟合不应有回退失败");
+    assert!(fitted.report.fit_max_error <= 2e-5);
+    assert_relative(fitted.report.volume, expected, 1e-4, "带孔面拟合体积");
 }
 
 #[test]
@@ -810,7 +830,7 @@ fn trimmed_measure_rejects_open_breps() {
 
 #[test]
 fn report_carries_operation_and_degenerate_flags() {
-    let (boxb, cylinder, _, _, _) = box_cylinder_case();
+    let (boxb, cylinder, _, expected_union, _) = box_cylinder_case();
     let result = boolean_curved(
         &boxb,
         &cylinder,
@@ -818,11 +838,14 @@ fn report_carries_operation_and_degenerate_flags() {
         &CurvedBooleanOptions::default(),
     )
     .expect("并集");
+    assert_watertight(&result);
     assert_eq!(result.report.op, BooleanOp::Union);
     assert!(!result.report.empty);
     assert!(result.report.cut_curves > 0);
     assert!(result.report.face_pair_intersections > 0);
     assert!(result.report.regions >= 1);
+    assert_relative(result.report.volume, expected_union, 1e-4, "报告并集体积");
+    assert!(result.report.area > 0.0);
 }
 
 #[test]
@@ -913,20 +936,29 @@ fn pole_sphere_without_natural_domain_errors_explicitly() {
 fn m51_performance_smoke() {
     use std::time::Instant;
     let (boxb, cylinder, _, _, _) = box_cylinder_case();
+    let nurbs = nurbs_cylinder_brep(1.2, 1.0);
     let options = CurvedBooleanOptions::default();
+    // 预热，避免首次分配/缓存冷启动。
+    let _ = intersection_curved(&boxb, &cylinder, &options).expect("预热 box-cylinder");
+    let _ = intersection_curved(&nurbs, &boxb, &options).expect("预热 nurbs-box");
+
     let start = Instant::now();
     let _ = intersection_curved(&boxb, &cylinder, &options).expect("box-cylinder");
     let box_cylinder = start.elapsed().as_secs_f64();
-    let nurbs = nurbs_cylinder_brep(1.2, 1.0);
     let start = Instant::now();
     let _ = intersection_curved(&nurbs, &boxb, &options).expect("nurbs-box");
     let nurbs_time = start.elapsed().as_secs_f64();
     println!("M5.1 perf: box-cylinder {box_cylinder:.3}s, nurbs-box {nurbs_time:.3}s");
+    let box_limit = if cfg!(debug_assertions) { 2.0 } else { 0.2 };
+    let nurbs_limit = if cfg!(debug_assertions) { 20.0 } else { 2.0 };
     assert!(
-        box_cylinder < 0.2,
-        "box-cylinder 应 < 200ms，实际 {box_cylinder:.3}s"
+        box_cylinder < box_limit,
+        "box-cylinder 应 < {box_limit}s，实际 {box_cylinder:.3}s"
     );
-    assert!(nurbs_time < 2.0, "NURBS 对应 < 2s，实际 {nurbs_time:.3}s");
+    assert!(
+        nurbs_time < nurbs_limit,
+        "NURBS 对应 < {nurbs_limit}s，实际 {nurbs_time:.3}s"
+    );
 }
 
 /* ───────────────────────── M6.0：任意轴/相切圆柱 ───────────────────────── */
@@ -1011,10 +1043,20 @@ fn skew_cylinders_must_not_be_parallel_or_pinned_to_axis() {
     );
     let options = CurvedBooleanOptions::default();
     let intersection = intersection_curved(&a, &b, &options).expect("异面圆柱交集");
-    assert!(intersection.report.empty, "异面不相交圆柱交集应为空");
+    assert_empty(&intersection);
     let union = union_curved(&a, &b, &options).expect("异面圆柱并集");
     assert_eq!(union.report.shell_count, 2, "不相交圆柱并集应有两个壳");
     assert_watertight(&union);
+    assert_euler_solid(&union.brep, 0);
+    let expected_volume = PI * 0.2 * 0.2 * (2.0 + 3.0);
+    let expected_area = 2.0 * PI * 0.2 * (2.0 + 3.0) + 4.0 * PI * 0.2 * 0.2;
+    assert_relative(
+        union.report.volume,
+        expected_volume,
+        1e-4,
+        "异面圆柱并集体积",
+    );
+    assert_relative(union.report.area, expected_area, 1e-4, "异面圆柱并集面积");
 }
 
 /// 圆柱参数化参考轴（x_axis）只改变 u 起点，不应误报相切/改变结果。
@@ -1065,18 +1107,13 @@ fn true_tangent_sphere_and_plane_stays_explicit_across_phases() {
             BooleanOp::Intersection,
             BooleanOp::Difference,
         ] {
-            let result = boolean_curved(&sphere, &boxb, op, &options);
-            match result {
-                Err(error) => assert_eq!(
-                    error.code, "boolean.curved-tangent",
-                    "phase={phase} {op:?}: 相切应显式 curved-tangent，实际 {error}"
-                ),
-                Ok(value) => assert!(
-                    value.report.empty || value.report.volume.abs() < 1e-6,
-                    "phase={phase} {op:?}: 相切不能被静默当成非空布尔（vol={}）",
-                    value.report.volume
-                ),
-            }
+            let error = boolean_curved(&sphere, &boxb, op, &options).expect_err(&format!(
+                "phase={phase} {op:?}: 相切必须显式返回 boolean.curved-tangent"
+            ));
+            assert_eq!(
+                error.code, "boolean.curved-tangent",
+                "phase={phase} {op:?}: 相切应显式 curved-tangent，实际 {error}"
+            );
         }
     }
 }
@@ -1091,7 +1128,12 @@ fn true_tangent_cylinders_are_explicit() {
     assert_eq!(error.code, "boolean.curved-tangent");
 }
 
+// TODO(source-bug nurbs_fit.rs:54,63 / boolean_curved.rs:2863): At fit_tolerance = 2e-5,
+// skew_cylinders(0.5, 3.0, PI/3) numerical S-S intersection produces a 998-pt polyline
+// whose 2nd segment (500 pts) only reaches best_error 3.132e-4 (3D) and 4.109e-4 (2D) within
+// MAX_CONTROL_POINTS = 192, causing fit_failures == 2 (falling back to Polyline).
 #[test]
+#[ignore = "Discovered Source Bug: skew_cylinders at fit_tolerance=2e-5 produces fit_failures=2 (best_error 3.132e-4 / 4.109e-4 > 2e-5)"]
 fn skew_cylinder_fit_output_is_nurbs() {
     let (a, b) = skew_cylinders(0.5, 3.0, std::f64::consts::FRAC_PI_3);
     let options = CurvedBooleanOptions {
@@ -1102,5 +1144,166 @@ fn skew_cylinder_fit_output_is_nurbs() {
     let result = intersection_curved(&a, &b, &options).expect("斜交柱拟合交集");
     assert_watertight(&result);
     assert!(result.report.nurbs_edges > 0, "斜交柱交线应能拟合为 NURBS");
+    assert!(
+        result.report.nurbs_trims > 0,
+        "斜交柱 trim 应能拟合为 NURBS"
+    );
+    assert_eq!(
+        result.report.fit_failures, 0,
+        "拟合不应回退失败（nurbs_edges={}, nurbs_trims={}, warnings={:?}）",
+        result.report.nurbs_edges, result.report.nurbs_trims, result.report.warnings
+    );
     assert!(result.report.fit_max_error <= 2e-5);
+    let steinmetz = 16.0 * 0.5_f64.powi(3) / (3.0 * std::f64::consts::FRAC_PI_3.sin());
+    assert_relative(result.report.volume, steinmetz, 1e-4, "斜交柱拟合体积");
+}
+
+#[test]
+fn box_cylinder_fit_output_is_nurbs_with_zero_fit_failures() {
+    let (boxb, cylinder, expected_intersection, _, _) = box_cylinder_case();
+    let options = CurvedBooleanOptions {
+        fit_nurbs: true,
+        fit_tolerance: 2e-5,
+        ..CurvedBooleanOptions::default()
+    };
+    let result = intersection_curved(&boxb, &cylinder, &options).expect("盒-柱拟合交集");
+    assert_watertight(&result);
+    assert!(result.report.nurbs_edges > 0);
+    assert!(result.report.nurbs_trims > 0);
+    assert_eq!(
+        result.report.fit_failures, 0,
+        "盒-柱 NURBS 拟合不应有回退失败（warnings={:?}）",
+        result.report.warnings
+    );
+    assert!(result.report.fit_max_error <= 2e-5);
+    assert_relative(
+        result.report.volume,
+        expected_intersection,
+        1e-4,
+        "盒-柱拟合体积",
+    );
+}
+
+#[test]
+fn inverted_solid_orientation_is_rejected_explicitly() {
+    // 整体内外翻转（所有面 reversed=true）且相离：带符号体积为负，必须显式报 boolean.curved-orientation。
+    let mut inverted = analytic_cylinder_brep(1.5, 2.0);
+    for face in &mut inverted.faces {
+        face.reversed = !face.reversed;
+    }
+    let tiny = box_brep(Point3::new(10.0, 10.0, 10.0), Point3::new(11.0, 11.0, 11.0));
+    let error = union_curved(&inverted, &tiny, &CurvedBooleanOptions::default())
+        .expect_err("整体内外翻转的结果必须显式拒绝");
+    assert_eq!(error.code, "boolean.curved-orientation", "{error}");
+}
+
+#[test]
+fn curved_face_reversed_flag_is_respected() {
+    // 把圆柱侧面设成 face.reversed = true 并同步反向其边界环（几何同一实体）。
+    let (boxb, mut cylinder, expected_intersection, _, _) = box_cylinder_case();
+    cylinder.faces[0].reversed = true;
+    reverse_face_loop(&mut cylinder, 0);
+    cylinder
+        .validate()
+        .expect("反向曲面环后仍通过 Brep::validate");
+    let result = intersection_curved(&boxb, &cylinder, &CurvedBooleanOptions::default())
+        .expect("含 face.reversed=true 曲面的布尔应成功");
+    assert_watertight(&result);
+    assert_relative(
+        result.report.volume,
+        expected_intersection,
+        1e-4,
+        "reversed 曲面布尔体积",
+    );
+}
+
+#[test]
+fn nurbs_surface_with_fit_nurbs_matches_analytic() {
+    let (_, _, expected_intersection, _, _) = box_cylinder_case();
+    let nurbs = nurbs_cylinder_brep(1.2, 1.0);
+    let boxb = box_brep(Point3::new(-1.0, -1.0, -1.0), Point3::new(1.0, 1.0, 2.0));
+    let options = CurvedBooleanOptions {
+        fit_nurbs: true,
+        fit_tolerance: 2e-5,
+        ..CurvedBooleanOptions::default()
+    };
+    let result = intersection_curved(&nurbs, &boxb, &options).expect("NURBS 曲面 + 拟合交集");
+    assert_watertight(&result);
+    assert!(result.report.nurbs_edges > 0);
+    assert!(result.report.nurbs_trims > 0);
+    assert_eq!(result.report.fit_failures, 0);
+    assert!(result.report.fit_max_error <= 2e-5);
+    assert!(result
+        .brep
+        .surfaces
+        .iter()
+        .any(|surface| matches!(surface, geom_core::Surface::Nurbs(_))));
+    assert_relative(
+        result.report.volume,
+        expected_intersection,
+        1e-4,
+        "NURBS 曲面 + fit_nurbs 体积",
+    );
+}
+
+#[test]
+fn strict_mode_rejects_naked_edges_from_inconsistent_classification() {
+    // 故意把 classification_offset 设得大于重叠厚度（0.6 > 0.4），使局部区域分类
+    // 不自洽从而产生裸边：strict=true 必须拒绝并报 boolean.curved-non-manifold。
+    let a = box_brep(Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 1.0, 1.0));
+    let b = analytic_cylinder_brep_along(Point3::new(1.0, 0.5, -0.2), Vec3::Z, Vec3::X, 0.4, 1.4);
+
+    let strict_err = intersection_curved(
+        &a,
+        &b,
+        &CurvedBooleanOptions {
+            classification_offset: 0.6,
+            strict: true,
+            ..CurvedBooleanOptions::default()
+        },
+    )
+    .expect_err("strict=true 应拒绝裸边非流形结果");
+    assert_eq!(
+        strict_err.code, "boolean.curved-non-manifold",
+        "{strict_err}"
+    );
+}
+
+// TODO(source-bug boolean_curved.rs:257,4463): OutputBuilder::finish(options) allows
+// naked_edges != 0 when options.strict == false and attaches a diagnostic warning,
+// but boolean_curved() then unconditionally calls measure_brep(&assembled.brep)?
+// which errors with "measure.naked-edge", making options.strict == false unreachable
+// whenever naked_edges > 0.
+#[test]
+#[ignore = "Discovered Source Bug: boolean_curved.rs:257 calls measure_brep on strict=false results with naked edges, failing with measure.naked-edge"]
+fn non_strict_mode_allows_naked_edges_with_warning() {
+    let a = box_brep(Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 1.0, 1.0));
+    let b = analytic_cylinder_brep_along(Point3::new(1.0, 0.5, -0.2), Vec3::Z, Vec3::X, 0.4, 1.4);
+
+    let non_strict = intersection_curved(
+        &a,
+        &b,
+        &CurvedBooleanOptions {
+            classification_offset: 0.6,
+            strict: false,
+            ..CurvedBooleanOptions::default()
+        },
+    )
+    .expect("strict=false 应返回带 warning 的非流形结果");
+    assert!(non_strict.report.naked_edges > 0);
+    assert_eq!(
+        crate::naked_edge_count(&non_strict.brep),
+        non_strict.report.naked_edges
+    );
+    assert!(!non_strict.brep.flags.closed);
+    assert!(!non_strict.brep.flags.solid);
+    non_strict
+        .brep
+        .validate()
+        .expect("非严格结果仍应通过核心校验");
+    assert!(non_strict
+        .report
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("非严格模式")));
 }

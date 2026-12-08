@@ -25,7 +25,9 @@ use crate::boolean_curved::{
     boolean_curved, trimmed_solid_area, trimmed_solid_volume, CurvedBooleanOptions,
 };
 use crate::planar::PlanarSolid;
-use crate::test_support::{analytic_cylinder_brep_along, analytic_sphere_brep, sphere_slices_brep};
+use crate::test_support::{
+    analytic_cylinder_brep_along, analytic_sphere_brep, assert_watertight_solid, sphere_slices_brep,
+};
 
 fn bench_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/bench")
@@ -122,6 +124,7 @@ fn m5_occt_compare_geom_side() {
     let cases = parsed["cases"].as_array().expect("cases 数组");
     assert!(!cases.is_empty(), "对拍用例不能为空");
     let mut records = Vec::new();
+    let mut errors = Vec::new();
 
     for case in cases {
         let id = case["id"].as_str().expect("case.id");
@@ -152,10 +155,13 @@ fn m5_occt_compare_geom_side() {
                     result.report.naked_edges, 0,
                     "{id}: geom-rs 成功结果必须 naked_edges=0"
                 );
-                result
-                    .brep
-                    .validate()
-                    .unwrap_or_else(|error| panic!("{id}: Brep::validate 失败：{error:?}"));
+                assert_watertight_solid(&result.brep);
+                if options.fit_nurbs {
+                    assert_eq!(
+                        result.report.fit_failures, 0,
+                        "{id}: NURBS 拟合不应回退失败"
+                    );
+                }
                 let volume = trimmed_solid_volume(&result.brep, 1e-7)
                     .unwrap_or_else(|error| panic!("{id}: 体积：{error}"));
                 let area = trimmed_solid_area(&result.brep, 1e-7)
@@ -175,6 +181,7 @@ fn m5_occt_compare_geom_side() {
                 println!("{id:<45} V={volume:.12} A={area:.12} {ms:>8.2} ms");
             }
             Err(error) => {
+                errors.push(format!("{id}: {} ({})", error.code, error.message));
                 records.push(serde_json::json!({
                     "id": id,
                     "status": "error",
@@ -199,4 +206,9 @@ fn m5_occt_compare_geom_side() {
     )
     .expect("写 m5-occt-geom.json");
     println!("[m5-occt] geom 侧结果写入 {}", path.display());
+    assert!(
+        errors.is_empty(),
+        "m5_occt_compare_geom_side 出现未预期错误（{} 个）：{errors:?}",
+        errors.len()
+    );
 }

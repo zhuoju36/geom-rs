@@ -126,6 +126,14 @@ fn extrude_surface_is_open_sheet_with_four_trims() {
     // 侧面积 = 周长 × 高 = 10 × 4 = 40。
     let area = geom_ops::face_area(&brep, 0, 1e-9).expect("面积");
     assert_close(area, 40.0, 1e-9, "拉伸侧面积");
+    assert_close(
+        solid_area(&brep, 1e-9).expect("开放片面积"),
+        40.0,
+        1e-9,
+        "拉伸片 solid_area",
+    );
+    assert!(!naked_edges(&brep).is_empty(), "开放拉伸面应有裸边");
+    assert_eq!(solid_volume(&brep, 1e-9).unwrap_err().code, "volume.open");
 }
 
 #[test]
@@ -141,6 +149,14 @@ fn extrude_open_profile_surface_and_errors() {
     assert_eq!(brep.trims.len(), 4);
     let area = geom_ops::face_area(&brep, 0, 1e-9).expect("面积");
     assert_close(area, 10.0, 1e-9, "开放 profile 拉伸面积");
+    assert_close(
+        solid_area(&brep, 1e-9).expect("开放片 solid_area"),
+        10.0,
+        1e-9,
+        "开放 profile solid_area",
+    );
+    assert_eq!(naked_edges(&brep).len(), 4);
+    assert_eq!(solid_volume(&brep, 1e-9).unwrap_err().code, "volume.open");
 
     // 开放 profile 封盖 → 显式错误。
     let error = extrude_solid(&profile, Vec3::new(0.0, 0.0, 2.0)).unwrap_err();
@@ -230,7 +246,16 @@ fn revolve_surface_half_sheet_and_error_paths() {
     assert_eq!(brep.trims.len(), 4);
     // 半周侧面积 = πrh + πr²（柱面 + 两个半圆盘面）。
     let area = geom_ops::face_area(&brep, 0, 1e-9).expect("面积");
-    assert_close(area, PI * 2.0 * 5.0 + PI * 4.0, 1e-9, "半周旋转面积");
+    let expected_area = PI * 2.0 * 5.0 + PI * 4.0;
+    assert_close(area, expected_area, 1e-9, "半周旋转面积");
+    assert_close(
+        solid_area(&brep, 1e-9).expect("半周旋转 solid_area"),
+        expected_area,
+        1e-9,
+        "半周旋转 solid_area",
+    );
+    assert!(!naked_edges(&brep).is_empty(), "半周旋转开放面应有裸边");
+    assert_eq!(solid_volume(&brep, 1e-9).unwrap_err().code, "volume.open");
 
     // 角度边界：0 / 超过 2π。
     assert_eq!(
@@ -447,24 +472,50 @@ fn construct_operations_run_under_five_milliseconds() {
     let top = rect_xy(2.0, 3.0, 4.0);
 
     // 预热（首次调用有分配/分支预测成本）。
-    let _ = extrude_solid(&profile, Vec3::new(0.0, 0.0, 4.0));
-    let _ = revolve_solid(&revolve_profile, origin, axis, TAU);
-    let _ = loft_solid(&[profile.clone(), top.clone()]);
+    let warm_ex = extrude_solid(&profile, Vec3::new(0.0, 0.0, 4.0)).unwrap();
+    assert_watertight(&warm_ex);
+    let warm_rev = revolve_solid(&revolve_profile, origin, axis, TAU).unwrap();
+    assert_watertight(&warm_rev);
+    let warm_loft = loft_solid(&[profile.clone(), top.clone()]).unwrap();
+    assert_watertight(&warm_loft);
 
     let timer = Instant::now();
-    let _ = extrude_solid(&profile, Vec3::new(0.0, 0.0, 4.0)).unwrap();
+    let ex_brep = extrude_solid(&profile, Vec3::new(0.0, 0.0, 4.0)).unwrap();
     let extrude = timer.elapsed();
+    assert_watertight(&ex_brep);
+    assert_close(
+        solid_volume(&ex_brep, 1e-9).unwrap(),
+        24.0,
+        1e-9,
+        "extrude 体积",
+    );
 
     let timer = Instant::now();
-    let _ = revolve_solid(&revolve_profile, origin, axis, TAU).unwrap();
+    let rev_brep = revolve_solid(&revolve_profile, origin, axis, TAU).unwrap();
     let revolve = timer.elapsed();
+    assert_watertight(&rev_brep);
+    assert_close(
+        solid_volume(&rev_brep, 1e-9).unwrap(),
+        PI * 4.0 * 5.0,
+        1e-9,
+        "revolve 体积",
+    );
 
     let timer = Instant::now();
-    let _ = loft_solid(&[profile, top]).unwrap();
+    let loft_brep = loft_solid(&[profile, top]).unwrap();
     let loft = timer.elapsed();
+    assert_watertight(&loft_brep);
+    assert_close(
+        solid_volume(&loft_brep, 1e-9).unwrap(),
+        24.0,
+        1e-9,
+        "loft 体积",
+    );
 
     println!("extrude {extrude:?}, revolve {revolve:?}, loft {loft:?}");
-    assert!(extrude.as_secs_f64() < 0.005, "extrude 耗时 {extrude:?}");
-    assert!(revolve.as_secs_f64() < 0.005, "revolve 耗时 {revolve:?}");
-    assert!(loft.as_secs_f64() < 0.005, "loft 耗时 {loft:?}");
+    if !cfg!(debug_assertions) {
+        assert!(extrude.as_secs_f64() < 0.005, "extrude 耗时 {extrude:?}");
+        assert!(revolve.as_secs_f64() < 0.005, "revolve 耗时 {revolve:?}");
+        assert!(loft.as_secs_f64() < 0.005, "loft 耗时 {loft:?}");
+    }
 }

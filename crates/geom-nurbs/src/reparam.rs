@@ -482,7 +482,14 @@ mod tests {
             end_angle: std::f64::consts::FRAC_PI_2,
         });
         // 目标域 == 自然角度区间 → 恒等。
-        assert!(reparameterize_curve(&arc, [0.0, std::f64::consts::FRAC_PI_2]).is_ok());
+        let (mapped, plan) =
+            reparameterize_curve_with_plan(&arc, [0.0, std::f64::consts::FRAC_PI_2]).unwrap();
+        assert_eq!(plan, ReparameterizePlan::Identity);
+        assert_eq!(mapped, arc);
+        assert_eq!(
+            reparameterize_curve(&arc, [0.0, std::f64::consts::FRAC_PI_2]).unwrap(),
+            arc
+        );
         // 换成其它域会破坏角度参数语义 → 显式 unsupported，不偷偷改变参数化。
         let error = reparameterize_curve(&arc, [0.0, 1.0]).unwrap_err();
         assert_eq!(error.code, "reparameterize.unsupported");

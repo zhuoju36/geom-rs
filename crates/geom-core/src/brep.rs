@@ -619,4 +619,41 @@ mod tests {
         assert!(value.get("edge").is_none());
         assert!(value.get("end").is_none());
     }
+
+    #[test]
+    fn curve_attributes_accessors_ensure_set_and_line_edge() {
+        let mut brep = Brep::default();
+        assert_eq!(brep.curve_attributes(0), None);
+        assert!(!brep.set_curve_attributes(
+            0,
+            CurveAttributes {
+                source_domain: Some([0.0, 1.0]),
+            },
+        ));
+
+        let edge_curve = line_edge(Point3::ORIGIN, Point3::new(3.0, 4.0, 0.0));
+        assert!(!edge_curve.reversed);
+        assert_eq!(edge_curve.start, Point3::ORIGIN);
+        assert_eq!(edge_curve.end, Point3::new(3.0, 4.0, 0.0));
+        brep.curves.push(crate::curve::Curve::Line(edge_curve));
+        brep.curves.push(crate::curve::Curve::Line(line_edge(
+            Point3::new(3.0, 4.0, 0.0),
+            Point3::new(3.0, 0.0, 0.0),
+        )));
+
+        brep.ensure_curve_attributes();
+        assert_eq!(brep.curve_attributes.len(), 2);
+        assert_eq!(brep.curve_attributes(0), Some(&CurveAttributes::default()));
+        assert_eq!(brep.curve_attributes(2), None);
+
+        assert!(brep.set_curve_attributes(
+            1,
+            CurveAttributes {
+                source_domain: Some([10.0, 20.0]),
+            },
+        ));
+        assert_eq!(brep.curve_source_domain(0), None);
+        assert_eq!(brep.curve_source_domain(1), Some([10.0, 20.0]));
+        assert!(!brep.set_curve_attributes(2, CurveAttributes::default()));
+    }
 }

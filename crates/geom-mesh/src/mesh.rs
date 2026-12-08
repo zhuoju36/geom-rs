@@ -684,4 +684,110 @@ mod tests {
             assert!(mesh.indices.iter().flatten().any(|index| *index == vertex));
         }
     }
+
+    #[test]
+    fn mesh_accessors_normals_flip_and_non_positive_weld() {
+        let mut empty = Mesh::default();
+        assert!(empty.is_empty());
+        assert!(empty.bounds().is_none());
+        assert_eq!(empty.weld(0.0), 0);
+        assert_eq!(empty.weld(-1.0), 0);
+
+        let positions_only = Mesh {
+            positions: vec![Point3::ORIGIN],
+            normals: Vec::new(),
+            indices: Vec::new(),
+        };
+        assert!(positions_only.is_empty());
+        assert!(positions_only.bounds().is_some());
+
+        // 两个共边直角三角形组成折角（XY 平面 + XZ 平面），共享边 (0, 1)。
+        // 三角形 0：[0, 1, 2] 面积 0.5，法向 +Z；三角形 1：[0, 3, 1] 面积 1.0，法向 +Y。
+        let mut mesh = Mesh {
+            positions: vec![
+                Point3::new(0.0, 0.0, 0.0), // 0：共享顶点
+                Point3::new(1.0, 0.0, 0.0), // 1：共享顶点
+                Point3::new(0.0, 1.0, 0.0), // 2：仅三角形 0
+                Point3::new(0.0, 0.0, 2.0), // 3：仅三角形 1
+                Point3::new(1.0, 0.0, 0.0), // 4：孤立点（检验默认 Vec3::Z）
+            ],
+            normals: Vec::new(),
+            indices: vec![[0, 1, 2], [0, 3, 1]],
+        };
+        assert!(!mesh.is_empty());
+        let bounds = mesh.bounds().expect("非空网格应有包围盒");
+        assert_eq!(bounds.min, Point3::new(0.0, 0.0, 0.0));
+        assert_eq!(bounds.max, Point3::new(1.0, 1.0, 2.0));
+
+        assert_eq!(mesh.triangle_normal([0, 1, 2]), Some(Vec3::Z));
+        assert_eq!(mesh.triangle_normal([0, 3, 1]), Some(Vec3::Y));
+        assert_eq!(mesh.triangle_normal([0, 0, 1]), None);
+
+        mesh.recompute_normals();
+        assert_eq!(mesh.normals.len(), mesh.positions.len());
+        // 共享顶点 0 与 1 的面积加权法向：1*(0,0,1) + 2*(0,1,0) = (0, 2, 1) 单位化。
+        let expected_shared = Vec3::new(0.0, 2.0, 1.0).normalized().unwrap();
+        assert!(mesh.normals[0].distance_to(expected_shared) < 1e-12);
+        assert!(mesh.normals[1].distance_to(expected_shared) < 1e-12);
+        assert!(mesh.normals[2].distance_to(Vec3::Z) < 1e-12);
+        assert!(mesh.normals[3].distance_to(Vec3::Y) < 1e-12);
+        assert_eq!(mesh.normals[4], Vec3::Z);
+
+        // flip_triangle 翻转绕向并反向法向。
+        mesh.flip_triangle(0);
+        assert_eq!(mesh.indices[0], [0, 2, 1]);
+        assert_eq!(mesh.triangle_normal(mesh.indices[0]), Some(-Vec3::Z));
+
+        // 闭合四面体：所有顶点法向应严格朝外（与质心到顶点方向点积 > 0）。
+        let mut tetra = Mesh {
+            positions: vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.0, 0.0, 0.0),
+                Point3::new(0.0, 1.0, 0.0),
+                Point3::new(0.0, 0.0, 1.0),
+            ],
+            normals: Vec::new(),
+            indices: vec![[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]],
+        };
+        tetra.recompute_normals();
+        let centroid = Point3::new(0.25, 0.25, 0.25);
+        for (pos, normal) in tetra.positions.iter().zip(tetra.normals.iter()) {
+            assert!(
+                (*pos - centroid).dot(*normal) > 0.0,
+                "顶点法向未朝外：pos={pos:?}, normal={normal:?}"
+            );
+        }
+
+        // weld(0.0) / weld(-1.0) 不修改网格。
+        let before = tetra.clone();
+        assert_eq!(tetra.weld(0.0), 0);
+        assert_eq!(tetra.weld(-1.0), 0);
+        assert_eq!(tetra, before);
+    }
+
+    #[test]
+    fn weld_with_threads_falls_back_cleanly_on_large_coincident_cluster() {
+        // 6000 个重合顶点在 8 线程下触发 per_segment_cap (> 2_000_001) 回退到串行路径。
+        let count = 6000usize;
+        let positions = vec![Point3::new(1.0, 2.0, 3.0); count];
+        let indices = vec![[0, 1, 2], [3, 4, 5]];
+        let mut serial = Mesh {
+            positions: positions.clone(),
+            normals: Vec::new(),
+            indices: indices.clone(),
+        };
+        let mut parallel = Mesh {
+            positions,
+            normals: Vec::new(),
+            indices,
+        };
+        let serial_outcome = serial.weld_with_threads(1e-6, 1);
+        let parallel_outcome = parallel.weld_with_threads(1e-6, 8);
+        assert_eq!(serial_outcome, parallel_outcome);
+        assert_eq!(parallel_outcome.merged, count - 1);
+        assert_eq!(parallel_outcome.dropped, 2);
+        assert_eq!(parallel.positions.len(), 1);
+        assert!(parallel.indices.is_empty());
+        assert_eq!(serial, parallel);
+    }
 }

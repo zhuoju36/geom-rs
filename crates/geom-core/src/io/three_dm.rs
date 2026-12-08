@@ -4182,7 +4182,17 @@ mod tests {
         // null 表示未记录。
         let mut source = line_curve([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], false);
         source["sourceDomain"] = Value::Null;
-        assert!(parse_curve(&source, "curves[0]", 3).is_ok());
+        match parse_curve(&source, "curves[0]", 3).unwrap() {
+            Curve::Nurbs(nurbs) => {
+                assert_eq!(nurbs.degree, 1);
+                assert_eq!(
+                    nurbs.control_points,
+                    vec![Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)]
+                );
+                assert_eq!(nurbs.knots, vec![0.0, 0.0, 1.0, 1.0]);
+            }
+            other => panic!("期望 Nurbs 直线，实际 {other:?}"),
+        }
     }
 
     #[test]

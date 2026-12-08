@@ -309,4 +309,51 @@ mod tests {
         let expected = std::f64::consts::TAU * 4.0;
         assert!((integral - expected).abs() < 1e-9, "实际 {integral}");
     }
+
+    #[test]
+    fn planar_solid_auto_reorients_inward_faces_while_from_brep_rejects_partial_flip() {
+        use crate::planar::{PlanarFace, PlanarSolid};
+        use crate::test_support::unit_box_brep;
+        use geom_core::surface::PlaneSurface;
+
+        let outward = crate::test_support::unit_box_solid();
+        // 全部面法向朝内：PlanarSolid::new（planar.rs:121-127）会整体翻面为正体积。
+        let inward_faces: Vec<PlanarFace> = outward
+            .faces()
+            .iter()
+            .map(|face| PlanarFace {
+                plane: PlaneSurface {
+                    origin: face.plane.origin,
+                    normal: -face.plane.normal,
+                    x_axis: face.plane.x_axis,
+                },
+                outer: face.outer.clone(),
+            })
+            .collect();
+        let reoriented = PlanarSolid::new(inward_faces).expect("全翻面输入被自动翻正");
+        assert!((reoriented.signed_volume() - 1.0).abs() < 1e-12);
+
+        // 只翻单面标记不同步环：from_brep 必须拒绝。
+        let mut partial = unit_box_brep();
+        partial.faces[0].reversed = true;
+        assert_eq!(
+            PlanarSolid::from_brep(&partial).unwrap_err().code,
+            "solid.orientation"
+        );
+    }
+
+    #[test]
+    #[ignore = "Discovered Source Bug: volume.rs:143 returns Ok(total.abs()), masking inside-out solids (also breaks shell_general.rs:436-447 orientation self-check)"]
+    fn solid_volume_analytic_rejects_inside_out_solid() {
+        let mut inverted = crate::test_support::unit_box_brep();
+        for face in &mut inverted.faces {
+            face.reversed = !face.reversed;
+        }
+        // TODO(source-bug volume.rs:143): solid_volume_analytic returns Ok(1.0) via total.abs()
+        // instead of rejecting or returning negative signed volume.
+        assert!(
+            solid_volume_analytic(&inverted, 1e-9).is_err(),
+            "整体内外翻转实体不应返回正体积"
+        );
+    }
 }

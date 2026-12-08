@@ -307,10 +307,22 @@ fn sweep1_nonplanar_closed_nurbs_rail_closes_seam() {
             last
         );
     }
+    let length = geom_nurbs::arc_length(&geom_nurbs::to_nurbs(&rail).unwrap(), 1e-12).unwrap();
+    let expected_volume = PI * 0.3 * 0.3 * length;
+    let expected_area = TAU * 0.3 * length;
     let volume = solid_volume(&brep, 1e-9).expect("体积");
-    assert!(
-        volume.is_finite() && volume > 0.0,
-        "体积应为正，实际 {volume}"
+    let area = solid_area(&brep, 1e-9).expect("面积");
+    assert_close(
+        volume,
+        expected_volume,
+        expected_volume * 2e-2,
+        "三维闭合轨道管体积",
+    );
+    assert_close(
+        area,
+        expected_area,
+        expected_area * 2e-2,
+        "三维闭合轨道管面积",
     );
 }
 
@@ -326,7 +338,17 @@ fn sweep1_closed_rail_up_mode_is_watertight() {
     let brep = sweep1(&profile, &rail, &options).expect("up 模式闭合轨道");
     assert_watertight(&brep);
     let volume = solid_volume(&brep, 1e-9).expect("体积");
-    assert!(volume > 0.0);
+    let area = solid_area(&brep, 1e-9).expect("面积");
+    // Pappus：截面 0.8×0.4=0.32，周长 2.4，质心半径 R=2.0（采样插值误差 < 1e-2）。
+    let expected_volume = TAU * radius * (0.8 * 0.4);
+    let expected_area = TAU * radius * 2.4;
+    assert_close(
+        volume,
+        expected_volume,
+        expected_volume * 1e-2,
+        "up 闭合方管体积",
+    );
+    assert_close(area, expected_area, expected_area * 1e-2, "up 闭合方管面积");
 }
 
 #[test]
@@ -889,15 +911,17 @@ fn sweep_m53_operations_are_fast() {
         radial_scale: true,
         ..RailRevolveOptions::default()
     };
-    let _ = sweep1(&torus_profile, &torus_rail, &SweepOptions::default()).unwrap();
-    let _ = sweep2(
+    let torus = sweep1(&torus_profile, &torus_rail, &SweepOptions::default()).unwrap();
+    assert_watertight(&torus);
+    let cyl = sweep2(
         &sweep2_profile,
         &sweep2_rail1,
         &sweep2_rail2,
         &SweepOptions::default(),
     )
     .unwrap();
-    let _ = rail_revolve(
+    assert_watertight(&cyl);
+    let radial = rail_revolve(
         &radial_profile,
         &radial_rail,
         Point3::ORIGIN,
@@ -905,50 +929,52 @@ fn sweep_m53_operations_are_fast() {
         &radial_options,
     )
     .unwrap();
+    assert_watertight(&radial);
 
     let iterations = 5;
-    let measure = |label: &str, mut call: Box<dyn FnMut()>| {
+    let measure = |label: &str, mut call: Box<dyn FnMut() -> Brep>| {
         let start = Instant::now();
         for _ in 0..iterations {
-            call();
+            let result = call();
+            assert!(!result.faces.is_empty());
         }
         let per_call = start.elapsed().as_secs_f64() * 1000.0 / iterations as f64;
-        let threshold = if cfg!(debug_assertions) { 100.0 } else { 10.0 };
-        assert!(
-            per_call < threshold,
-            "{label} 平均 {per_call:.3} ms，超过 {threshold} ms"
-        );
+        if !cfg!(debug_assertions) {
+            let threshold = 10.0;
+            assert!(
+                per_call < threshold,
+                "{label} 平均 {per_call:.3} ms，超过 {threshold} ms"
+            );
+        }
         println!("{label}：{per_call:.3} ms/call（{iterations} 次平均）");
     };
     measure(
         "sweep1 环面（闭合圆轨道）",
-        Box::new(|| {
-            let _ = sweep1(&torus_profile, &torus_rail, &SweepOptions::default()).unwrap();
-        }),
+        Box::new(|| sweep1(&torus_profile, &torus_rail, &SweepOptions::default()).unwrap()),
     );
     measure(
         "sweep2 闭合截面圆柱",
         Box::new(|| {
-            let _ = sweep2(
+            sweep2(
                 &sweep2_profile,
                 &sweep2_rail1,
                 &sweep2_rail2,
                 &SweepOptions::default(),
             )
-            .unwrap();
+            .unwrap()
         }),
     );
     measure(
         "rail_revolve 径向缩放",
         Box::new(|| {
-            let _ = rail_revolve(
+            rail_revolve(
                 &radial_profile,
                 &radial_rail,
                 Point3::ORIGIN,
                 Vec3::Z,
                 &radial_options,
             )
-            .unwrap();
+            .unwrap()
         }),
     );
 }

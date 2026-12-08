@@ -44,8 +44,22 @@ fn assert_volume(result: &BooleanResult, expected: f64) {
 
 fn assert_valid_brep(result: &BooleanResult) {
     if result.report.empty {
+        result
+            .brep
+            .validate()
+            .unwrap_or_else(|errors| panic!("空 Brep 校验失败：{errors}"));
         assert!(result.brep.faces.is_empty());
+        assert!(result.brep.edges.is_empty());
+        assert!(result.brep.vertices.is_empty());
+        assert!(result.brep.shells.is_empty());
+        assert!(!result.brep.flags.solid);
         assert_eq!(result.report.face_count, 0);
+        assert_eq!(result.report.edge_count, 0);
+        assert_eq!(result.report.vertex_count, 0);
+        assert_eq!(result.report.shell_count, 0);
+        assert_eq!(result.report.naked_edges, 0);
+        assert_eq!(naked_edge_count(&result.brep), 0);
+        assert!(naked_edges(&result.brep).is_empty());
         assert_eq!(result.report.volume, 0.0);
         return;
     }
@@ -53,6 +67,15 @@ fn assert_valid_brep(result: &BooleanResult) {
         .brep
         .validate()
         .unwrap_or_else(|errors| panic!("Brep 校验失败：{errors}"));
+    assert!(
+        result.brep.flags.closed && result.brep.flags.solid,
+        "非空平面体布尔结果必须 flags.closed && flags.solid（closed={}, solid={}）",
+        result.brep.flags.closed,
+        result.brep.flags.solid
+    );
+    assert!(!result.brep.shells.is_empty());
+    assert!(result.brep.shells.iter().all(|shell| shell.closed));
+    assert_eq!(result.report.shell_count, result.brep.shells.len());
     assert_eq!(naked_edge_count(&result.brep), 0, "本 crate 裸边统计不为 0");
     assert!(
         naked_edges(&result.brep).is_empty(),
@@ -675,9 +698,31 @@ fn helper_functions_match_report() {
         count_face_pair_lines(&a, &b, 1e-7).unwrap(),
         result.report.face_pair_intersections
     );
-    assert!(solid_reference(&a).is_some());
+    assert_eq!(solid_reference(&a), Some(point(1.0, 1.0, 1.0)));
     assert_eq!(naked_edge_count(&result.brep), 0);
-    assert!(!result.report.warnings.is_empty() || result.report.warnings.is_empty());
+    assert!(
+        result.report.warnings.is_empty(),
+        "非共面严格并集不应产生 warning：{:?}",
+        result.report.warnings
+    );
+
+    // 共面贴合时报告必须带 coincident warning，且 face_pair_intersections 与诊断函数一致。
+    let left = box_solid([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]);
+    let right = box_solid([1.0, 0.0, 0.0], [2.0, 1.0, 1.0]);
+    let coplanar = run(&left, &right, BooleanOp::Union);
+    assert_eq!(
+        count_face_pair_lines(&left, &right, 1e-7).unwrap(),
+        coplanar.report.face_pair_intersections
+    );
+    assert!(
+        coplanar
+            .report
+            .warnings
+            .iter()
+            .any(|warning| warning.starts_with("coincident:")),
+        "共面贴合并集应产生 coincident warning：{:?}",
+        coplanar.report.warnings
+    );
 }
 
 #[test]
