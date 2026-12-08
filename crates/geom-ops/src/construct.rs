@@ -2548,6 +2548,9 @@ pub fn solid_volume(brep: &Brep, tolerance: f64) -> OpsResult<f64> {
             "实体存在裸边（edge 使用次数 != 2），无法计算体积",
         ));
     }
+    // G-2 的另一半：体积入口同样不许对拓扑非法的 Brep 给出数值。
+    // 与 `solid_area` 用同一组判据（错误码换成 `volume.topology`）。
+    crate::surface_edit::validate_volume_topology(brep)?;
     // 批量入口：NURBS 控制网/权重完整校验一次；循环内逐点求值只做局部检查。
     validate_quality_surfaces(brep)?;
     let reference = volume_reference_point(brep, tolerance)?;

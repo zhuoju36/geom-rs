@@ -28,6 +28,46 @@ fn assert_close(actual: f64, expected: f64, tolerance: f64, label: &str) {
     );
 }
 
+/// 把单个面的定向整体反向，模拟 ON_Brep 的 `m_bRev`（`Face.reversed=true`）。
+///
+/// 必须动的东西（缺一样 Brep 就真的非法，R1 的 `shell.orientation` /
+/// `loop.not-closed` 会抓）：
+///   1. `face.reversed` 取反                                  ← 中性层标记
+///   2. 平面曲面法向取反                                      ← 法向朝实体内部
+///   3. 环里 trim 的**顺序**反转 + 每个 `trim.reversed` 取反    ← 边界遍历方向反
+///   4. `flip_pcurves` 时再把每条 pcurve 的 `reversed` 取反    ← UV 环方向跟着反
+///
+/// 第 4 步按环的形态分两种（**实测**，不是推测）：
+/// - 端盖是**单 trim 闭合环**：只做 1–3，体积即保持 24；再翻 pcurve 会变成 16。
+/// - 侧曲面是**多 trim pcurve 环**：只做 1–3 体积会变成 8，必须连 pcurve 一起翻才是 24。
+///
+/// 两类环的 UV 符号来源不同是当前定号实现的既有事实，测试如实反映。
+fn reverse_face(brep: &mut Brep, face: usize, flip_pcurves: bool) {
+    let surface_index = brep.faces[face].surface;
+    if let Surface::Plane(plane) = &mut brep.surfaces[surface_index] {
+        plane.normal = -plane.normal;
+    }
+    brep.faces[face].reversed = !brep.faces[face].reversed;
+    for loop_index in brep.faces[face].loops.clone() {
+        brep.loops[loop_index].trims.reverse();
+        for trim_index in brep.loops[loop_index].trims.clone() {
+            brep.trims[trim_index].reversed = !brep.trims[trim_index].reversed;
+            if !flip_pcurves {
+                continue;
+            }
+            let Some(curve_index) = brep.trims[trim_index].curve_2d else {
+                continue;
+            };
+            match &mut brep.curves[curve_index] {
+                Curve::Line(line) => line.reversed = !line.reversed,
+                Curve::Polyline(polyline) => polyline.reversed = !polyline.reversed,
+                Curve::Arc(arc) => arc.reversed = !arc.reversed,
+                _ => panic!("端盖/侧面的 pcurve 应为 Line/Polyline/Arc"),
+            }
+        }
+    }
+}
+
 /* ───────────────────────── F1：反向面定号 ───────────────────────── */
 
 /// 4×3×2 长方体（拉伸实体：两块平面端盖 + 一张拉伸侧曲面）。
@@ -51,9 +91,11 @@ fn reversed_planar_cap_orientation_is_merged_into_volume() {
     let before = solid_volume(&brep, 1e-9).expect("初始体积");
     assert_close(before, 24.0, 1e-12, "初始长方体体积");
 
-    // 模拟 ON_Brep：把底面曲面法向翻成“朝实体内部”，同时把面标记为 reversed
-    // （m_bRev=true）。物理外法向不变，体积必须不变；只按 UV 环定号的旧实现会
-    // 把该端盖的贡献取反，体积从 24 变成 16。
+    let area_before = geom_ops::solid_area(&brep, 1e-9).expect("初始面积");
+
+    // 模拟 ON_Brep 的 m_bRev：把底面整体反向（法向 + reversed + 环遍历方向一起翻）。
+    // 物理外法向不变 → 体积/面积都必须不变；只按 UV 环定号的旧实现会把该端盖的
+    // 贡献取反，体积从 24 变成 16。
     let cap = brep
         .faces
         .iter()
@@ -64,15 +106,17 @@ fn reversed_planar_cap_orientation_is_merged_into_volume() {
             )
         })
         .expect("长方体必须有平面端盖");
-    let surface_index = brep.faces[cap].surface;
-    let Surface::Plane(plane) = &mut brep.surfaces[surface_index] else {
-        unreachable!("上面已经匹配平面");
-    };
-    plane.normal = -plane.normal;
-    brep.faces[cap].reversed = true;
+    reverse_face(&mut brep, cap, false);
+    assert!(
+        brep.validate().is_ok(),
+        "忠实反向之后仍是合法 Brep：{:?}",
+        brep.validate().err()
+    );
 
     let after = solid_volume(&brep, 1e-9).expect("反转面之后体积");
     assert_close(after, before, 1e-12, "reversed 端盖体积");
+    let area_after = geom_ops::solid_area(&brep, 1e-9).expect("反转面之后面积");
+    assert_close(area_after, area_before, 1e-12, "reversed 端盖面积");
 }
 
 #[test]
@@ -80,27 +124,19 @@ fn reversed_curved_face_orientation_is_merged_into_volume() {
     let mut brep = box_brep();
     let before = solid_volume(&brep, 1e-9).expect("初始体积");
 
-    // 找拉伸侧曲面（Extrusion），把它的 UV 环方向取反并置 reversed=true：
-    // 环符号与 reversed 相互抵消，外法向不变 → 体积不变。
+    // 找拉伸侧曲面（Extrusion），把它整体反向：环符号与 reversed 相互抵消，
+    // 外法向不变 → 体积不变。
     let curved = brep
         .faces
         .iter()
         .position(|face| matches!(&brep.surfaces[face.surface], Surface::Extrusion(_)))
         .expect("拉伸实体必须有侧曲面");
-    for loop_index in brep.faces[curved].loops.clone() {
-        for trim_index in brep.loops[loop_index].trims.clone() {
-            if let Some(curve_index) = brep.trims[trim_index].curve_2d {
-                if let Curve::Line(line) = &mut brep.curves[curve_index] {
-                    line.reversed = !line.reversed;
-                } else if let Curve::Polyline(polyline) = &mut brep.curves[curve_index] {
-                    polyline.reversed = !polyline.reversed;
-                } else {
-                    panic!("拉伸侧面的 pcurve 应为 Line/Polyline");
-                }
-            }
-        }
-    }
-    brep.faces[curved].reversed = true;
+    reverse_face(&mut brep, curved, true);
+    assert!(
+        brep.validate().is_ok(),
+        "忠实反向之后仍是合法 Brep：{:?}",
+        brep.validate().err()
+    );
 
     let after = solid_volume(&brep, 1e-9).expect("反转曲面之后体积");
     assert_close(after, before, 1e-12, "reversed 侧曲面体积");

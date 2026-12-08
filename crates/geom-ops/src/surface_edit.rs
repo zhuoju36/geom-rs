@@ -2440,6 +2440,37 @@ pub(crate) fn validate_area_topology(brep: &Brep) -> OpsResult<()> {
     geom_core::validate::validate_closed_shell_topology(brep).map_err(area_topology_error)
 }
 
+/// 体积入口的拓扑校验（G-2 的另一半）：非法 Brep 不允许给出体积数值。
+///
+/// 判据与 [`validate_area_topology`] 完全一致（同样两条），只有错误码不同：
+/// 面积/体积是同一个 Brep 同一份拓扑下的两个质量属性，对非法输入不该一个给数、
+/// 一个报错。
+///
+/// 注意 `solid_volume` 的「壳表缺失时按共享 edge 回退」仍然保留：壳表**为空**
+/// 时闭合壳检查没有可检查的壳，自然通过；只有壳表**自相矛盾**（例如给某个面
+/// 再压一个 closed 壳）才会被拒——那种情形面积入口本来就已拒绝。
+pub(crate) fn validate_volume_topology(brep: &Brep) -> OpsResult<()> {
+    geom_core::validate::validate_topology(brep).map_err(volume_topology_error)?;
+    geom_core::validate::validate_closed_shell_topology(brep).map_err(volume_topology_error)
+}
+
+/// 把 `ValidationErrors` 转成体积入口的 `OpsError`（code = `volume.topology`）。
+fn volume_topology_error(errors: geom_core::ValidationErrors) -> OpsError {
+    let detail = match errors.as_slice().first() {
+        Some(error) => format!(
+            "首条校验错误 {} at {}（共 {} 条）",
+            error.code,
+            error.path,
+            errors.len()
+        ),
+        None => "拓扑校验失败".to_string(),
+    };
+    OpsError::new(
+        "volume.topology",
+        format!("Brep 拓扑非法，无法计算体积：{detail}"),
+    )
+}
+
 /// 把 `ValidationErrors` 转成面积入口的 `OpsError`（code = `area.topology`）。
 fn area_topology_error(errors: geom_core::ValidationErrors) -> OpsError {
     let detail = match errors.as_slice().first() {

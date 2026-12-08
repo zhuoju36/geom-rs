@@ -486,20 +486,24 @@ fn solid_volume_without_shell_table_falls_back_to_shared_edges() {
     let volume = solid_volume(&no_shells, 1e-9).unwrap();
     assert!((volume - expected).abs() < 1e-7, "volume = {volume}");
 
-    // 壳表非法（重复面 / 空壳）：同样回退到 edge 连通分量。
-    let mut duplicated = box_.clone();
-    duplicated.shells.push(Shell {
-        faces: vec![0],
-        closed: true,
-    });
-    assert!((solid_volume(&duplicated, 1e-9).unwrap() - expected).abs() < 1e-7);
-
+    // 追加一个**空壳**：仍回退到 edge 连通分量，体积不变。
     let mut empty_shell = box_.clone();
     empty_shell.shells.push(Shell {
         faces: Vec::new(),
         closed: true,
     });
     assert!((solid_volume(&empty_shell, 1e-9).unwrap() - expected).abs() < 1e-7);
+
+    // 追加一个**自相矛盾**的壳（同一个面又被声明成独立 closed 壳）：现在拒绝。
+    // 这是 G-2 的另一半：`solid_area` 早就拒绝同一夹具（`area.topology`），
+    // 体积入口不能再给出一个和前面对不上的数值。清空壳表与追加空壳仍按回退处理。
+    let mut duplicated = box_.clone();
+    duplicated.shells.push(Shell {
+        faces: vec![0],
+        closed: true,
+    });
+    let error = solid_volume(&duplicated, 1e-9).expect_err("自相矛盾的壳表必须拒绝");
+    assert_eq!(error.code, "volume.topology");
 }
 
 #[test]
