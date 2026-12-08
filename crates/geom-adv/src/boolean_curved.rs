@@ -3538,8 +3538,14 @@ impl Projector {
         UvProjector::new(surface).map(Self).map_err(to_adv)
     }
 
-    fn new_with_residual(surface: Surface, residual_tolerance: f64) -> AdvResult<Self> {
-        UvProjector::new_with_residual(surface, residual_tolerance)
+    /// 质量属性入口：带面环采样点，给 cone/torus/revolution/extrusion 的通用
+    /// 数值反解兜底提供有限参数域（无界方向由采样点包围盒反推）。
+    fn new_with_residual_and_points(
+        surface: Surface,
+        residual_tolerance: f64,
+        points: &[Point3],
+    ) -> AdvResult<Self> {
+        UvProjector::new_with_residual_and_points(surface, residual_tolerance, points)
             .map(Self)
             .map_err(to_adv)
     }
@@ -3570,7 +3576,9 @@ impl Projector {
 fn to_adv(error: geom_ops::OpsError) -> AdvError {
     let code = match error.code {
         "uv-project.unsupported-surface" => "boolean.curved-unsupported-surface",
-        "uv-project.nurbs-convergence" => "boolean.curved-project",
+        "uv-project.nurbs-convergence" | "uv-project.numeric-convergence" => {
+            "boolean.curved-project"
+        }
         "uv-project.cylinder-axis" | "uv-project.nurbs-domain" => "boolean.curved-surface",
         _ => error.code,
     };
@@ -4450,6 +4458,54 @@ struct Measure {
     area: f64,
 }
 
+/// Brep 是否含「解析闭式反解未覆盖」的曲面（cone/torus/revolution/extrusion）。
+///
+/// 这类 Brep 在通用数值反解兜底之前，`measure_brep` 必然在投影阶段报
+/// `boolean.curved-unsupported-surface`；因此只对它们启用的「pcurve 精确采样」
+/// 快路不会改变任何既有可测输入的数值。
+fn brep_needs_numeric_projection(brep: &Brep) -> bool {
+    brep.surfaces.iter().any(|surface| {
+        matches!(
+            surface,
+            Surface::Cone(_) | Surface::Torus(_) | Surface::Revolution(_) | Surface::Extrusion(_)
+        )
+    })
+}
+
+/// 面环上的一组曲面采样点：给通用数值反解推导有限参数域用。
+///
+/// 每条 trim 的 3D 曲线在自然域上取 5 个比例点（端点 + 3 个内点）。对无界参数
+/// 方向（extrusion 的 u、cone 的 v）这些点的包围盒就是面片在该方向的跨度；
+/// 端点保证两个极端都被覆盖。
+fn measure_surface_samples(brep: &Brep, face: &Face) -> Vec<Point3> {
+    let mut points = Vec::new();
+    for loop_index in &face.loops {
+        let Some(loop_) = brep.loops.get(*loop_index) else {
+            continue;
+        };
+        for trim_index in &loop_.trims {
+            let Some(trim) = brep.trims.get(*trim_index) else {
+                continue;
+            };
+            let Some(curve) = trim.curve_3d.and_then(|index| brep.curves.get(index)) else {
+                continue;
+            };
+            let Some(domain) = curve.natural_domain() else {
+                continue;
+            };
+            for fraction in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                let parameter = domain[0] + (domain[1] - domain[0]) * fraction;
+                if let Ok(point) = geom_nurbs::evaluate_any(curve, parameter) {
+                    if point.is_finite() {
+                        points.push(point);
+                    }
+                }
+            }
+        }
+    }
+    points
+}
+
 fn measure_brep(brep: &Brep, tolerance: f64) -> AdvResult<Measure> {
     if brep.faces.is_empty() {
         return Err(AdvError::new("measure.empty", "Brep 没有面"));
@@ -4467,6 +4523,12 @@ fn measure_brep(brep: &Brep, tolerance: f64) -> AdvResult<Measure> {
             "Brep 有裸边（edge 使用次数 != 2），不能做质量属性",
         ));
     }
+    // 含数值曲面的 Brep：环内每条 trim 都有 pcurve 时按 pcurve 精确采样。
+    // 3D 弧的弦高采样（弦高 = brep.tolerance·50）会把端盖圆盘面积算亏 ~1e-5，
+    // 达不到「与 geom_ops 相对差 ≤1e-6」的要求；pcurve 是构造时的解析映射，
+    // 采样弦高按测量容差取 0.1×（≈1e-7），面积误差 ~1e-7。
+    let numeric_brep = brep_needs_numeric_projection(brep);
+    let pcurve_chord = (tolerance * 0.1).max(1e-9);
     let reference = brep_reference(brep);
     let mut volume = 0.0;
     let mut area = 0.0;
@@ -4479,14 +4541,28 @@ fn measure_brep(brep: &Brep, tolerance: f64) -> AdvResult<Measure> {
                 format!("faces[{face_index}] 曲面索引越界"),
             )
         })?;
-        let mut projector =
-            Projector::new_with_residual(surface.clone(), (tolerance * 100.0).max(1e-6))?;
+        let samples = if numeric_brep {
+            measure_surface_samples(brep, face)
+        } else {
+            Vec::new()
+        };
+        let mut projector = Projector::new_with_residual_and_points(
+            surface.clone(),
+            (tolerance * 100.0).max(1e-6),
+            &samples,
+        )?;
         let mut polygons: Vec<(LoopKind, Vec<Uv>)> = Vec::new();
         for loop_index in &face.loops {
             let loop_ = brep.loops.get(*loop_index).ok_or_else(|| {
                 AdvError::new("measure.loop", format!("loops[{loop_index}] 越界"))
             })?;
-            let polygon = measure_loop_polygon(brep, *loop_index, &mut projector)?;
+            let polygon = measure_loop_polygon(
+                brep,
+                *loop_index,
+                &mut projector,
+                numeric_brep,
+                pcurve_chord,
+            )?;
             if polygon.len() >= 3 {
                 polygons.push((loop_.kind, polygon));
             }
@@ -4555,7 +4631,12 @@ fn measure_brep(brep: &Brep, tolerance: f64) -> AdvResult<Measure> {
                     volume += orientation * sign * integral;
                 }
             }
-            Surface::Sphere(_) | Surface::Nurbs(_) => {
+            Surface::Sphere(_)
+            | Surface::Nurbs(_)
+            | Surface::Cone(_)
+            | Surface::Torus(_)
+            | Surface::Revolution(_)
+            | Surface::Extrusion(_) => {
                 for (kind, polygon) in &polygons {
                     let sign = if *kind == LoopKind::Outer { 1.0 } else { -1.0 };
                     let loop_area =
@@ -4569,15 +4650,6 @@ fn measure_brep(brep: &Brep, tolerance: f64) -> AdvResult<Measure> {
                     area += sign * loop_area;
                     volume += orientation * sign * loop_volume;
                 }
-            }
-            other => {
-                return Err(AdvError::new(
-                    "measure.unsupported",
-                    format!(
-                        "faces[{face_index}] 的曲面类型 {} 不支持质量属性",
-                        other.kind()
-                    ),
-                ))
             }
         }
         face_contributions.push((face_index, volume - volume_before));
@@ -4943,15 +5015,30 @@ enum Integrand {
     Volume,
 }
 
+/// 面环 → UV 多边形。
+///
+/// 默认走 3D 边采样 + 曲面反解；`prefer_pcurve = true`（含数值曲面的 Brep）
+/// 且环内**每条** trim 都有 `curve_2d` 时，改按 pcurve 采样：数值曲面的 3D
+/// 边界是圆弧，弦高采样（`brep.tolerance·50`）会把圆盘端盖面积算亏 ~1e-5，
+/// 达不到质量属性的 1e-6 目标；pcurve 是构造时的解析映射，按更细的弦高采样
+/// 即可。该快路只对原本必然报错的输入启用，不改变任何既有可测输入的数值。
 fn measure_loop_polygon(
     brep: &Brep,
     loop_index: usize,
     projector: &mut Projector,
+    prefer_pcurve: bool,
+    pcurve_chord: f64,
 ) -> AdvResult<Vec<Uv>> {
     let loop_ = brep
         .loops
         .get(loop_index)
         .ok_or_else(|| AdvError::new("measure.loop", format!("loops[{loop_index}] 越界")))?;
+    let use_pcurve = prefer_pcurve
+        && loop_.trims.iter().all(|trim_index| {
+            brep.trims
+                .get(*trim_index)
+                .is_some_and(|trim| trim.curve_2d.is_some())
+        });
     let mut polygon: Vec<Uv> = Vec::new();
     let mut previous_end: Option<Uv> = None;
     for trim_index in &loop_.trims {
@@ -4959,6 +5046,32 @@ fn measure_loop_polygon(
             .trims
             .get(*trim_index)
             .ok_or_else(|| AdvError::new("measure.trim", format!("trims[{trim_index}] 越界")))?;
+        if use_pcurve {
+            let curve_index = trim
+                .curve_2d
+                .ok_or_else(|| AdvError::new("measure.trim", "pcurve 快路缺少 curve2d"))?;
+            let curve = brep.curves.get(curve_index).ok_or_else(|| {
+                AdvError::new(
+                    "measure.trim",
+                    format!("trim {trim_index} 的 curve2d 索引 {curve_index} 越界"),
+                )
+            })?;
+            let mut chain = geom_ops::sample_pcurve(curve, pcurve_chord)?;
+            // 2D pcurve 的 `reversed` 是环使用方向（ON_Brep 的 m_c2 已按环方向
+            // 存储）；`trim.reversed` 只描述 3D 边方向，这里不重复使用——与
+            // `geom_ops::surface_edit::trim_uv_points` 同口径。
+            if curve.reversed() {
+                chain.reverse();
+            }
+            if let (Some(last), Some(first)) = (polygon.last().copied(), chain.first().copied()) {
+                if uv_distance(last, first) <= brep.tolerance * 10.0 {
+                    chain.remove(0);
+                }
+            }
+            previous_end = chain.last().copied();
+            polygon.extend(chain);
+            continue;
+        }
         let curve = trim
             .curve_3d
             .and_then(|index| brep.curves.get(index))

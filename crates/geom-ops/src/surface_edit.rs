@@ -126,7 +126,7 @@ fn is_analytic(surface: &Surface) -> bool {
     )
 }
 
-/// 数值曲面（NURBS / 旋转 / 拉伸）的参数域；无界方向从曲线采样点推导。
+/// 数值曲面（NURBS / 旋转 / 拉伸 / 圆锥）的参数域；无界方向从采样点推导。
 fn numeric_domain(surface: &Surface, points: &[Point3]) -> OpsResult<([f64; 2], [f64; 2])> {
     let (u_range, v_range) = surface_domain(surface).ok_or_else(|| {
         OpsError::new(
@@ -142,10 +142,7 @@ fn numeric_domain(surface: &Surface, points: &[Point3]) -> OpsResult<([f64; 2], 
     let v_range = if v_range[0].is_finite() && v_range[1].is_finite() {
         v_range
     } else {
-        return Err(OpsError::new(
-            "project.surface-domain",
-            format!("曲面 {} 的 v 方向无界，M4.1 不支持数值反解", surface.kind()),
-        ));
+        derive_unbounded_v(surface, points)?
     };
     if u_range[0] >= u_range[1] || v_range[0] >= v_range[1] {
         return Err(OpsError::new(
@@ -193,8 +190,44 @@ fn derive_unbounded_u(surface: &Surface, points: &[Point3]) -> OpsResult<[f64; 2
     Ok([minimum - margin, maximum + margin])
 }
 
+/// 圆锥面 v（顶点沿轴的有向距离）无界：用 `P = apex + axis·v + radial·(v·tanα)`
+/// 反推 `v = (P − apex)·axis`。
+fn derive_unbounded_v(surface: &Surface, points: &[Point3]) -> OpsResult<[f64; 2]> {
+    let Surface::Cone(cone) = surface else {
+        return Err(OpsError::new(
+            "project.surface-domain",
+            format!(
+                "曲面 {} 的 v 方向无界，无法从采样点推导参数域",
+                surface.kind()
+            ),
+        ));
+    };
+    let axis = cone
+        .axis
+        .normalized()
+        .ok_or_else(|| OpsError::new("project.surface-domain", "圆锥轴退化，无法推导 v 参数域"))?;
+    let mut minimum = f64::INFINITY;
+    let mut maximum = f64::NEG_INFINITY;
+    for point in points {
+        let value = (*point - cone.apex).dot(axis);
+        minimum = minimum.min(value);
+        maximum = maximum.max(value);
+    }
+    if !minimum.is_finite() || !maximum.is_finite() || minimum >= maximum {
+        return Err(OpsError::new(
+            "project.surface-domain",
+            "圆锥面 v 参数域推导失败（曲线采样点退化）",
+        ));
+    }
+    let margin = (maximum - minimum) * 0.25 + 1e-6;
+    Ok([minimum - margin, maximum + margin])
+}
+
 /// 数值曲面的种子网格 + 周期信息。
-struct NumericSeeds {
+///
+/// `pub(crate)`：`uv_project::UvProjector` 的通用数值反解兜底复用同一套网格播种 +
+/// 最小距离 Newton（不另写一套）。
+pub(crate) struct NumericSeeds {
     seeds: Vec<(f64, f64, Point3)>,
     domain: ([f64; 2], [f64; 2]),
     periodic: (bool, bool),
@@ -202,7 +235,11 @@ struct NumericSeeds {
 }
 
 impl NumericSeeds {
-    fn build(surface: &Surface, points: &[Point3], grid_samples: usize) -> OpsResult<Self> {
+    pub(crate) fn build(
+        surface: &Surface,
+        points: &[Point3],
+        grid_samples: usize,
+    ) -> OpsResult<Self> {
         let domain = numeric_domain(surface, points)?;
         let periodic = geom_nurbs::surface::is_periodic(surface);
         let samples = grid_samples.max(2);
@@ -231,6 +268,10 @@ impl NumericSeeds {
         let point = evaluate_surface(surface, u, v)?;
         self.seeds.push((u, v, point));
         Ok(())
+    }
+
+    pub(crate) fn scale(&self) -> f64 {
+        self.scale
     }
 
     fn nearest(&self, target: Point3) -> (f64, f64) {
@@ -377,13 +418,31 @@ fn unit(vector: Vec3, code: &'static str) -> OpsResult<Vec3> {
 }
 
 /// 数值最小距离反解：Gauss-Newton（`JᵀJ + λI`）。
-fn refine_surface_inverse(
+///
+/// `pub(crate)`：`uv_project::UvProjector` 的通用数值反解兜底复用同一实现。
+pub(crate) fn refine_surface_inverse(
     surface: &Surface,
     target: Point3,
     seeds: &NumericSeeds,
     options: &ProjectionOptions,
 ) -> OpsResult<(f64, f64)> {
-    let (mut u, mut v) = seeds.nearest(target);
+    let (u, v) = seeds.nearest(target);
+    refine_surface_inverse_from(surface, target, seeds, [u, v], options)
+}
+
+/// 从给定初值（温启动）出发的 [`refine_surface_inverse`]。
+///
+/// 调用方（质量属性逐点投影）用上一点的 UV 作初值，保证周期曲面/接缝附近的
+/// 参数连续；初值先按参数域回绕/夹取，再走同一套 Newton。
+pub(crate) fn refine_surface_inverse_from(
+    surface: &Surface,
+    target: Point3,
+    seeds: &NumericSeeds,
+    start: Uv,
+    options: &ProjectionOptions,
+) -> OpsResult<(f64, f64)> {
+    let mut u = wrap_or_clamp(start[0], seeds.domain.0, seeds.periodic.0);
+    let mut v = wrap_or_clamp(start[1], seeds.domain.1, seeds.periodic.1);
     let mut best = {
         let partials = surface_derivatives(surface, u, v)?;
         let distance = partials.point.distance_to(target);

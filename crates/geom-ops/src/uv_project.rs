@@ -4,13 +4,18 @@
 //! sphere）走闭式反解，NURBS 走 Newton（可选温启动 + 7×7 网格播种兜底）；
 //! 周期 seam 由 [`UvProjector::wrap`] 与 [`unwrap_near`] 处理。
 //!
-//! `geom-adv` 的曲面布尔与 `geom-ops` 的面-参数域映射共用这一份实现；本模块
-//! 只覆盖 plane/cylinder/sphere/NURBS 四种曲面，其它曲面返回
-//! `uv-project.unsupported-surface`。
+//! 其余曲面（cone / torus / revolution / extrusion）在**调用方提供一组落在
+//! 曲面上的采样点**时（[`UvProjector::new_with_residual_and_points`]）走通用
+//! 数值反解兜底：用 [`crate::surface_edit::NumericSeeds`] 在有限参数域上做
+//! 「网格播种 + 最小距离 Newton」，无界参数方向由采样点包围盒反推（cone 的 v、
+//! extrusion 的 u）。不提供采样点时仍返回 `uv-project.unsupported-surface`
+//! ——没有采样点就无法得到有限参数域，不能凭空猜域。
+//!
+//! `geom-adv` 的曲面布尔与 `geom-ops` 的面-参数域映射共用这一份实现。
 //!
 //! 错误码（稳定）：`uv-project.unsupported-surface`、
 //! `uv-project.cylinder-axis`、`uv-project.nurbs-domain`、
-//! `uv-project.nurbs-convergence`。
+//! `uv-project.nurbs-convergence`、`uv-project.numeric-convergence`。
 
 use std::f64::consts::TAU;
 
@@ -19,7 +24,13 @@ use geom_core::surface::{NurbsSurface, PlaneSurface, Surface};
 use geom_nurbs::{evaluate_surface, surface_derivatives};
 
 use crate::error::{OpsError, OpsResult};
+use crate::surface_edit::{
+    refine_surface_inverse, refine_surface_inverse_from, NumericSeeds, ProjectionOptions,
+};
 use crate::uv::Uv;
+
+/// 通用数值兜底的网格播种密度（每方向采样数）。
+const NUMERIC_GRID_SAMPLES: usize = 12;
 
 /// 曲面 `(u, v)` 反解器（解析优先，NURBS 走 Newton）。
 pub struct UvProjector {
@@ -28,8 +39,12 @@ pub struct UvProjector {
     period_u: Option<f64>,
     u_origin: Option<f64>,
     last: Option<Uv>,
-    /// NURBS 反解允许的 3D 残差（`None` = 严格 1e-9·scale）。
+    /// NURBS / 数值反解允许的 3D 残差（`None` = 严格 1e-9·scale）。
     residual_tolerance: Option<f64>,
+    /// 调用方给的曲面采样点（面环点）；空 = 关闭通用数值兜底。
+    numeric_points: Vec<Point3>,
+    /// 惰性构建的数值种子网格（只对解析闭式未覆盖的曲面构建）。
+    numeric: Option<NumericSeeds>,
 }
 
 impl UvProjector {
@@ -44,6 +59,8 @@ impl UvProjector {
             u_origin,
             last: None,
             residual_tolerance: None,
+            numeric_points: Vec::new(),
+            numeric: None,
         })
     }
 
@@ -52,6 +69,25 @@ impl UvProjector {
     pub fn new_with_residual(surface: Surface, residual_tolerance: f64) -> OpsResult<Self> {
         let mut projector = Self::new(surface)?;
         projector.residual_tolerance = Some(residual_tolerance.max(1e-12));
+        Ok(projector)
+    }
+
+    /// 带采样点的构造器：给解析闭式未覆盖的曲面（cone / torus / revolution /
+    /// extrusion）启用通用数值反解兜底。
+    ///
+    /// `points` 应是调用方手里**确实落在该曲面上**的边界采样点（面环点）：
+    /// 无界参数方向（extrusion 的 u、cone 的 v）由这些点的包围盒反推有限参数域，
+    /// 再网格播种 + 最小距离 Newton。`points` 为空时行为与
+    /// [`Self::new_with_residual`] 完全一致（不猜域、仍报 unsupported-surface）。
+    pub fn new_with_residual_and_points(
+        surface: Surface,
+        residual_tolerance: f64,
+        points: &[Point3],
+    ) -> OpsResult<Self> {
+        let mut projector = Self::new_with_residual(surface, residual_tolerance)?;
+        if !points.is_empty() {
+            projector.numeric_points = points.to_vec();
+        }
         Ok(projector)
     }
 
@@ -123,14 +159,34 @@ impl UvProjector {
                 )?
             }
             _ => {
-                return Err(OpsError::new(
-                    "uv-project.unsupported-surface",
-                    format!("曲面类型 {} 不支持", self.surface.kind()),
-                ))
+                if self.numeric_points.is_empty() {
+                    return Err(OpsError::new(
+                        "uv-project.unsupported-surface",
+                        format!("曲面类型 {} 不支持", self.surface.kind()),
+                    ));
+                }
+                self.ensure_numeric_seeds()?;
+                let seeds = self
+                    .numeric
+                    .as_ref()
+                    .expect("numeric seeds built by ensure_numeric_seeds");
+                numeric_uv(&self.surface, point, seed, seeds, self.residual_tolerance)?
             }
         };
         self.last = Some(uv);
         Ok(uv)
+    }
+
+    /// 惰性构建数值种子网格（只给解析闭式未覆盖的曲面用）。
+    fn ensure_numeric_seeds(&mut self) -> OpsResult<()> {
+        if self.numeric.is_none() {
+            self.numeric = Some(NumericSeeds::build(
+                &self.surface,
+                &self.numeric_points,
+                NUMERIC_GRID_SAMPLES,
+            )?);
+        }
+        Ok(())
     }
 
     pub fn eval(&mut self, uv: Uv) -> OpsResult<Point3> {
@@ -201,6 +257,44 @@ pub fn plane_uv(plane: &PlaneSurface, point: Point3) -> Uv {
         (bx * yy - by * xy) / determinant,
         (xx * by - xy * bx) / determinant,
     ]
+}
+
+/// 通用数值反解兜底：优先用上一点 UV 温启动（保证周期 seam / 逐点投影的
+/// 参数连续），温启动残差超限时退回网格播种；两者都是
+/// [`crate::surface_edit::refine_surface_inverse`] 的同一套 Newton。
+fn numeric_uv(
+    surface: &Surface,
+    point: Point3,
+    seed: Option<Uv>,
+    seeds: &NumericSeeds,
+    residual_tolerance: Option<f64>,
+) -> OpsResult<Uv> {
+    let options = ProjectionOptions::default();
+    let allowed = residual_tolerance.unwrap_or(1e-9 * seeds.scale());
+    if let Some(seed) = seed {
+        let warm = refine_surface_inverse_from(surface, point, seeds, seed, &options)?;
+        let uv: Uv = [warm.0, warm.1];
+        if surface_residual(surface, uv, point)? <= allowed {
+            return Ok(uv);
+        }
+    }
+    let refined = refine_surface_inverse(surface, point, seeds, &options)?;
+    let uv: Uv = [refined.0, refined.1];
+    let residual = surface_residual(surface, uv, point)?;
+    if !residual.is_finite() || residual > allowed * 100.0 {
+        return Err(OpsError::new(
+            "uv-project.numeric-convergence",
+            format!(
+                "曲面 {} 数值反解不收敛（残差 {residual}，点 {point}）",
+                surface.kind()
+            ),
+        ));
+    }
+    Ok(uv)
+}
+
+fn surface_residual(surface: &Surface, uv: Uv, point: Point3) -> OpsResult<f64> {
+    Ok(evaluate_surface(surface, uv[0], uv[1])?.distance_to(point))
 }
 
 fn nurbs_uv(
@@ -633,5 +727,148 @@ mod tests {
         assert!((unwrap_near(0.5, 0.5 + 3.0 * TAU, TAU) - (0.5 + 3.0 * TAU)).abs() < 1e-12);
         assert_eq!(unwrap_near(1.23, 5.0, 0.0), 1.23);
         assert_eq!(unwrap_near(1.23, 5.0, -2.0), 1.23);
+    }
+
+    /// 采样点驱动的通用数值兜底：cone（v 无界）、torus（有限域）、revolution、
+    /// extrusion（u 无界）都能反解并回代到原 3D 点。
+    #[test]
+    fn numeric_fallback_projects_surfaces_outside_the_closed_form_set() {
+        let ring_samples = |surface: &Surface, v: f64| -> Vec<Point3> {
+            (0..8)
+                .map(|index| {
+                    let u = index as f64 * TAU / 8.0;
+                    evaluate_surface(surface, u, v).expect("surface sample")
+                })
+                .collect()
+        };
+
+        // 圆锥：v 是无界方向，参数域只能由采样点包围盒推出来。
+        let cone = ConeSurface {
+            apex: Point3::ORIGIN,
+            axis: Vec3::Z,
+            x_axis: Vec3::X,
+            half_angle: 0.4,
+        };
+        let cone_surface = Surface::Cone(cone);
+        let mut cone_points = ring_samples(&cone_surface, 1.0);
+        cone_points.extend(ring_samples(&cone_surface, 3.0));
+        let mut cone_projector =
+            UvProjector::new_with_residual_and_points(cone_surface.clone(), 1e-9, &cone_points)
+                .expect("cone projector");
+        let cone_target = evaluate_surface(&cone_surface, 1.25, 2.0).expect("cone target");
+        let cone_uv = cone_projector
+            .project(cone_target, None)
+            .expect("cone project");
+        assert!((cone_uv[0] - 1.25).abs() < 1e-7, "cone u = {cone_uv:?}");
+        assert!((cone_uv[1] - 2.0).abs() < 1e-7, "cone v = {cone_uv:?}");
+        assert!(
+            cone_projector
+                .eval(cone_uv)
+                .unwrap()
+                .distance_to(cone_target)
+                < 1e-9
+        );
+
+        // 圆环：两个方向都有限，数值兜底同样可用。
+        let torus = TorusSurface {
+            center: Point3::ORIGIN,
+            axis: Vec3::Z,
+            x_axis: Vec3::X,
+            major_radius: 3.0,
+            minor_radius: 1.0,
+        };
+        let torus_surface = Surface::Torus(torus);
+        let torus_points = ring_samples(&torus_surface, 1.1);
+        let mut torus_projector =
+            UvProjector::new_with_residual_and_points(torus_surface.clone(), 1e-9, &torus_points)
+                .expect("torus projector");
+        let torus_target = evaluate_surface(&torus_surface, 2.0, 4.0).expect("torus target");
+        let torus_uv = torus_projector
+            .project(torus_target, None)
+            .expect("torus project");
+        assert!((torus_uv[0] - 2.0).abs() < 1e-7, "torus u = {torus_uv:?}");
+        assert!((torus_uv[1] - 4.0).abs() < 1e-7, "torus v = {torus_uv:?}");
+
+        // 旋转曲面：整周 u 周期，v 是轮廓参数。
+        let revolution = RevolutionSurface {
+            curve: Curve::Line(LineCurve {
+                reversed: false,
+                start: Point3::new(1.0, 0.0, 0.0),
+                end: Point3::new(1.0, 0.0, 2.0),
+            }),
+            axis_origin: Point3::ORIGIN,
+            axis_direction: Vec3::Z,
+            u_domain: None,
+            v_domain: None,
+        };
+        let revolution_surface = Surface::Revolution(revolution);
+        let revolution_points = ring_samples(&revolution_surface, 0.5);
+        let mut revolution_projector = UvProjector::new_with_residual_and_points(
+            revolution_surface.clone(),
+            1e-9,
+            &revolution_points,
+        )
+        .expect("revolution projector");
+        let revolution_target =
+            evaluate_surface(&revolution_surface, 1.0, 0.75).expect("revolution target");
+        let revolution_uv = revolution_projector
+            .project(revolution_target, None)
+            .expect("revolution project");
+        assert!(
+            (revolution_uv[0] - 1.0).abs() < 1e-7,
+            "revolution u = {revolution_uv:?}"
+        );
+        assert!(
+            (revolution_uv[1] - 0.75).abs() < 1e-7,
+            "revolution v = {revolution_uv:?}"
+        );
+
+        // 拉伸曲面：u 无界（u_domain 未记录），由两端采样点包围盒推出。
+        let extrusion = ExtrusionSurface {
+            profile: Curve::Line(LineCurve {
+                reversed: false,
+                start: Point3::ORIGIN,
+                end: Point3::new(0.0, 1.0, 0.0),
+            }),
+            vector: Vec3::Z,
+            u_domain: None,
+            v_domain: None,
+        };
+        let extrusion_surface = Surface::Extrusion(extrusion);
+        let mut extrusion_points = Vec::new();
+        for fraction in [0.0, 2.0] {
+            for index in 0..5 {
+                let v = index as f64 / 4.0;
+                extrusion_points.push(
+                    evaluate_surface(&extrusion_surface, fraction, v).expect("extrude sample"),
+                );
+            }
+        }
+        let mut extrusion_projector = UvProjector::new_with_residual_and_points(
+            extrusion_surface.clone(),
+            1e-9,
+            &extrusion_points,
+        )
+        .expect("extrusion projector");
+        let extrusion_target =
+            evaluate_surface(&extrusion_surface, 1.5, 0.5).expect("extrusion target");
+        let extrusion_uv = extrusion_projector
+            .project(extrusion_target, None)
+            .expect("extrusion project");
+        assert!(
+            (extrusion_uv[0] - 1.5).abs() < 1e-7,
+            "extrusion u = {extrusion_uv:?}"
+        );
+        assert!(
+            (extrusion_uv[1] - 0.5).abs() < 1e-7,
+            "extrusion v = {extrusion_uv:?}"
+        );
+
+        // 没有采样点时仍然显式拒绝（不猜参数域）。
+        let mut no_points = UvProjector::new(cone_surface).expect("projector");
+        assert_eq!(
+            no_points.project(cone_target, None).unwrap_err().code,
+            "uv-project.unsupported-surface"
+        );
     }
 }

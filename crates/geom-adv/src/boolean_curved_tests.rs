@@ -828,6 +828,101 @@ fn trimmed_measure_rejects_open_breps() {
     assert_eq!(error.code, "measure.naked-edge");
 }
 
+/// G-3a Commit 1：`extrude_solid` / `pipe_curve` 产出的数值曲面实体
+/// （`Surface::Extrusion` / `Surface::Revolution`）此前在 `UvProjector`
+/// 投影阶段就报 `boolean.curved-unsupported-surface`；加了「网格播种 + 最小
+/// 距离 Newton」的通用数值反解兜底后，质量属性必须与 `geom_ops` 一致。
+#[test]
+fn numeric_surface_breps_measure_like_geom_ops() {
+    use geom_ops::construct::extrude_solid;
+    use geom_ops::{pipe_curve, solid_area, solid_volume, PipeOptions};
+
+    // extrude_solid(整圆 r=1 h=3)：V = πr²h = 3π，A = 2πrh + 2πr² = 8π。
+    let circle = Curve::Arc(ArcCurve {
+        reversed: false,
+        center: Point3::ORIGIN,
+        radius: 1.0,
+        normal: Vec3::Z,
+        x_axis: Vec3::X,
+        start_angle: 0.0,
+        end_angle: TAU,
+    });
+    let extruded = extrude_solid(&circle, Vec3::new(0.0, 0.0, 3.0)).expect("拉伸整圆");
+    let expected_volume = PI * 3.0;
+    let expected_area = 8.0 * PI;
+    let volume = trimmed_solid_volume(&extruded, 1e-6).expect("拉伸整圆体积");
+    let area = trimmed_solid_area(&extruded, 1e-6).expect("拉伸整圆面积");
+    assert_relative(volume, expected_volume, 1e-6, "拉伸整圆体积");
+    assert_relative(area, expected_area, 1e-6, "拉伸整圆面积");
+    assert_relative(
+        volume,
+        solid_volume(&extruded, 1e-6).expect("ops 拉伸整圆体积"),
+        1e-6,
+        "拉伸整圆体积 vs geom_ops",
+    );
+    assert_relative(
+        area,
+        solid_area(&extruded, 1e-6).expect("ops 拉伸整圆面积"),
+        1e-6,
+        "拉伸整圆面积 vs geom_ops",
+    );
+
+    // extrude_solid(矩形 2×1 h=2)：V = 4，A = 2·(2·1 + 2·2 + 1·2) = 16。
+    let rectangle = Curve::Polyline(geom_core::curve::PolylineCurve {
+        reversed: false,
+        points: vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(2.0, 0.0, 0.0),
+            Point3::new(2.0, 1.0, 0.0),
+            Point3::new(0.0, 1.0, 0.0),
+        ],
+        closed: true,
+    });
+    let prism = extrude_solid(&rectangle, Vec3::new(0.0, 0.0, 2.0)).expect("拉伸矩形");
+    let volume = trimmed_solid_volume(&prism, 1e-6).expect("拉伸矩形体积");
+    let area = trimmed_solid_area(&prism, 1e-6).expect("拉伸矩形面积");
+    assert_relative(volume, 4.0, 1e-6, "拉伸矩形体积");
+    assert_relative(area, 16.0, 1e-6, "拉伸矩形面积");
+    assert_relative(
+        volume,
+        solid_volume(&prism, 1e-6).expect("ops 拉伸矩形体积"),
+        1e-6,
+        "拉伸矩形体积 vs geom_ops",
+    );
+    assert_relative(
+        area,
+        solid_area(&prism, 1e-6).expect("ops 拉伸矩形面积"),
+        1e-6,
+        "拉伸矩形面积 vs geom_ops",
+    );
+
+    // pipe_curve(直线 L=2, r=0.3)：V = πr²L，A = 2πrL + 2πr²。
+    let rail = Curve::Line(geom_core::curve::LineCurve {
+        reversed: false,
+        start: Point3::ORIGIN,
+        end: Point3::new(0.0, 0.0, 2.0),
+    });
+    let pipe = pipe_curve(&rail, 0.3, &PipeOptions::default()).expect("直管");
+    let expected_volume = PI * 0.3_f64.powi(2) * 2.0;
+    let expected_area = 2.0 * PI * 0.3 * 2.0 + 2.0 * PI * 0.3_f64.powi(2);
+    let volume = trimmed_solid_volume(&pipe, 1e-6).expect("直管体积");
+    let area = trimmed_solid_area(&pipe, 1e-6).expect("直管面积");
+    assert_relative(volume, expected_volume, 1e-6, "直管体积");
+    assert_relative(area, expected_area, 1e-6, "直管面积");
+    assert_relative(
+        volume,
+        solid_volume(&pipe, 1e-6).expect("ops 直管体积"),
+        1e-6,
+        "直管体积 vs geom_ops",
+    );
+    assert_relative(
+        area,
+        solid_area(&pipe, 1e-6).expect("ops 直管面积"),
+        1e-6,
+        "直管面积 vs geom_ops",
+    );
+}
+
 #[test]
 fn report_carries_operation_and_degenerate_flags() {
     let (boxb, cylinder, _, expected_union, _) = box_cylinder_case();
