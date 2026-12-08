@@ -4506,6 +4506,39 @@ fn measure_surface_samples(brep: &Brep, face: &Face) -> Vec<Point3> {
     points
 }
 
+/// 解析曲面「接缝环」面的兜底参数域（记录的自然域）。
+///
+/// 只接受**有显式记录且有限**自然域的解析面（cylinder/cone/sphere/torus）：
+/// 这类面在构造/抽壳/布尔输出里常用一条闭合接缝边（或退化环）表示整块参数
+/// 矩形，此时 UV 环面积退化、没有区域可积，而**记录的自然域矩形就是面域本身**。
+/// 平面/自由曲面（NURBS）与旋转/拉伸曲面不兜底——它们的自然域不必然是面域，
+/// 按整块曲面积分会把裁剪区域误当整面、虚增体积/面积（与 geom-ops
+/// `construct::analytic_seam_area` 同口径）。
+fn analytic_seam_rectangle(
+    brep: &Brep,
+    face_index: usize,
+    surface: &Surface,
+) -> Option<([f64; 2], [f64; 2])> {
+    if !matches!(
+        surface,
+        Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_)
+    ) {
+        return None;
+    }
+    let domain = brep.face_natural_domain(face_index)?;
+    if !domain.is_valid() {
+        return None;
+    }
+    let (u, v) = (domain.u, domain.v);
+    if !u[0].is_finite() || !u[1].is_finite() || !v[0].is_finite() || !v[1].is_finite() {
+        return None;
+    }
+    if u[1] <= u[0] || v[1] <= v[0] {
+        return None;
+    }
+    Some((u, v))
+}
+
 fn measure_brep(brep: &Brep, tolerance: f64) -> AdvResult<Measure> {
     if brep.faces.is_empty() {
         return Err(AdvError::new("measure.empty", "Brep 没有面"));
@@ -4565,6 +4598,46 @@ fn measure_brep(brep: &Brep, tolerance: f64) -> AdvResult<Measure> {
             )?;
             if polygon.len() >= 3 {
                 polygons.push((loop_.kind, polygon));
+            }
+        }
+        // 接缝环解析面兜底：整块参数矩形只用一条闭合接缝边/退化环表示时，
+        // UV 环退化为零面积（多边形的点数甚至不足 3），侧面贡献会被算成 0。
+        // 这类面的**记录自然域就是面域本身**，改在自然域矩形上积分；只对
+        // cylinder/cone/sphere/torus 兜底（平面/自由曲面/旋转拉伸不兜底，见
+        // [`analytic_seam_rectangle`]）。正常面走原路径，不重复计数。
+        if let Some((u_range, v_range)) = analytic_seam_rectangle(brep, face_index, surface) {
+            let rectangle_uv_area =
+                (u_range[1] - u_range[0]).abs() * (v_range[1] - v_range[0]).abs();
+            let total_abs_uv_area: f64 = polygons
+                .iter()
+                .map(|(_, polygon)| signed_area(polygon).abs())
+                .sum();
+            let degenerate = polygons.is_empty()
+                || total_abs_uv_area <= 1e-16
+                || total_abs_uv_area <= rectangle_uv_area * 1e-12;
+            // 只在「空环或单外环」时兜底：带内环（孔）的面不能把整块自然域当
+            // 面域，否则孔会被填掉。
+            let single_outer =
+                polygons.len() <= 1 && polygons.iter().all(|(kind, _)| *kind == LoopKind::Outer);
+            if degenerate && single_outer {
+                let rectangle = [
+                    [u_range[0], v_range[0]],
+                    [u_range[1], v_range[0]],
+                    [u_range[1], v_range[1]],
+                    [u_range[0], v_range[1]],
+                ];
+                let loop_area =
+                    integrate_uv_polygon(&mut projector, &rectangle, Integrand::Area, reference)?;
+                let loop_volume =
+                    integrate_uv_polygon(&mut projector, &rectangle, Integrand::Volume, reference)?;
+                // 接缝环没有环方向可用：外法向就是曲面参数法向，面自身反转
+                // （`face.reversed` / ON_Brep m_bRev）时再取反——与
+                // `geom_ops::construct::face_orientation_sign` 的退化兜底同口径。
+                let orientation = if face.reversed { -1.0 } else { 1.0 };
+                area += loop_area;
+                volume += orientation * loop_volume;
+                face_contributions.push((face_index, volume - volume_before));
+                continue;
             }
         }
         if polygons.is_empty() {

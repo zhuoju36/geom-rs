@@ -923,6 +923,205 @@ fn numeric_surface_breps_measure_like_geom_ops() {
     );
 }
 
+/// G-3a Commit 2：手建「接缝环圆柱」——侧面只有一条闭合 seam trim（`curve_2d`
+/// 全为 `None`，UV 环退化为零面积），上下盖各一条整圆。
+///
+/// 修复前两侧贡献都被静默算成 0：`trimmed_solid_volume = 3.141572940367112`
+/// （只有两个端盖 = π）、`trimmed_solid_area = 6.283145880734224`（= 2π）。
+/// 兜底改走**记录的自然域矩形**后应为 3π 与 8π。
+#[test]
+fn seam_ring_cylinder_uses_recorded_natural_domain_fallback() {
+    use geom_core::brep::{Face, FaceAttributes, Loop, LoopKind, NaturalDomain, Shell, Trim};
+    use geom_core::curve::LineCurve;
+    use geom_core::surface::{CylinderSurface, PlaneSurface, Surface};
+
+    let radius = 1.0;
+    let height = 3.0;
+    let origin = Point3::ORIGIN;
+    let axis = Vec3::Z;
+    let x_axis = Vec3::X;
+    let top = origin + axis * height;
+    let p0 = origin + x_axis * radius;
+    let p1 = top + x_axis * radius;
+
+    let mut brep = Brep::new(1e-7);
+    brep.surfaces.push(Surface::Cylinder(CylinderSurface {
+        origin,
+        axis,
+        x_axis,
+        radius,
+    }));
+    brep.surfaces.push(Surface::Plane(PlaneSurface {
+        origin,
+        normal: -axis,
+        x_axis,
+    }));
+    brep.surfaces.push(Surface::Plane(PlaneSurface {
+        origin: top,
+        normal: axis,
+        x_axis,
+    }));
+    let circle = |center: Point3| {
+        Curve::Arc(ArcCurve {
+            reversed: false,
+            center,
+            radius,
+            normal: axis,
+            x_axis,
+            start_angle: 0.0,
+            end_angle: TAU,
+        })
+    };
+    // 侧面 seam 是 3D 直线 p0→p1；trim 显式 start=end=p0 表示闭合环。
+    brep.curves.push(Curve::Line(LineCurve {
+        reversed: false,
+        start: p0,
+        end: p1,
+    }));
+    brep.curves.push(circle(origin));
+    brep.curves.push(circle(top));
+    let trim = |curve: usize, reversed: bool, start: Option<Point3>, end: Option<Point3>| Trim {
+        curve_2d: None,
+        curve_3d: Some(curve),
+        edge: None,
+        reversed,
+        tolerance: 1e-7,
+        start,
+        end,
+    };
+    brep.trims.push(trim(0, false, Some(p0), Some(p0)));
+    brep.loops.push(Loop {
+        kind: LoopKind::Outer,
+        trims: vec![0],
+    });
+    brep.faces.push(Face {
+        surface: 0,
+        loops: vec![0],
+        reversed: false,
+    });
+    // 底盘外法向 -Z：3D 圆在平面 (u,v) 里是顺时针，trim 反向才是环方向。
+    brep.trims.push(trim(1, true, None, None));
+    brep.loops.push(Loop {
+        kind: LoopKind::Outer,
+        trims: vec![1],
+    });
+    brep.faces.push(Face {
+        surface: 1,
+        loops: vec![1],
+        reversed: false,
+    });
+    brep.trims.push(trim(2, false, None, None));
+    brep.loops.push(Loop {
+        kind: LoopKind::Outer,
+        trims: vec![2],
+    });
+    brep.faces.push(Face {
+        surface: 2,
+        loops: vec![2],
+        reversed: false,
+    });
+    brep.ensure_face_attributes();
+    brep.face_attributes[0] = FaceAttributes {
+        natural_domain: Some(NaturalDomain::new([0.0, TAU], [0.0, height])),
+        trim_history: None,
+    };
+    brep.shells.push(Shell {
+        faces: vec![0, 1, 2],
+        closed: true,
+    });
+    brep.flags.closed = true;
+    brep.flags.solid = true;
+    brep.flags.topology_complete = true;
+    brep.validate().expect("接缝环圆柱 fixture 应合法");
+
+    let volume = trimmed_solid_volume(&brep, 1e-7).expect("接缝环圆柱体积");
+    let area = trimmed_solid_area(&brep, 1e-7).expect("接缝环圆柱面积");
+    assert_relative(volume, 3.0 * PI, 1e-4, "接缝环圆柱体积");
+    assert_relative(area, 8.0 * PI, 1e-4, "接缝环圆柱面积");
+    // 侧面贡献必须真的进来（旧实现只有端盖 π / 2π）。
+    assert!(
+        volume > PI + 1.0,
+        "侧面体积贡献不能为 0（修复前 π = {PI}，实测 {volume}）"
+    );
+    assert!(
+        area > 2.0 * PI + 1.0,
+        "侧面面积贡献不能为 0（修复前 2π，实测 {area}）"
+    );
+}
+
+/// G-3a Commit 2 的第二种退化形态：球接缝环（两个半球各一条赤道接缝环、
+/// 3D 弧、无 edge、记录自然域）。修复前直接报 `measure.orientation`（UV 环面积
+/// 退化无法定向）；兜底后应得到整球体积/面积。
+#[test]
+fn sphere_seam_ring_uses_recorded_natural_domain_fallback() {
+    use geom_core::brep::{Face, FaceAttributes, Loop, LoopKind, NaturalDomain, Shell, Trim};
+    use geom_core::surface::{SphereSurface, Surface};
+
+    let radius = 0.75_f64;
+    let mut brep = Brep::new(1e-9);
+    brep.surfaces.push(Surface::Sphere(SphereSurface {
+        center: Point3::ORIGIN,
+        radius,
+    }));
+    // [v 区间, 环方向]
+    for (v, reversed) in [([0.0, PI / 2.0], false), ([-PI / 2.0, 0.0], true)] {
+        let curve = brep.curves.len();
+        brep.curves.push(Curve::Arc(ArcCurve {
+            reversed,
+            center: Point3::ORIGIN,
+            radius,
+            normal: Vec3::Z,
+            x_axis: Vec3::X,
+            start_angle: 0.0,
+            end_angle: TAU,
+        }));
+        brep.trims.push(Trim {
+            curve_2d: None,
+            curve_3d: Some(curve),
+            edge: None,
+            reversed,
+            tolerance: 1e-9,
+            start: None,
+            end: None,
+        });
+        let trim = brep.trims.len() - 1;
+        brep.loops.push(Loop {
+            kind: LoopKind::Outer,
+            trims: vec![trim],
+        });
+        let loop_index = brep.loops.len() - 1;
+        brep.faces.push(Face {
+            surface: 0,
+            loops: vec![loop_index],
+            reversed: false,
+        });
+        brep.ensure_face_attributes();
+        let face = brep.faces.len() - 1;
+        brep.face_attributes[face] = FaceAttributes {
+            natural_domain: Some(NaturalDomain::new([0.0, TAU], v)),
+            trim_history: None,
+        };
+    }
+    brep.shells.push(Shell {
+        faces: vec![0, 1],
+        closed: true,
+    });
+    brep.flags.closed = true;
+    brep.flags.solid = true;
+    brep.flags.topology_complete = true;
+    brep.validate().expect("球接缝环 fixture 应合法");
+
+    let volume = trimmed_solid_volume(&brep, 1e-7).expect("球接缝环体积");
+    let area = trimmed_solid_area(&brep, 1e-7).expect("球接缝环面积");
+    assert_relative(
+        volume,
+        4.0 / 3.0 * PI * radius.powi(3),
+        1e-6,
+        "球接缝环体积",
+    );
+    assert_relative(area, 4.0 * PI * radius.powi(2), 1e-6, "球接缝环面积");
+}
+
 #[test]
 fn report_carries_operation_and_degenerate_flags() {
     let (boxb, cylinder, _, expected_union, _) = box_cylinder_case();
