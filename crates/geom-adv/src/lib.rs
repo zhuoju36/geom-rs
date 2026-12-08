@@ -21,6 +21,24 @@
 //!
 //! 实际用法见 [`union`] / [`intersection`] / [`difference`]，输入用
 //! [`PlanarSolid::box_from_corners`] 或 [`PlanarSolid::from_brep`] 构造。
+//!
+//! ## 快速示例
+//!
+//! ```rust
+//! use geom_adv::{difference, intersection, solid_volume_analytic, union, BooleanOptions, PlanarSolid};
+//! use geom_core::Point3;
+//!
+//! let a = PlanarSolid::box_from_corners(Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 2.0, 2.0)).unwrap();
+//! let b = PlanarSolid::box_from_corners(Point3::new(1.0, 0.0, 0.0), Point3::new(3.0, 2.0, 2.0)).unwrap();
+//! let opts = BooleanOptions::default();
+//!
+//! let u = union(&a, &b, &opts).unwrap();
+//! let i = intersection(&a, &b, &opts).unwrap();
+//! let d = difference(&a, &b, &opts).unwrap();
+//! assert!((solid_volume_analytic(&u.brep, 1e-6).unwrap() - 12.0).abs() < 1e-6);
+//! assert!((solid_volume_analytic(&i.brep, 1e-6).unwrap() - 4.0).abs() < 1e-6);
+//! assert!((solid_volume_analytic(&d.brep, 1e-6).unwrap() - 4.0).abs() < 1e-6);
+//! ```
 
 #![forbid(unsafe_code)]
 

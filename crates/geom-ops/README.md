@@ -7,6 +7,28 @@
 变换、控制点/节点/权重编辑、trim/延伸/join/split/explode、基础 2D 曲线偏移、
 拉伸/旋转/loft 构造与封盖实体、子对象选择、不可变编辑模型。
 
+## 快速示例
+
+```rust
+use geom_core::{Curve, Point3, PolylineCurve, Vec3};
+use geom_ops::{extrude_solid, naked_edges, solid_area, solid_volume};
+
+let rect = Curve::Polyline(PolylineCurve {
+    reversed: false,
+    points: vec![
+        Point3::new(0.0, 0.0, 0.0),
+        Point3::new(2.0, 0.0, 0.0),
+        Point3::new(2.0, 3.0, 0.0),
+        Point3::new(0.0, 3.0, 0.0),
+    ],
+    closed: true,
+});
+let solid = extrude_solid(&rect, Vec3::new(0.0, 0.0, 4.0)).unwrap();
+assert!(naked_edges(&solid).is_empty());
+assert!((solid_volume(&solid, 1e-6).unwrap() - 24.0).abs() < 1e-6);
+assert!((solid_area(&solid, 1e-6).unwrap() - 52.0).abs() < 1e-6);
+```
+
 ## M6.1 状态：一般曲面编辑（已实现）
 
 | API | 行为 |

@@ -1364,3 +1364,173 @@ fn main() {
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn relative_error_handles_nonzero_zero_and_nan() {
+        assert!((relative_error(100.0, 101.0) - 0.01).abs() < 1e-12);
+        assert!((relative_error(-50.0, -50.5) - 0.01).abs() < 1e-12);
+        assert!((relative_error(0.0, 0.25) - 0.25).abs() < 1e-12);
+        assert!(relative_error(10.0, f64::NAN).is_nan());
+        assert!(relative_error(10.0, f64::NAN)
+            .partial_cmp(&GENERAL_REL_TOL)
+            .is_none());
+    }
+
+    #[test]
+    fn arc_length_through_three_computes_semicircle_and_rejects_collinear() {
+        // 半径 2 的半圆（XY 平面）：弧长应为 2π
+        let semi = arc_length_through_three([2.0, 0.0, 0.0], [0.0, 2.0, 0.0], [-2.0, 0.0, 0.0])
+            .expect("semicircle should succeed");
+        assert!((semi - std::f64::consts::TAU / 2.0 * 2.0).abs() < 1e-12);
+
+        // 共线退化点必须返回 None，不伪造弧长
+        assert!(
+            arc_length_through_three([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]).is_none()
+        );
+    }
+
+    #[test]
+    fn sidecar_curve_length_covers_supported_and_unsupported_kinds() {
+        let line = json!({ "kind": "line", "start": [0.0, 0.0, 0.0], "end": [3.0, 4.0, 0.0] });
+        assert!((sidecar_curve_length(&line).unwrap() - 5.0).abs() < 1e-12);
+
+        let poly_open = json!({
+            "kind": "polyline",
+            "points": [[0.0, 0.0, 0.0], [3.0, 0.0, 0.0], [3.0, 4.0, 0.0]],
+            "closed": false
+        });
+        assert!((sidecar_curve_length(&poly_open).unwrap() - 7.0).abs() < 1e-12);
+
+        let poly_closed = json!({
+            "kind": "polyline",
+            "points": [[0.0, 0.0, 0.0], [3.0, 0.0, 0.0], [3.0, 4.0, 0.0]],
+            "closed": true
+        });
+        assert!((sidecar_curve_length(&poly_closed).unwrap() - 12.0).abs() < 1e-12);
+
+        let circle = json!({ "kind": "circle", "radius": 2.5 });
+        assert!(
+            (sidecar_curve_length(&circle).unwrap() - std::f64::consts::TAU * 2.5).abs() < 1e-12
+        );
+
+        let spline = json!({ "kind": "spline", "points": [[0.0, 0.0, 0.0], [1.0, 1.0, 0.0]] });
+        assert!(sidecar_curve_length(&spline).is_none());
+    }
+
+    #[test]
+    fn record_brep_metric_enforces_tolerance_and_records_errors() {
+        let expect = BrepExpect {
+            id: "b1".to_string(),
+            kind: "box".to_string(),
+            closed: true,
+            solid: true,
+            face_count: 6,
+            area: 24.0,
+            volume: 8.0,
+        };
+        let mut report = Report::default();
+
+        // 容差内通过
+        record_brep_metric(&mut report, &expect, "brep-area", "area", 24.0, Ok(24.0));
+        assert_eq!(report.brep_area.total, 1);
+        assert_eq!(report.brep_area.passed, 1);
+        assert_eq!(report.brep_area.failed, 0);
+        assert!(report.failures.is_empty());
+
+        // 超出容差必须失败并写入 failures
+        record_brep_metric(
+            &mut report,
+            &expect,
+            "brep-volume",
+            "volume",
+            8.0,
+            Ok(8.0 * (1.0 + GENERAL_REL_TOL * 10.0)),
+        );
+        assert_eq!(report.brep_volume.total, 1);
+        assert_eq!(report.brep_volume.passed, 0);
+        assert_eq!(report.brep_volume.failed, 1);
+        assert_eq!(report.failures.len(), 1);
+        assert!(report.failures[0].got.is_some());
+
+        // 错误分支必须计入失败且 got 为 None
+        record_brep_metric(
+            &mut report,
+            &expect,
+            "brep-volume",
+            "volume",
+            8.0,
+            Err("missing brep".to_string()),
+        );
+        assert_eq!(report.brep_volume.total, 2);
+        assert_eq!(report.brep_volume.failed, 2);
+        assert_eq!(report.failures.len(), 2);
+        assert!(report.failures[1].got.is_none());
+    }
+
+    #[test]
+    fn group_failures_aggregates_deterministically_and_caps_samples() {
+        let failures = vec![
+            Failure {
+                id: "f1".into(),
+                kind: "torus".into(),
+                category: "brep-volume",
+                expected: 10.0,
+                got: None,
+                rel: None,
+                reason: "err".into(),
+            },
+            Failure {
+                id: "f2".into(),
+                kind: "torus".into(),
+                category: "brep-volume",
+                expected: 10.0,
+                got: Some(11.0),
+                rel: Some(0.1),
+                reason: "tol".into(),
+            },
+            Failure {
+                id: "f3".into(),
+                kind: "torus".into(),
+                category: "brep-volume",
+                expected: 10.0,
+                got: Some(12.0),
+                rel: Some(0.2),
+                reason: "tol".into(),
+            },
+            Failure {
+                id: "f4".into(),
+                kind: "torus".into(),
+                category: "brep-volume",
+                expected: 10.0,
+                got: Some(13.0),
+                rel: Some(0.3),
+                reason: "tol".into(),
+            },
+            Failure {
+                id: "f5".into(),
+                kind: "box".into(),
+                category: "brep-area",
+                expected: 24.0,
+                got: Some(25.0),
+                rel: Some(0.04),
+                reason: "tol".into(),
+            },
+        ];
+
+        let groups = group_failures(&failures);
+        assert_eq!(groups.len(), 2);
+        // 按 (kind, category) 字典序排列：box 在 torus 前
+        assert_eq!(groups[0].kind, "box");
+        assert_eq!(groups[0].count, 1);
+        assert_eq!(groups[1].kind, "torus");
+        assert_eq!(groups[1].count, 4);
+        assert_eq!(groups[1].samples.len(), 3);
+        assert!((groups[1].min_rel - 0.1).abs() < 1e-12);
+        assert!((groups[1].max_rel - 0.3).abs() < 1e-12);
+    }
+}

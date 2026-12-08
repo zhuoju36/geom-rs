@@ -29,6 +29,32 @@
 //! - 线程数按工作量缩放（每线程最少工作量），小 brep 不付线程创建开销。
 //!
 //! 输出与串行参考逐位一致（见 `tessellate_parallel_tests`）。
+//!
+//! ## 快速示例
+//!
+//! ```rust
+//! use geom_core::{Curve, Point3, PolylineCurve, Vec3};
+//! use geom_mesh::{check_mesh, tessellate, TessellationOptions};
+//! use geom_ops::extrude_solid;
+//!
+//! let rect = Curve::Polyline(PolylineCurve {
+//!     reversed: false,
+//!     points: vec![
+//!         Point3::new(0.0, 0.0, 0.0),
+//!         Point3::new(2.0, 0.0, 0.0),
+//!         Point3::new(2.0, 2.0, 0.0),
+//!         Point3::new(0.0, 2.0, 0.0),
+//!     ],
+//!     closed: true,
+//! });
+//! let box_brep = extrude_solid(&rect, Vec3::new(0.0, 0.0, 2.0)).unwrap();
+//! let res = tessellate(&box_brep, TessellationOptions::default());
+//! assert!(res.is_complete());
+//! assert!(res.mesh.triangle_count() >= 12);
+//! let check = check_mesh(&res.mesh);
+//! assert_eq!(check.boundary_edges, 0);
+//! assert_eq!(check.degenerate_triangles, 0);
+//! ```
 
 #![forbid(unsafe_code)]
 

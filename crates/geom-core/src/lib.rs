@@ -5,6 +5,21 @@
 //! - 数据模型按 OpenNURBS `ON_Brep` 语义组织，3dm 二进制 IO 仍由 C++ sidecar 负责；
 //! - 中性 JSON 带 `format:"bio-geom"` 与 `version:1`，字段 camelCase；
 //! - 未知 JSON 字段忽略（向前兼容），`format`/`version` 严格校验。
+//!
+//! ## 快速示例
+//!
+//! ```rust
+//! use geom_core::{Brep, BrepDocument, FORMAT, VERSION};
+//!
+//! let doc = BrepDocument::new(Brep::default());
+//! assert_eq!(doc.format(), FORMAT);
+//! assert_eq!(doc.version(), VERSION);
+//! doc.validate().unwrap();
+//!
+//! let json = doc.to_json_string().unwrap();
+//! let roundtrip = BrepDocument::from_json_str(&json).unwrap();
+//! assert_eq!(roundtrip, doc);
+//! ```
 
 #![forbid(unsafe_code)]
 

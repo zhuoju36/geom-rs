@@ -40,6 +40,50 @@
 //!   `PolyCurve` 段映射、G0/G1 检查、逐段弧长/最近点、升次拼接单 NURBS；
 //!   `typed_from_nurbs` 只做**结构 + 容差验证**的精确类型识别，自由 NURBS
 //!   返回 `None`（不拟合、不硬转）。
+//!
+//! ## 快速示例
+//!
+//! 曲线求值与弧长：
+//!
+//! ```rust
+//! use geom_core::{NurbsCurve, Point3};
+//! use geom_nurbs::{arc_length, evaluate};
+//!
+//! let line = NurbsCurve {
+//!     reversed: false,
+//!     degree: 1,
+//!     knots: vec![0.0, 0.0, 1.0, 1.0],
+//!     control_points: vec![Point3::new(0.0, 0.0, 0.0), Point3::new(3.0, 4.0, 0.0)],
+//!     weights: vec![],
+//!     rational: false,
+//!     closed: false,
+//!     periodic: false,
+//! };
+//! let mid = evaluate(&line, 0.5).unwrap();
+//! assert!((mid.x - 1.5).abs() < 1e-12 && (mid.y - 2.0).abs() < 1e-12);
+//! assert!((arc_length(&line, 1e-9).unwrap() - 5.0).abs() < 1e-9);
+//! ```
+//!
+//! 曲面-曲面解析求交：
+//!
+//! ```rust
+//! use geom_core::{PlaneSurface, Point3, Surface, Vec3};
+//! use geom_nurbs::{intersect_surface_surface, SsOptions};
+//!
+//! let xy = Surface::Plane(PlaneSurface {
+//!     origin: Point3::new(0.0, 0.0, 0.0),
+//!     normal: Vec3::new(0.0, 0.0, 1.0),
+//!     x_axis: Vec3::new(1.0, 0.0, 0.0),
+//! });
+//! let xz = Surface::Plane(PlaneSurface {
+//!     origin: Point3::new(0.0, 0.0, 0.0),
+//!     normal: Vec3::new(0.0, 1.0, 0.0),
+//!     x_axis: Vec3::new(1.0, 0.0, 0.0),
+//! });
+//! let res = intersect_surface_surface(&xy, &xz, &SsOptions::default());
+//! assert!(res.supported);
+//! assert_eq!(res.curves.len(), 1);
+//! ```
 
 #![forbid(unsafe_code)]
 
