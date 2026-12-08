@@ -943,20 +943,21 @@ fn sew_and_cap_degenerate_and_topology_error_cases() {
     assert_eq!(error_code(sew_faces(&[Brep::default()], 1e-6)), "sew.empty");
 
     let mut bad_sew = box_faces(1.0).remove(0);
-    // 注：若 trim.edge 为越界 Some(idx)，prune_unreferenced -> compact_edges_and_vertices
-    // 会在 sew.rs:979 触发越界 panic（已知源码 bug）；这里清空 trim.edge 与 edges
-    // 以合法输入验证 sew.topology 错误码。
     for trim in &mut bad_sew.trims {
         trim.edge = None;
     }
     bad_sew.edges.clear();
     assert_eq!(error_code(sew_faces(&[bad_sew], 1e-6)), "sew.topology");
 
+    // 越界 trim.edge 必须返回 sew.topology 而不是在 compact_edges_and_vertices 越界 panic。
+    let mut oob_sew = box_faces(1.0).remove(0);
+    oob_sew.trims[0].edge = Some(999);
+    assert_eq!(error_code(sew_faces(&[oob_sew], 1e-6)), "sew.topology");
+
     let half_box: Vec<Brep> = box_faces(1.0).into_iter().take(3).collect();
     assert_eq!(error_code(sew_faces(&half_box, 1e-6)), "sew.not-closed");
 
-    // cap_boundaries：缺 edge 拓扑（trim.edge=None / edges 为空）、非流形开放边界、开放链。
-    // 注：trim.edge 为越界 Some(idx) 时同样会触发 sew.rs:979 越界 panic（已知源码 bug）。
+    // cap_boundaries：缺 edge 拓扑（trim.edge=None / 越界 Some(idx)）、非流形开放边界、开放链。
     let mut bad_cap = box_faces(1.0).remove(0);
     for trim in &mut bad_cap.trims {
         trim.edge = None;
@@ -964,6 +965,13 @@ fn sew_and_cap_degenerate_and_topology_error_cases() {
     bad_cap.edges.clear();
     assert_eq!(
         error_code(cap_boundaries(&bad_cap, CapOptions::default())),
+        "cap.topology"
+    );
+
+    let mut oob_cap = box_faces(1.0).remove(0);
+    oob_cap.trims[0].edge = Some(999);
+    assert_eq!(
+        error_code(cap_boundaries(&oob_cap, CapOptions::default())),
         "cap.topology"
     );
 

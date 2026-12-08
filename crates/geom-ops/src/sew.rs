@@ -140,6 +140,9 @@ pub fn sew_faces(faces: &[Brep], tolerance: f64) -> OpsResult<Brep> {
             "sew_faces 的输入 Brep 不能没有面",
         ));
     }
+    for brep in faces {
+        validate_edge_and_vertex_indices(brep, "sew.topology")?;
+    }
 
     let (mut merged, face_part) = merge_parts(faces, tolerance)?;
     prune_unreferenced(&mut merged);
@@ -234,6 +237,7 @@ pub fn cap_boundaries(brep: &Brep, options: impl Into<CapOptions>) -> OpsResult<
             format!("封盖容差必须是有限正数，实际 {}", options.tolerance),
         ));
     }
+    validate_edge_and_vertex_indices(brep, "cap.topology")?;
     let mut work = brep.clone();
     prune_unreferenced(&mut work);
     if work.faces.is_empty() {
@@ -956,6 +960,37 @@ fn prune_unreferenced(brep: &mut Brep) {
     compact_edges_and_vertices(brep);
 }
 
+/// 校验输入 Brep 的 trim.edge 与 edge.vertex_* 索引不越界，避免后续压缩时静默丢弃或越界 panic。
+fn validate_edge_and_vertex_indices(brep: &Brep, code: &'static str) -> OpsResult<()> {
+    for (index, trim) in brep.trims.iter().enumerate() {
+        if let Some(edge) = trim.edge {
+            if edge >= brep.edges.len() {
+                return Err(OpsError::new(
+                    code,
+                    format!(
+                        "trim {index} 引用了越界 edge 索引 {edge}（edges.len() = {}）",
+                        brep.edges.len()
+                    ),
+                ));
+            }
+        }
+    }
+    for (index, edge) in brep.edges.iter().enumerate() {
+        for vertex in [edge.vertex_start, edge.vertex_end].into_iter().flatten() {
+            if vertex >= brep.vertices.len() {
+                return Err(OpsError::new(
+                    code,
+                    format!(
+                        "edge {index} 引用了越界 vertex 索引 {vertex}（vertices.len() = {}）",
+                        brep.vertices.len()
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// 删除没有被 trim 引用的 edge、没有被 edge 引用的 vertex，并重映射引用。
 fn compact_edges_and_vertices(brep: &mut Brep) {
     let mut edge_keep = vec![false; brep.edges.len()];
@@ -976,7 +1011,7 @@ fn compact_edges_and_vertices(brep: &mut Brep) {
     }
     for trim in &mut brep.trims {
         if let Some(edge) = trim.edge {
-            let mapped = edge_map[edge];
+            let mapped = edge_map.get(edge).copied().unwrap_or(usize::MAX);
             if mapped == usize::MAX {
                 trim.edge = None;
             } else {
@@ -1006,10 +1041,10 @@ fn compact_edges_and_vertices(brep: &mut Brep) {
     for edge in &mut brep.edges {
         edge.vertex_start = edge
             .vertex_start
-            .and_then(|vertex| (vertex_map[vertex] != usize::MAX).then_some(vertex_map[vertex]));
+            .and_then(|vertex| vertex_map.get(vertex).copied().filter(|&m| m != usize::MAX));
         edge.vertex_end = edge
             .vertex_end
-            .and_then(|vertex| (vertex_map[vertex] != usize::MAX).then_some(vertex_map[vertex]));
+            .and_then(|vertex| vertex_map.get(vertex).copied().filter(|&m| m != usize::MAX));
     }
     brep.vertices = vertices;
 
