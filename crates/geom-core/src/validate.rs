@@ -4,7 +4,8 @@
 //! 稳定错误码与 JSON 路径（如 `faces[2].loops[0].trims[3]`）。
 //!
 //! 校验边界：
-//! - 索引范围、NURBS 结点/控制点/权重数量与单调性、容差正数、面 loop 非空、
+//! - 索引范围、NURBS 结点/控制点/权重数量、单调性与结重数（<= degree + 1）、
+//!   容差正数、面 loop 非空、
 //!   outer 环唯一、环闭合（用 trim 端点 / edge 顶点 / clamped 3D 曲线端点）；
 //! - 完整拓扑（edges/vertices/shells）：edge 曲线/顶点引用、`edge.domain` 在
 //!   曲线参数域内、trim→edge 与 trim→curve3d 一致、shell→face 引用与归属、
@@ -541,7 +542,7 @@ fn validate_nurbs_curve(
             ),
         );
     }
-    validate_knots(&nurbs.knots, &format!("{path}.knots"), errors);
+    validate_knots(&nurbs.knots, nurbs.degree, &format!("{path}.knots"), errors);
 
     for (index, point) in nurbs.control_points.iter().enumerate() {
         validate_finite_point(
@@ -652,7 +653,12 @@ fn validate_nurbs_surface(nurbs: &NurbsSurface, path: &str, errors: &mut Vec<Val
             ),
         );
     }
-    validate_knots(&nurbs.knots_u, &format!("{path}.knotsU"), errors);
+    validate_knots(
+        &nurbs.knots_u,
+        nurbs.degree_u,
+        &format!("{path}.knotsU"),
+        errors,
+    );
 
     let expected_v = columns.saturating_add(nurbs.degree_v).saturating_add(1);
     if nurbs.knots_v.len() != expected_v {
@@ -666,7 +672,12 @@ fn validate_nurbs_surface(nurbs: &NurbsSurface, path: &str, errors: &mut Vec<Val
             ),
         );
     }
-    validate_knots(&nurbs.knots_v, &format!("{path}.knotsV"), errors);
+    validate_knots(
+        &nurbs.knots_v,
+        nurbs.degree_v,
+        &format!("{path}.knotsV"),
+        errors,
+    );
 
     if nurbs.rational {
         if nurbs.weights.len() != rows
@@ -695,7 +706,32 @@ fn validate_nurbs_surface(nurbs: &NurbsSurface, path: &str, errors: &mut Vec<Val
     }
 }
 
-fn validate_knots(knots: &[f64], path: &str, errors: &mut Vec<ValidationError>) {
+fn validate_knots(knots: &[f64], degree: usize, path: &str, errors: &mut Vec<ValidationError>) {
+    // 重数 <= degree + 1 等价于：任意 i，knots[i + degree + 1] - knots[i] > 0
+    // （若某结重数超过 degree + 1，该差会变成 0）。结点数已由 `nurbs.knot-count`
+    // 单独校验，这里用 saturating_sub 保护；同一向量只报一次，避免刷屏。
+    if knots.len() > degree {
+        for index in 0..knots.len().saturating_sub(degree + 1) {
+            if knots[index + degree + 1] - knots[index] <= 0.0 {
+                push(
+                    errors,
+                    "nurbs.knot-multiplicity",
+                    format!("{path}[{index}]"),
+                    format!(
+                        "结点重数超过 degree + 1 = {}：U[{}] = {} 与 U[{}] = {} 相差 {}",
+                        degree + 1,
+                        index,
+                        knots[index],
+                        index + degree + 1,
+                        knots[index + degree + 1],
+                        knots[index + degree + 1] - knots[index]
+                    ),
+                );
+                break;
+            }
+        }
+    }
+
     for (index, value) in knots.iter().enumerate() {
         if !value.is_finite() {
             push(
@@ -1982,6 +2018,59 @@ mod tests {
             "nurbs.weights-unexpected",
             "curves[4].weights",
         );
+    }
+
+    #[test]
+    fn knot_multiplicity_above_degree_plus_one_is_rejected() {
+        // M3 变异：degree = 1、knots = [0,0,0,1]，重数 3 > degree + 1 = 2。
+        let mut curve = nurbs_curve();
+        curve.knots = vec![0.0, 0.0, 0.0, 1.0];
+        assert_curve_error(
+            Curve::Nurbs(curve.clone()),
+            "nurbs.knot-multiplicity",
+            "curves[4].knots[0]",
+        );
+
+        // 同一结向量只报一次，不刷屏。
+        let errors = curve_errors(Curve::Nurbs(curve));
+        assert_eq!(
+            errors
+                .iter()
+                .filter(|error| error.code == "nurbs.knot-multiplicity")
+                .count(),
+            1
+        );
+
+        // 合法的 clamped 端点重数 = degree + 1 = 2 必须通过。
+        let mut brep = square_brep();
+        brep.curves.push(Curve::Nurbs(nurbs_curve()));
+        assert!(brep.validate().is_ok());
+    }
+
+    #[test]
+    fn surface_knot_multiplicity_is_rejected_in_both_directions() {
+        // u 向重数 3 > degreeU + 1 = 2。
+        let mut surface = nurbs_surface();
+        surface.knots_u = vec![0.0, 0.0, 0.0, 1.0];
+        assert_surface_error(
+            Surface::Nurbs(surface),
+            "nurbs.knot-multiplicity",
+            "surfaces[1].knotsU[0]",
+        );
+
+        // v 向重数 3 > degreeV + 1 = 2。
+        let mut surface = nurbs_surface();
+        surface.knots_v = vec![0.0, 0.0, 0.0, 1.0];
+        assert_surface_error(
+            Surface::Nurbs(surface),
+            "nurbs.knot-multiplicity",
+            "surfaces[1].knotsV[0]",
+        );
+
+        // 合法（clamped 端点重数 = 2 = degree + 1）曲面必须通过。
+        let mut brep = square_brep();
+        brep.surfaces.push(Surface::Nurbs(nurbs_surface()));
+        assert!(brep.validate().is_ok());
     }
 
     #[test]

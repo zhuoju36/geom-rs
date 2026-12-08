@@ -280,6 +280,7 @@ loop.not-closed at faces[2].loops[0].trims[3]: trim 3 终点与下一条 trim 4 
 | `nurbs.degree` | 曲线/曲面次数 >= 1，控制点数 >= degree + 1 |
 | `nurbs.knot-count` | `len(knots) = n + p + 1`（曲线 u/v 各自） |
 | `nurbs.knot-order` | 结点向量单调不减 |
+| `nurbs.knot-multiplicity` | 任一结的重数不超过 `degree + 1`（等价于 `knots[i + degree + 1] - knots[i] > 0`） |
 | `nurbs.weights` | 有理曲线/曲面权重数量匹配且为有限正数 |
 | `nurbs.weights-unexpected` | 非有理曲线/曲面不得带权重 |
 | `trim.no-curve` | trim 至少有 `curve2d` / `curve3d` / `edge` 之一 |
