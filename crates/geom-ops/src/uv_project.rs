@@ -91,6 +91,20 @@ impl UvProjector {
         Ok(projector)
     }
 
+    /// 带采样点、保持**严格**残差（与 [`Self::new`] 同口径）的构造器。
+    ///
+    /// 布尔入口用它：分类/分裂要的是「点确实落在曲面上」的严格反解，同时
+    /// 解析闭式未覆盖的曲面（cone/torus/revolution/extrusion）仍要由面环采样
+    /// 点推出有限参数域，才能走通用数值兜底。对 plane/cylinder/sphere/NURBS
+    /// 这些点不被使用，行为与 [`Self::new`] 完全一致。
+    pub fn new_with_points(surface: Surface, points: &[Point3]) -> OpsResult<Self> {
+        let mut projector = Self::new(surface)?;
+        if !points.is_empty() {
+            projector.numeric_points = points.to_vec();
+        }
+        Ok(projector)
+    }
+
     /// 曲面的自然参数域；无有限域时为 `None`。
     pub fn domain(&self) -> Option<([f64; 2], [f64; 2])> {
         self.domain

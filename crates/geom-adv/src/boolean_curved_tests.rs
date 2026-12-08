@@ -687,24 +687,199 @@ fn boolean_with_hole_faces_respects_inner_loops() {
     assert_relative(fitted.report.volume, expected, 1e-4, "带孔面拟合体积");
 }
 
+/// G-3b 验收 1/2：`extrude_solid(整圆 r=1 h=3)` 的侧面是
+/// `Surface::Extrusion`（此前 `boolean.curved-unsupported-surface`）。
+///
+/// 盒选 `[0,2]×[0.5,2]×[-1,4]`（体积 15）：**不与圆柱上下端盖共面**
+/// （`box(2×2×3, 原点起)` 与 z=0/z=3 端盖共面，命中既有的
+/// `boolean.curved-coincident` 显式拒绝，不是回归）。解析参考：
+/// - 圆柱体积 `3π`；盒与圆柱的交集 = 高度 3 的「四分之一圆盘减去 y<a 的条带」
+///   `A(a) = π/4 − ½(a√(1−a²) + asin a)`，`a = 0.5` → `3A`；
+/// - 并集 = 15 + 3π − 3A；差集 = 3π − 3A。
 #[test]
-fn unsupported_surface_is_rejected_explicitly() {
+fn extrusion_surface_boolean_matches_analytic() {
     let circle = Curve::Arc(ArcCurve {
         reversed: false,
         center: Point3::ORIGIN,
-        radius: 0.3,
+        radius: 1.0,
         normal: Vec3::Z,
         x_axis: Vec3::X,
         start_angle: 0.0,
         end_angle: TAU,
     });
-    // 拉伸实体的侧面是 Surface::Extrusion（M5.1 不支持）。
     let extruded =
-        geom_ops::construct::extrude_solid(&circle, Vec3::new(0.0, 0.0, 1.0)).expect("拉伸圆柱");
-    let boxb = box_brep(Point3::new(-1.0, -1.0, 0.0), Point3::new(1.0, 1.0, 1.0));
-    let error = intersection_curved(&extruded, &boxb, &CurvedBooleanOptions::default())
-        .expect_err("Extrusion 曲面应显式拒绝");
-    assert_eq!(error.code, "boolean.curved-unsupported-surface");
+        geom_ops::construct::extrude_solid(&circle, Vec3::new(0.0, 0.0, 3.0)).expect("拉伸整圆");
+    let a = 0.5_f64;
+    let segment_area = PI / 4.0 - 0.5 * (a * (1.0 - a * a).sqrt() + a.asin());
+    let intersection = 3.0 * segment_area;
+    let box_volume = 2.0 * (2.0 - a) * 5.0;
+    let union = box_volume + 3.0 * PI - intersection;
+    let difference = 3.0 * PI - intersection;
+    let boxb = box_brep(Point3::new(0.0, a, -1.0), Point3::new(2.0, 2.0, 4.0));
+
+    let options = CurvedBooleanOptions::default();
+    let result = union_curved(&extruded, &boxb, &options).expect("拉伸圆柱并集");
+    assert_watertight(&result);
+    assert_relative(result.report.volume, union, 1e-6, "拉伸圆柱并集体积");
+    let result = intersection_curved(&extruded, &boxb, &options).expect("拉伸圆柱交集");
+    assert_watertight(&result);
+    assert_relative(result.report.volume, intersection, 1e-4, "拉伸圆柱交集体积");
+    let result = difference_curved(&extruded, &boxb, &options).expect("拉伸圆柱差集");
+    assert_watertight(&result);
+    assert_relative(result.report.volume, difference, 1e-4, "拉伸圆柱差集体积");
+
+    // 弦高收紧后输出折线更细，并集体积误差进一步变小（不是靠放宽容差）。
+    let tight = CurvedBooleanOptions {
+        chord_tolerance: 1e-7,
+        ..CurvedBooleanOptions::default()
+    };
+    let result = union_curved(&extruded, &boxb, &tight).expect("拉伸圆柱并集（细弦高）");
+    assert_watertight(&result);
+    assert_relative(result.report.volume, union, 5e-8, "细弦高并集体积");
+}
+
+/// G-3b 验收 3：`pipe_curve`（直线轨道）的侧面是 `Surface::Revolution`，
+/// 且实体由 `revolve_solid` 压成**一张闭合旋转曲面**。布尔入口把它按母线
+/// 重建为「管壁 + 平面端盖」，再精确归一化成 NURBS 走数值路径。
+///
+/// 几何：管 `r=0.5`、`z∈[0,3]`（体积 3π/4），盒 `[0,2]×[-1,1]×[-1,4]`（20）
+/// 取到 `x≥0` 半管：交集 = 差集 = 3π/8，并集 = 20 + 3π/8。
+#[test]
+fn pipe_curve_revolution_boolean_matches_analytic() {
+    use geom_core::curve::LineCurve;
+    let rail = Curve::Line(LineCurve {
+        reversed: false,
+        start: Point3::ORIGIN,
+        end: Point3::new(0.0, 0.0, 3.0),
+    });
+    let pipe = geom_ops::pipe_curve(&rail, 0.5, &geom_ops::PipeOptions::default()).expect("直管");
+    assert_relative(
+        trimmed_solid_volume(&pipe, 1e-6).expect("管体积"),
+        0.75 * PI,
+        1e-9,
+        "管体积（解析 3π/4）",
+    );
+    let boxb = box_brep(Point3::new(0.0, -1.0, -1.0), Point3::new(2.0, 1.0, 4.0));
+    let half = 0.375 * PI;
+    let box_volume = 20.0;
+    let options = CurvedBooleanOptions::default();
+    let result = union_curved(&pipe, &boxb, &options).expect("管并集");
+    assert_watertight(&result);
+    assert_relative(result.report.volume, box_volume + half, 1e-4, "管并集体积");
+    let result = intersection_curved(&pipe, &boxb, &options).expect("管交集");
+    assert_watertight(&result);
+    assert_relative(result.report.volume, half, 1e-4, "管交集体积");
+    let result = difference_curved(&pipe, &boxb, &options).expect("管差集");
+    assert_watertight(&result);
+    assert_relative(result.report.volume, half, 1e-4, "管差集体积");
+}
+
+/// G-3b 验收 4：精确有理二次 NURBS 圆柱（4 段 90° 弧、9 控制点、权重
+/// 1/√2 交替）的**接缝点**反解与质量属性。
+///
+/// 修复前（基线 9bb144c）：接缝邻域点 (0.99992, −0.01227, 3) 的 NURBS 反解
+/// 卡在 u 的夹取端点，残差 1.11e-2 → `trimmed_solid_volume` 报
+/// `boolean.curved-project`。修复后：残差 < 1e-9，体积对 3π 相对误差 ~1e-7
+/// （质量属性侧 1e-9 目标受边界折线弦高校验限制，见日志）。
+#[test]
+fn rational_nurbs_cylinder_measure_and_seam_residual() {
+    use geom_ops::UvProjector;
+    let nurbs = nurbs_cylinder_brep(1.0, 3.0);
+    let volume = trimmed_solid_volume(&nurbs, 1e-7).expect("有理 NURBS 圆柱体积");
+    let area = trimmed_solid_area(&nurbs, 1e-7).expect("有理 NURBS 圆柱面积");
+    assert_relative(volume, 3.0 * PI, 1e-6, "有理 NURBS 圆柱体积");
+    assert_relative(area, 8.0 * PI, 1e-6, "有理 NURBS 圆柱面积");
+
+    // 接缝邻域（角度 −2π/512）的严格反解残差：从接缝一侧热启动必须跨分支收敛。
+    let surface = nurbs.surfaces[0].clone();
+    let u_true = 1.0 - 1.0 / 512.0;
+    let target = geom_nurbs::evaluate_surface(&surface, u_true, 1.0).expect("接缝邻域点");
+    let mut projector = UvProjector::new(surface.clone()).expect("projector");
+    let uv = projector
+        .project(target, Some([0.0, 1.0]))
+        .expect("接缝邻域点应能反解（不再报 boolean.curved-project）");
+    let residual = geom_nurbs::evaluate_surface(&surface, uv[0], uv[1])
+        .expect("回代")
+        .distance_to(target);
+    assert!(
+        residual < 1e-9,
+        "接缝邻域反解残差 {residual} 应 < 1e-9（基线实测 1.11e-2）"
+    );
+}
+
+/// G-3b：拉伸曲面从「显式拒绝」变成「走数值路径真正处理」——能力白名单必须
+/// 覆盖 `Surface` 的每一个变体（将来新增变体若不接入 `surface_supported`，
+/// 仍会落回 `boolean.curved-unsupported-surface`）。
+#[test]
+fn surface_capability_gate_covers_every_kind() {
+    use crate::boolean_curved::{check_surface, surface_supported};
+    use geom_core::curve::LineCurve;
+    use geom_core::surface::{
+        ConeSurface, CylinderSurface, ExtrusionSurface, PlaneSurface, RevolutionSurface,
+        SphereSurface, TorusSurface,
+    };
+    use geom_core::Surface;
+
+    let line = |start: Point3, end: Point3| {
+        Curve::Line(LineCurve {
+            reversed: false,
+            start,
+            end,
+        })
+    };
+    let all = vec![
+        Surface::Plane(PlaneSurface {
+            origin: Point3::ORIGIN,
+            normal: Vec3::Z,
+            x_axis: Vec3::X,
+        }),
+        Surface::Cylinder(CylinderSurface {
+            origin: Point3::ORIGIN,
+            axis: Vec3::Z,
+            x_axis: Vec3::X,
+            radius: 1.0,
+        }),
+        Surface::Cone(ConeSurface {
+            apex: Point3::ORIGIN,
+            axis: Vec3::Z,
+            x_axis: Vec3::X,
+            half_angle: 0.3,
+        }),
+        Surface::Sphere(SphereSurface {
+            center: Point3::ORIGIN,
+            radius: 1.0,
+        }),
+        Surface::Torus(TorusSurface {
+            center: Point3::ORIGIN,
+            axis: Vec3::Z,
+            x_axis: Vec3::X,
+            major_radius: 2.0,
+            minor_radius: 0.5,
+        }),
+        Surface::Revolution(RevolutionSurface {
+            curve: line(Point3::new(1.0, 0.0, 0.0), Point3::new(1.0, 0.0, 1.0)),
+            axis_origin: Point3::ORIGIN,
+            axis_direction: Vec3::Z,
+            u_domain: None,
+            v_domain: None,
+        }),
+        Surface::Extrusion(ExtrusionSurface {
+            profile: line(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)),
+            vector: Vec3::Z,
+            u_domain: None,
+            v_domain: None,
+        }),
+        crate::test_support::nurbs_cylinder_brep(1.0, 1.0).surfaces[0].clone(),
+    ];
+    for surface in all {
+        assert!(
+            surface_supported(&surface),
+            "{} 曲面必须在布尔能力白名单里",
+            surface.kind()
+        );
+        check_surface(&surface, crate::boolean_curved::SolidId::First, 0)
+            .unwrap_or_else(|error| panic!("{} 曲面被拒绝：{error}", surface.kind()));
+    }
 }
 
 #[test]

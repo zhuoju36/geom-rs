@@ -3,8 +3,13 @@
 //! # 范围
 //!
 //! [`boolean_curved`] 对两个**封闭、定向一致**的 Brep 做 union / intersection /
-//! difference。允许的面：`Surface::Plane / Cylinder / Sphere / Nurbs`；其它曲面
-//! （cone/torus/revolution/extrusion）返回 `boolean.curved-unsupported-surface`。
+//! difference。允许的面：`Surface::Plane / Cylinder / Cone / Sphere / Torus /
+//! Nurbs / Revolution / Extrusion`；`Surface` 里将来新增的类型若没有接入
+//! [`surface_supported`]，仍然显式返回 `boolean.curved-unsupported-surface`。
+//! cone/torus/revolution/extrusion 走**数值路径**：UV 反解用
+//! [`geom_ops::UvProjector`] 的「网格播种 + 最小距离 Newton」兜底（有限参数域
+//! 由面环采样点推出），S-S 求交走 [`geom_nurbs::intersect_surface_surface`] 的
+//! 数值分支，分类器的射线求交走 [`geom_nurbs::intersect_curve_surface`]。
 //!
 //! # 算法
 //!
@@ -235,6 +240,28 @@ pub fn boolean_curved(
         .as_ref()
         .map(|(brep, _)| brep)
         .unwrap_or(second);
+    // G-3b：`revolve_solid` / `pipe_curve` 的直线段把「管壁 + 端盖」表示成**一张
+    // 闭合旋转曲面**（面环沿母线来回走一圈、UV 面积为 0）：布尔需要逐面的裁剪
+    // 面域，这种表示进不了面域分析。这里按母线重建等价的「管壁面 + 平面端盖」
+    // 多面实体（几何精确：旋转面与端盖都是原几何），并按有符号体积统一朝外。
+    let closed_first = normalize_closed_revolve_solid(first, SolidId::First)?;
+    let closed_second = normalize_closed_revolve_solid(second, SolidId::Second)?;
+    let first = closed_first.as_ref().unwrap_or(first);
+    let second = closed_second.as_ref().unwrap_or(second);
+    // G-3b：把 cone/torus/revolution/extrusion 四种曲面**精确**归一化成 NURBS
+    // （`geom_ops::surface_to_nurbs`），让它们直接复用既有 NURBS 数值路径
+    // （UV 反解 Newton / S-S 数值交线 / 射线分类）。归一化只换参数化、不改
+    // 几何；每个面转换后先做**域角点对拍**（原曲面 vs NURBS），对不上就放弃
+    // 转换、退回原生数值路径（例如圆弧轮廓的角度参数被重参数化后、面自然域
+    // 又是子区间的情形）。
+    //
+    // 另外，拉伸曲面的周期在 `v`（轮廓闭环），而面域/接缝/事件的周期机制是
+    // `u` 方向的：周期方向落在 `v` 的转换结果要交换 u/v（几何不变，参数换轴）
+    // 并同步交换面的记录自然域。
+    let normalized_surfaces_first = normalize_numeric_surfaces(first, SolidId::First)?;
+    let normalized_surfaces_second = normalize_numeric_surfaces(second, SolidId::Second)?;
+    let first = normalized_surfaces_first.as_ref().unwrap_or(first);
+    let second = normalized_surfaces_second.as_ref().unwrap_or(second);
     let mut analysis = Analysis::build(first, second, options)?;
     analysis.warnings.extend(normalization_warnings);
 
@@ -618,7 +645,7 @@ fn validate_options(options: &CurvedBooleanOptions) -> AdvResult<()> {
 /* ───────────────────────── 内部类型 ───────────────────────── */
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SolidId {
+pub(crate) enum SolidId {
     First,
     Second,
 }
@@ -922,7 +949,11 @@ impl Analysis {
                     format!("{} faces[{index}] 没有 outer 环", solid_name(solid)),
                 ));
             };
-            let mut projector = Projector::new(surface.clone())?;
+            // cone/torus/revolution/extrusion 的解析闭式反解未覆盖、参数域还
+            // 有无界方向：由该面的**面环采样点**推出有限参数域再走数值兜底。
+            // 其余曲面忽略这些点（行为与 `Projector::new` 完全一致）。
+            let samples = surface_loop_samples(brep, face);
+            let mut projector = Projector::new_with_points(surface.clone(), &samples)?;
             let period_u = projector.period_u();
             let natural_domain = brep
                 .face_natural_domain(index)
@@ -968,6 +999,32 @@ impl Analysis {
             let face_loop_index = PolygonIndex::new(&loop_uv, self.options.uv_tolerance * 10.0);
             let area = signed_area(&loop_uv);
             if area.abs() <= (self.options.uv_tolerance * 1e-4).max(1e-14) {
+                // 「管壁 + 端盖」被压成一张**闭合曲面**的表示（`revolve_solid` /
+                // `pipe_curve` 的直线段走向）：整块曲面的边界在 UV 里沿母线来回
+                // 走一圈，面积为 0，布尔无法把它裁成面域。单列一个错误码，
+                // 不要混在「边界退化为一点」的普通退化里。
+                let closed_surface = surface.periodic().0
+                    && surface
+                        .natural_domain()
+                        .map(|(u, v)| u[1] - u[0] > 0.0 && v[1] - v[0] > 0.0)
+                        .unwrap_or(false)
+                    && matches!(
+                        surface,
+                        Surface::Revolution(_) | Surface::Torus(_) | Surface::Nurbs(_)
+                    );
+                if closed_surface {
+                    return Err(AdvError::new(
+                        "boolean.curved-closed-surface",
+                        format!(
+                            "{} faces[{index}] 的 UV 环面积为 {area}（退化）：该实体是\
+                             单张闭合曲面（管壁+端盖压成一张面，如 `pipe_curve` 的直线段\
+                             / `revolve_solid` 闭合母线）；曲面布尔需要逐面的裁剪面域，\
+                             不支持这种闭合曲面表示——请先用 `revolve_surface` + \
+                             `cap_boundaries` + `sew_faces` 拆成「管壁面 + 端盖」再求布尔",
+                            solid_name(solid)
+                        ),
+                    ));
+                }
                 return Err(AdvError::new(
                     "boolean.curved-degenerate-loop",
                     format!(
@@ -3149,7 +3206,11 @@ impl SolidClassifier {
                         }
                     }
                 }
-                Surface::Nurbs(_) => {
+                Surface::Nurbs(_)
+                | Surface::Cone(_)
+                | Surface::Torus(_)
+                | Surface::Revolution(_)
+                | Surface::Extrusion(_) => {
                     let length = self.bbox.size().length() * 4.0 + 1.0;
                     let curve = Curve::Polyline(PolylineCurve {
                         reversed: false,
@@ -3175,7 +3236,6 @@ impl SolidClassifier {
                         }
                     }
                 }
-                _ => return None,
             }
         }
         Some(crossings % 2 == 1)
@@ -3550,6 +3610,14 @@ impl Projector {
             .map_err(to_adv)
     }
 
+    /// 带面环采样点的构造器：cone/torus/revolution/extrusion 的数值反解要
+    /// 靠它推出有限参数域（其余曲面忽略采样点）。
+    fn new_with_points(surface: Surface, points: &[Point3]) -> AdvResult<Self> {
+        UvProjector::new_with_points(surface, points)
+            .map(Self)
+            .map_err(to_adv)
+    }
+
     fn period_u(&self) -> Option<f64> {
         self.0.period_u()
     }
@@ -3585,6 +3653,411 @@ fn to_adv(error: geom_ops::OpsError) -> AdvError {
     AdvError::new(code, error.message)
 }
 
+/* ───────────────────────── 闭合旋转曲面实体归一化 ───────────────────────── */
+
+/// 「管壁 + 端盖」被压成**一张闭合旋转曲面**的实体（`revolve_solid` /
+/// `pipe_curve` 的直线段）重建为等价的「管壁面 + 平面端盖」多面实体。
+///
+/// 触发条件（其余情况原样返回 `None`，不猜几何）：
+/// - 实体只有一张面，曲面是**整周**（`u_domain` 缺省或跨度 2π）`Revolution`；
+/// - 母线是**闭合折线**，恰好两个顶点落在旋转轴上（两端盖的圆心）；
+/// - 轴上两点之间的路径除端点外全部离轴（管壁），没有中途回到轴上。
+///
+/// 重建：`revolve_surface(管壁母线) → cap_boundaries → sew_faces`，再按
+/// **有符号**质量属性统一朝外（`revolve_surface + cap_boundaries` 装出来的是
+/// 内翻壳），并用体积/面积对拍原实体（相对差 ≤ 1e-6）；对不上就显式报错，
+/// 不返回「看起来成功」的近似体。
+fn normalize_closed_revolve_solid(brep: &Brep, solid: SolidId) -> AdvResult<Option<Brep>> {
+    if brep.faces.len() != 1 {
+        return Ok(None);
+    }
+    let face = &brep.faces[0];
+    let Some(surface) = brep.surfaces.get(face.surface) else {
+        return Ok(None);
+    };
+    let revolution = match surface {
+        Surface::Revolution(revolution) => revolution,
+        _ => return Ok(None),
+    };
+    let Some(axis) = revolution.axis_direction.normalized() else {
+        return Ok(None);
+    };
+    let span = revolution.u_domain.unwrap_or([0.0, std::f64::consts::TAU]);
+    if (span[1] - span[0] - std::f64::consts::TAU).abs() > 1e-9 {
+        return Ok(None);
+    }
+    let profile = match &revolution.curve {
+        Curve::Polyline(polyline) if polyline.closed => polyline,
+        _ => return Ok(None),
+    };
+    let origin = revolution.axis_origin;
+    let scale = profile
+        .points
+        .iter()
+        .map(|point| point.distance_to(origin))
+        .fold(0.0_f64, f64::max)
+        .max(1.0);
+    let axis_tolerance = brep.tolerance.max(scale * 1e-9);
+    let radius_of = |point: Point3| -> f64 {
+        let relative = point - origin;
+        let axial = axis * relative.dot(axis);
+        (relative - axial).length()
+    };
+    let on_axis: Vec<usize> = profile
+        .points
+        .iter()
+        .enumerate()
+        .filter(|(_, point)| radius_of(**point) <= axis_tolerance)
+        .map(|(index, _)| index)
+        .collect();
+    if on_axis.len() != 2 {
+        return Ok(None);
+    }
+    let count = profile.points.len();
+    let (first_axis, second_axis) = (on_axis[0], on_axis[1]);
+    let forward: Vec<usize> = (0..count)
+        .map(|step| (first_axis + step) % count)
+        .take_while(|index| *index != second_axis)
+        .collect();
+    let mut backward: Vec<usize> = (0..count)
+        .map(|step| (second_axis + step) % count)
+        .take_while(|index| *index != first_axis)
+        .collect();
+    backward.reverse();
+    let path = [forward, backward]
+        .into_iter()
+        .find(|path| {
+            path.iter()
+                .filter(|index| **index != first_axis && **index != second_axis)
+                .all(|index| radius_of(profile.points[*index]) > axis_tolerance)
+        })
+        .unwrap_or_default();
+    let off_axis: Vec<usize> = path
+        .iter()
+        .copied()
+        .filter(|index| radius_of(profile.points[*index]) > axis_tolerance)
+        .collect();
+    if off_axis.len() < 2 {
+        return Ok(None);
+    }
+    let start = path.iter().position(|index| *index == off_axis[0]);
+    let end = path
+        .iter()
+        .position(|index| *index == *off_axis.last().unwrap());
+    let (Some(start), Some(end)) = (start, end) else {
+        return Ok(None);
+    };
+    let tube: Vec<Point3> = path[start..=end]
+        .iter()
+        .map(|index| profile.points[*index])
+        .collect();
+    if tube.len() < 2 || tube.iter().any(|point| radius_of(*point) <= axis_tolerance) {
+        return Ok(None);
+    }
+    let tube_profile = if tube.len() == 2 {
+        Curve::Line(geom_core::curve::LineCurve {
+            reversed: false,
+            start: tube[0],
+            end: tube[1],
+        })
+    } else {
+        Curve::Polyline(PolylineCurve {
+            reversed: false,
+            points: tube,
+            closed: false,
+        })
+    };
+    let wall = geom_ops::construct::revolve_surface(
+        &tube_profile,
+        origin,
+        revolution.axis_direction,
+        std::f64::consts::TAU,
+    )
+    .map_err(to_adv)?;
+    let capped =
+        geom_ops::cap_boundaries(&wall, geom_ops::CapOptions::default()).map_err(to_adv)?;
+    let mut rebuilt = geom_ops::sew_faces(&[capped], brep.tolerance.max(1e-9)).map_err(to_adv)?;
+    // `revolve_surface + cap_boundaries` 装出来的是**内翻**壳（环序与曲面法向
+    // 相反）：按有符号体积判定，统一朝外再进布尔。
+    let signed = measure_brep(&rebuilt, 1e-7)?.volume;
+    if signed < 0.0 {
+        for face_index in 0..rebuilt.faces.len() {
+            reverse_face_loops(&mut rebuilt, face_index)?;
+        }
+    }
+    if !geom_ops::naked_edges(&rebuilt).is_empty() {
+        return Err(AdvError::new(
+            "boolean.curved-closed-surface",
+            format!(
+                "{} 的闭合旋转曲面重建后仍有裸边（{} 条）；拒绝用不水密的替身做布尔",
+                solid_name(solid),
+                geom_ops::naked_edges(&rebuilt).len()
+            ),
+        ));
+    }
+    rebuilt.validate().map_err(|error| {
+        AdvError::new(
+            "boolean.curved-closed-surface",
+            format!(
+                "{} 的闭合旋转曲面重建结果未通过 validate：{}",
+                solid_name(solid),
+                error
+            ),
+        )
+    })?;
+    let original = measure_brep(brep, 1e-7)?;
+    let replacement = measure_brep(&rebuilt, 1e-7)?;
+    if replacement.volume <= 0.0 {
+        return Err(AdvError::new(
+            "boolean.curved-closed-surface",
+            format!(
+                "{} 的闭合旋转曲面重建后仍是内翻壳（带符号体积 {:.6e}）",
+                solid_name(solid),
+                replacement.volume
+            ),
+        ));
+    }
+    let relative =
+        |left: f64, right: f64| (left - right).abs() / left.abs().max(right.abs()).max(1e-12);
+    if relative(original.volume.abs(), replacement.volume) > 1e-6
+        || relative(original.area, replacement.area) > 1e-6
+    {
+        return Err(AdvError::new(
+            "boolean.curved-closed-surface",
+            format!(
+                "{} 的闭合旋转曲面重建后质量属性不一致（体积 {} vs {}，面积 {} vs {}）；\
+                 拒绝用不等价的替身做布尔",
+                solid_name(solid),
+                original.volume,
+                replacement.volume,
+                original.area,
+                replacement.area
+            ),
+        ));
+    }
+    Ok(Some(rebuilt))
+}
+
+/// 反转一张面的环方向：环内 trim 顺序、每条 trim 的 3D 方向、以及它对应的
+/// **pcurve 方向**同时翻转（布尔按 3D 点投影、质量属性走 pcurve，两者必须一致）。
+fn reverse_face_loops(brep: &mut Brep, face_index: usize) -> AdvResult<()> {
+    let loop_indices = brep
+        .faces
+        .get(face_index)
+        .map(|face| face.loops.clone())
+        .unwrap_or_default();
+    for loop_index in loop_indices {
+        let Some(loop_object) = brep.loops.get_mut(loop_index) else {
+            continue;
+        };
+        loop_object.trims.reverse();
+        let trims = loop_object.trims.clone();
+        for trim_index in trims {
+            if let Some(trim) = brep.trims.get_mut(trim_index) {
+                trim.reversed = !trim.reversed;
+            }
+            let curve_2d = brep.trims.get(trim_index).and_then(|trim| trim.curve_2d);
+            if let Some(index) = curve_2d {
+                if let Some(curve) = brep.curves.get(index) {
+                    let reversed = geom_ops::reverse_curve(curve).map_err(to_adv)?;
+                    brep.curves[index] = reversed;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/* ───────────────────────── 曲面归一化 ───────────────────────── */
+
+/// 把 cone/torus/revolution/extrusion 曲面精确归一化成 NURBS（逐面），并
+/// 把周期方向换到 `u`（布尔的面域/接缝/事件机制只处理 u 周期）。
+///
+/// 返回 `None` 表示输入里没有可归一化的曲面（原 Brep 原样返回）。
+///
+/// 安全性：
+/// - 每个面转换后用**域角点对拍**（原曲面 vs NURBS）确认参数域仍然对应同一块
+///   面片；对不上就放弃该面的转换（保留原曲面，走原生数值路径）。
+/// - 交换 u/v 后同步交换面的记录自然域，两者都仍然描述同一块面片。
+/// - 3D 边界/pcurve 不需要改写——布尔只按 3D 采样点重新投影，pcurve 从不参与。
+fn normalize_numeric_surfaces(brep: &Brep, solid: SolidId) -> AdvResult<Option<Brep>> {
+    if !brep
+        .faces
+        .iter()
+        .filter_map(|face| brep.surfaces.get(face.surface))
+        .any(geom_ops::needs_normalize)
+    {
+        return Ok(None);
+    }
+    let mut output = brep.clone();
+    output.ensure_face_attributes();
+    let mut converted_surfaces: Vec<Surface> = Vec::new();
+    for face_index in 0..brep.faces.len() {
+        let surface_index = brep.faces[face_index].surface;
+        let surface = brep
+            .surfaces
+            .get(surface_index)
+            .ok_or_else(|| {
+                AdvError::new(
+                    "boolean.curved-surface",
+                    format!(
+                        "{} faces[{face_index}] 的曲面索引 {surface_index} 越界",
+                        solid_name(solid)
+                    ),
+                )
+            })?
+            .clone();
+        check_surface(&surface, solid, face_index)?;
+        if !geom_ops::needs_normalize(&surface) {
+            continue;
+        }
+        let Some(domain) = brep
+            .face_natural_domain(face_index)
+            .filter(|d| d.is_valid())
+        else {
+            return Err(AdvError::new(
+                "boolean.curved-surface-domain",
+                format!(
+                    "{} faces[{face_index}] 是 {} 曲面，但没有记录有限的面自然域；\
+                     无界参数方向无法归一化",
+                    solid_name(solid),
+                    surface.kind()
+                ),
+            ));
+        };
+        let converted =
+            geom_ops::surface_to_nurbs(&surface, Some(domain.u), Some(domain.v)).map_err(to_adv)?;
+        let nurbs = match converted {
+            Surface::Nurbs(nurbs) => nurbs,
+            _ => continue,
+        };
+        // 域角点对拍：参数化被重排（圆弧角度 → 有理参数）时，子区间面片的
+        // 自然域会失真。四个角点都对上才接受转换。
+        let mut nurbs_surface = Surface::Nurbs(nurbs);
+        if !same_at_domain_corners(&surface, &nurbs_surface, domain) {
+            continue;
+        }
+        let mut domain = domain;
+        if !nurbs_closed_along_u(match &nurbs_surface {
+            Surface::Nurbs(nurbs) => nurbs,
+            _ => unreachable!(),
+        }) && nurbs_closed_along_v(match &nurbs_surface {
+            Surface::Nurbs(nurbs) => nurbs,
+            _ => unreachable!(),
+        }) {
+            nurbs_surface = Surface::Nurbs(transpose_nurbs(match &nurbs_surface {
+                Surface::Nurbs(nurbs) => nurbs,
+                _ => unreachable!("刚构造的 NURBS"),
+            }));
+            domain = geom_core::brep::NaturalDomain::new(domain.v, domain.u);
+        }
+        output.face_attributes[face_index].natural_domain = Some(domain);
+        let new_index = output.surfaces.len() + converted_surfaces.len();
+        output.faces[face_index].surface = new_index;
+        converted_surfaces.push(nurbs_surface);
+    }
+    if converted_surfaces.is_empty() {
+        return Ok(None);
+    }
+    output.surfaces.extend(converted_surfaces);
+    Ok(Some(output))
+}
+
+/// 原曲面与 NURBS 在自然域四个角点上是否逐点一致（同一块面片的必要条件）。
+fn same_at_domain_corners(
+    surface: &Surface,
+    nurbs: &Surface,
+    domain: geom_core::brep::NaturalDomain,
+) -> bool {
+    for u in domain.u {
+        for v in domain.v {
+            let (Ok(expected), Ok(actual)) = (
+                geom_nurbs::evaluate_surface(surface, u, v),
+                geom_nurbs::evaluate_surface(nurbs, u, v),
+            ) else {
+                return false;
+            };
+            let scale = expected.to_vec3().length().max(1.0);
+            if expected.distance_to(actual) > 1e-9 * scale {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// NURBS 在 `u` 方向是否几何闭合（域两端重合）。
+fn nurbs_closed_along_u(nurbs: &geom_core::surface::NurbsSurface) -> bool {
+    let Some((u, v)) = nurbs.knot_domain() else {
+        return false;
+    };
+    for fraction in [0.0, 0.5, 1.0] {
+        let v_value = v[0] + (v[1] - v[0]) * fraction;
+        let left = geom_nurbs::evaluate_surface(&Surface::Nurbs(nurbs.clone()), u[0], v_value);
+        let right = geom_nurbs::evaluate_surface(&Surface::Nurbs(nurbs.clone()), u[1], v_value);
+        let (Ok(left), Ok(right)) = (left, right) else {
+            return false;
+        };
+        if left.distance_to(right) > 1e-9 * left.to_vec3().length().max(1.0) {
+            return false;
+        }
+    }
+    true
+}
+
+/// NURBS 在 `v` 方向是否几何闭合（域两端重合）。
+fn nurbs_closed_along_v(nurbs: &geom_core::surface::NurbsSurface) -> bool {
+    let Some((u, v)) = nurbs.knot_domain() else {
+        return false;
+    };
+    for fraction in [0.0, 0.5, 1.0] {
+        let u_value = u[0] + (u[1] - u[0]) * fraction;
+        let bottom = geom_nurbs::evaluate_surface(&Surface::Nurbs(nurbs.clone()), u_value, v[0]);
+        let top = geom_nurbs::evaluate_surface(&Surface::Nurbs(nurbs.clone()), u_value, v[1]);
+        let (Ok(bottom), Ok(top)) = (bottom, top) else {
+            return false;
+        };
+        if bottom.distance_to(top) > 1e-9 * bottom.to_vec3().length().max(1.0) {
+            return false;
+        }
+    }
+    true
+}
+
+/// NURBS 曲面交换 `u`/`v` 参数方向（几何不变，参数化换轴）。
+fn transpose_nurbs(nurbs: &geom_core::surface::NurbsSurface) -> geom_core::surface::NurbsSurface {
+    let columns = nurbs.control_points.first().map_or(0, |row| row.len());
+    let mut control_points = Vec::with_capacity(columns);
+    let mut weights = Vec::with_capacity(columns);
+    for column in 0..columns {
+        control_points.push(
+            nurbs
+                .control_points
+                .iter()
+                .map(|row| row[column])
+                .collect::<Vec<_>>(),
+        );
+        weights.push(
+            nurbs
+                .weights
+                .iter()
+                .map(|row| row.get(column).copied().unwrap_or(1.0))
+                .collect::<Vec<_>>(),
+        );
+    }
+    geom_core::surface::NurbsSurface {
+        degree_u: nurbs.degree_v,
+        degree_v: nurbs.degree_u,
+        knots_u: nurbs.knots_v.clone(),
+        knots_v: nurbs.knots_u.clone(),
+        control_points,
+        weights,
+        rational: nurbs.rational,
+        periodic_u: nurbs.periodic_v,
+        periodic_v: nurbs.periodic_u,
+    }
+}
+
 /* ───────────────────────── 几何工具 ───────────────────────── */
 
 fn solid_name(solid: SolidId) -> &'static str {
@@ -3594,18 +4067,39 @@ fn solid_name(solid: SolidId) -> &'static str {
     }
 }
 
-fn check_surface(surface: &Surface, solid: SolidId, face: usize) -> AdvResult<()> {
-    match surface {
-        Surface::Plane(_) | Surface::Cylinder(_) | Surface::Sphere(_) | Surface::Nurbs(_) => Ok(()),
-        other => Err(AdvError::new(
-            "boolean.curved-unsupported-surface",
-            format!(
-                "{} faces[{face}] 是 {} 曲面；M5.1 支持 plane/cylinder/sphere/NURBS",
-                solid_name(solid),
-                other.kind()
-            ),
-        )),
+/// 面能被曲面布尔安全处理的能力判定（唯一白名单）。
+///
+/// 解析闭式覆盖的 plane/cylinder/sphere 与 NURBS 走既有精确路径；
+/// cone/torus/revolution/extrusion 走数值路径（UV 反解 + S-S 求交 + 射线
+/// 分类都有对应的数值分支）。白名单**不是**「什么都能吃」：不在表里的曲面
+/// （将来 `Surface` 新增的类型）仍然由 [`check_surface`] 显式拒绝。
+pub(crate) fn surface_supported(surface: &Surface) -> bool {
+    matches!(
+        surface,
+        Surface::Plane(_)
+            | Surface::Cylinder(_)
+            | Surface::Cone(_)
+            | Surface::Sphere(_)
+            | Surface::Torus(_)
+            | Surface::Nurbs(_)
+            | Surface::Revolution(_)
+            | Surface::Extrusion(_)
+    )
+}
+
+pub(crate) fn check_surface(surface: &Surface, solid: SolidId, face: usize) -> AdvResult<()> {
+    if surface_supported(surface) {
+        return Ok(());
     }
+    Err(AdvError::new(
+        "boolean.curved-unsupported-surface",
+        format!(
+            "{} faces[{face}] 是 {} 曲面；曲面布尔支持 plane/cylinder/cone/sphere/             torus/NURBS/revolution/extrusion（新增曲面类型需要接入 \
+             boolean_curved::surface_supported 的数值路径）",
+            solid_name(solid),
+            surface.kind()
+        ),
+    ))
 }
 
 /// 只统计**被面环引用**的 trim 对应边的使用次数：孤立 trim（面被删掉但
@@ -4476,8 +4970,9 @@ fn brep_needs_numeric_projection(brep: &Brep) -> bool {
 ///
 /// 每条 trim 的 3D 曲线在自然域上取 5 个比例点（端点 + 3 个内点）。对无界参数
 /// 方向（extrusion 的 u、cone 的 v）这些点的包围盒就是面片在该方向的跨度；
-/// 端点保证两个极端都被覆盖。
-fn measure_surface_samples(brep: &Brep, face: &Face) -> Vec<Point3> {
+/// 端点保证两个极端都被覆盖。布尔（`Analysis::add_solid`）与质量属性
+/// （`measure_brep`）共用。
+fn surface_loop_samples(brep: &Brep, face: &Face) -> Vec<Point3> {
     let mut points = Vec::new();
     for loop_index in &face.loops {
         let Some(loop_) = brep.loops.get(*loop_index) else {
@@ -4575,7 +5070,7 @@ fn measure_brep(brep: &Brep, tolerance: f64) -> AdvResult<Measure> {
             )
         })?;
         let samples = if numeric_brep {
-            measure_surface_samples(brep, face)
+            surface_loop_samples(brep, face)
         } else {
             Vec::new()
         };
