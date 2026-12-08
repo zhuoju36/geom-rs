@@ -1037,7 +1037,7 @@ fn surface_area_covers_cone_revolution_extrusion_and_error_branches() {
     let ext_area = geom_nurbs::area(&ext, None, None, 1e-9).unwrap();
     assert!((ext_area - 12.0).abs() < 1e-10, "ext_area = {ext_area}");
 
-    // 4. 退化零轴旋转面：目前 speed_product 吞掉 surface_derivatives 错误返回 0.0（已知源码缺陷，见报告）。
+    // 4. 退化零轴旋转面：area 必须传播 surface_derivatives 错误，不得静默吞错返回 0.0。
     let degenerate_rev = Surface::Revolution(RevolutionSurface {
         curve: Curve::Line(geom_core::LineCurve {
             reversed: false,
@@ -1056,8 +1056,10 @@ fn surface_area_covers_cone_revolution_extrusion_and_error_branches() {
         "surface.axis"
     );
     assert_eq!(
-        geom_nurbs::area(&degenerate_rev, None, None, 1e-9).unwrap(),
-        0.0
+        geom_nurbs::area(&degenerate_rev, None, None, 1e-9)
+            .unwrap_err()
+            .code,
+        "surface.axis"
     );
 
     // 5. 错误分支：无界方向缺范围、非递增范围、非有限范围。

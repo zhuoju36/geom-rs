@@ -17,7 +17,7 @@ use crate::basis::{
     INLINE_STRIDE,
 };
 use crate::error::{NurbsError, NurbsResult};
-use crate::gauss::{gauss_legendre, integrate};
+use crate::gauss::gauss_legendre;
 
 /// 曲面点及 u/v 一阶偏导。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -792,10 +792,34 @@ fn integration_cells(surface: &Surface, range: [f64; 2], u_direction: bool) -> V
     }
 }
 
-fn speed_product(surface: &Surface, u: f64, v: f64) -> f64 {
-    surface_derivatives(surface, u, v)
-        .map(|partials| partials.du.cross(partials.dv).length())
-        .unwrap_or(0.0)
+fn speed_product(surface: &Surface, u: f64, v: f64) -> NurbsResult<f64> {
+    let partials = surface_derivatives(surface, u, v)?;
+    Ok(partials.du.cross(partials.dv).length())
+}
+
+fn integrate_tensor(
+    nodes: &[(f64, f64)],
+    u0: f64,
+    u1: f64,
+    v0: f64,
+    v1: f64,
+    mut f: impl FnMut(f64, f64) -> NurbsResult<f64>,
+) -> NurbsResult<f64> {
+    let u_mid = 0.5 * (u0 + u1);
+    let u_half = 0.5 * (u1 - u0);
+    let v_mid = 0.5 * (v0 + v1);
+    let v_half = 0.5 * (v1 - v0);
+    let mut sum = 0.0;
+    for &(xi, wu) in nodes {
+        let u = u_mid + u_half * xi;
+        let mut inner = 0.0;
+        for &(eta, wv) in nodes {
+            let v = v_mid + v_half * eta;
+            inner += wv * f(u, v)?;
+        }
+        sum += wu * v_half * inner;
+    }
+    Ok(u_half * sum)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -810,13 +834,8 @@ fn integrate_area_cell(
     tolerance: f64,
     depth: usize,
 ) -> NurbsResult<f64> {
-    let tensor = |nodes: &[(f64, f64)]| {
-        integrate(nodes, u0, u1, |u| {
-            integrate(nodes, v0, v1, |v| speed_product(surface, u, v))
-        })
-    };
-    let coarse = tensor(nodes4);
-    let fine = tensor(nodes8);
+    let coarse = integrate_tensor(nodes4, u0, u1, v0, v1, |u, v| speed_product(surface, u, v))?;
+    let fine = integrate_tensor(nodes8, u0, u1, v0, v1, |u, v| speed_product(surface, u, v))?;
     if depth >= 8 || (fine - coarse).abs() <= tolerance * (1.0 + fine.abs()) {
         return Ok(fine);
     }
