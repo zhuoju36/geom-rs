@@ -1295,7 +1295,11 @@ mod tests {
                 && error.path == "vertices[0].tolerance"));
     }
 
-    /// 给 square_brep 补一套完整拓扑（1 条闭合 shell、4 条边、4 个顶点）。
+    /// 给 square_brep 补一套完整拓扑（1 条 open shell、4 条边、4 个顶点）。
+    ///
+    /// 单张平面 face 的边界都是裸边（每条 edge 只被 1 条 trim 使用），按
+    /// [`crate::brep::Shell`] 的约定它不是闭合壳，因此这里必须把 `closed` 置为
+    /// `false`；闭合壳的正值路径由 [`closed_box_brep`] 覆盖。
     fn square_brep_with_topology() -> Brep {
         let mut brep = square_brep();
         brep.edges.clear();
@@ -1327,11 +1331,148 @@ mod tests {
         }
         brep.shells.push(crate::brep::Shell {
             faces: vec![0],
+            closed: false,
+        });
+        brep.flags.closed = false;
+        brep.flags.solid = false;
+        brep
+    }
+
+    /// 一个几何与标志都自洽的闭合单位盒：6 个平面、12 条边、8 个顶点、1 个闭壳。
+    ///
+    /// 每个面 `reversed = false`，环按外法向的右手方向存储，因此每条边恰好被
+    /// 两个面各用一次且走向相反。用作 R1 的基准合法输入（M1/M2 变异都从它出发）。
+    fn closed_box_brep() -> Brep {
+        let corners = [
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(1.0, 1.0, 0.0),
+            Point3::new(0.0, 1.0, 0.0),
+            Point3::new(0.0, 0.0, 1.0),
+            Point3::new(1.0, 0.0, 1.0),
+            Point3::new(1.0, 1.0, 1.0),
+            Point3::new(0.0, 1.0, 1.0),
+        ];
+        // 12 条边：(起点顶点, 终点顶点)；边方向 = 3D 曲线参数方向（domain 递增）。
+        let edge_vertices = [
+            (0, 1),
+            (1, 2),
+            (2, 3),
+            (3, 0),
+            (4, 5),
+            (5, 6),
+            (6, 7),
+            (7, 4),
+            (0, 4),
+            (1, 5),
+            (2, 6),
+            (3, 7),
+        ];
+        /// 面定义：(外法向, xAxis, [(边号, trim.reversed)])。
+        type BoxFace = ([f64; 3], [f64; 3], [(usize, bool); 4]);
+        // 6 个面：环按外法向右手方向。
+        let faces: [BoxFace; 6] = [
+            (
+                [0.0, 0.0, -1.0],
+                [1.0, 0.0, 0.0],
+                [(3, true), (2, true), (1, true), (0, true)],
+            ),
+            (
+                [0.0, 0.0, 1.0],
+                [1.0, 0.0, 0.0],
+                [(4, false), (5, false), (6, false), (7, false)],
+            ),
+            (
+                [0.0, -1.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [(0, false), (9, false), (4, true), (8, true)],
+            ),
+            (
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [(1, false), (10, false), (5, true), (9, true)],
+            ),
+            (
+                [0.0, 1.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [(11, false), (6, true), (10, true), (2, false)],
+            ),
+            (
+                [-1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [(8, false), (7, true), (11, true), (3, false)],
+            ),
+        ];
+
+        let mut brep = Brep::new(1e-6);
+        for point in corners {
+            brep.vertices.push(Vertex {
+                point,
+                tolerance: 1e-6,
+            });
+        }
+        for (start, end) in edge_vertices {
+            let curve_index = brep.curves.len();
+            brep.curves.push(Curve::Line(LineCurve {
+                reversed: false,
+                start: corners[start],
+                end: corners[end],
+            }));
+            brep.edges.push(crate::brep::Edge {
+                curve: curve_index,
+                vertex_start: Some(start),
+                vertex_end: Some(end),
+                tolerance: 1e-6,
+                domain: Some([0.0, 1.0]),
+            });
+        }
+        for (normal, x_axis, trims) in faces {
+            let surface_index = brep.surfaces.len();
+            brep.surfaces.push(Surface::Plane(PlaneSurface {
+                origin: Point3::ORIGIN,
+                normal: Vec3::new(normal[0], normal[1], normal[2]),
+                x_axis: Vec3::new(x_axis[0], x_axis[1], x_axis[2]),
+            }));
+            let mut trim_indices = Vec::new();
+            for (edge_index, reversed) in trims {
+                let curve_index = brep.edges[edge_index].curve;
+                let trim_index = brep.trims.len();
+                brep.trims.push(Trim {
+                    curve_2d: None,
+                    curve_3d: Some(curve_index),
+                    edge: Some(edge_index),
+                    reversed,
+                    tolerance: 1e-6,
+                    start: None,
+                    end: None,
+                });
+                trim_indices.push(trim_index);
+            }
+            let loop_index = brep.loops.len();
+            brep.loops.push(Loop {
+                kind: LoopKind::Outer,
+                trims: trim_indices,
+            });
+            brep.faces.push(Face {
+                surface: surface_index,
+                loops: vec![loop_index],
+                reversed: false,
+            });
+        }
+        brep.shells.push(crate::brep::Shell {
+            faces: vec![0, 1, 2, 3, 4, 5],
             closed: true,
         });
         brep.flags.closed = true;
-        brep.flags.solid = false;
+        brep.flags.solid = true;
+        brep.flags.topology_complete = true;
         brep
+    }
+
+    #[test]
+    fn closed_box_passes_edge_orientation_check() {
+        let brep = closed_box_brep();
+        brep.validate().expect("自洽闭合盒应通过校验");
     }
 
     #[test]
@@ -1353,7 +1494,7 @@ mod tests {
     #[test]
     fn closed_flags_must_match_shells() {
         let mut brep = square_brep_with_topology();
-        brep.flags.closed = false;
+        brep.flags.closed = true;
         let errors = brep.validate().unwrap_err();
         assert!(errors
             .as_slice()
