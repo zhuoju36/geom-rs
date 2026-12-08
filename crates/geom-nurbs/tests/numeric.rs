@@ -1101,14 +1101,13 @@ fn surface_normal_returns_none_at_singular_points() {
     let regular = surface_normal(&cone, 0.0, 1.0).unwrap().unwrap();
     assert!((regular.length() - 1.0).abs() < 1e-12);
 
-    // TODO(source-bug): 球面南北极 (v = ±π/2) 处 cos(π/2)≈6.12e-17≠0，
-    // surface_normal 未按奇异阈值过滤导致返回 Some((~5e-17,~3e-17,1)) 而非 None。
+    // 球面南北极 (v = ±π/2) 处虽有浮点余量 cos(π/2)≈6.12e-17，surface_normal 应识别奇异点并返回 None。
     let sphere = Surface::Sphere(SphereSurface {
         center: Point3::ORIGIN,
         radius: 1.0,
     });
-    let north = surface_normal(&sphere, 0.5, FRAC_PI_2).unwrap();
-    assert!(north.is_some(), "记录当前源码缺陷：北极返回 {north:?}");
+    assert_eq!(surface_normal(&sphere, 0.5, FRAC_PI_2).unwrap(), None);
+    assert_eq!(surface_normal(&sphere, 0.5, -FRAC_PI_2).unwrap(), None);
 }
 
 #[test]

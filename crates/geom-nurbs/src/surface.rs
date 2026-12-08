@@ -274,10 +274,16 @@ pub fn surface_derivatives(surface: &Surface, u: f64, v: f64) -> NurbsResult<Sur
     }
 }
 
-/// 单位法向；参数处退化（`S_u × S_v = 0`）时返回 `None`。
+/// 单位法向；参数处退化（`S_u × S_v ≈ 0`，如圆锥顶点或球面南北极）时返回 `None`。
 pub fn surface_normal(surface: &Surface, u: f64, v: f64) -> NurbsResult<Option<Vec3>> {
     let partials = surface_derivatives(surface, u, v)?;
-    Ok(partials.du.cross(partials.dv).normalized())
+    let cross = partials.du.cross(partials.dv);
+    let cross_len = cross.length();
+    let scale = partials.du.length().max(partials.dv.length());
+    if !cross_len.is_finite() || !scale.is_finite() || cross_len <= 1e-12 * scale * scale {
+        return Ok(None);
+    }
+    Ok(cross.normalized())
 }
 
 fn unit(vector: Vec3, name: &'static str) -> NurbsResult<Vec3> {
