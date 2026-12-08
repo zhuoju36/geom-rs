@@ -9,7 +9,7 @@
 //! 便于 LOD 与批量基准；统计仍走 `--stats`（stderr 一行 JSON）。
 
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, BufWriter, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
@@ -297,6 +297,13 @@ struct MeshLine<'a> {
 
 const MESH_FORMAT: &str = "bio-geom-mesh";
 
+/// 单行输入的最大字节数（256 MiB）。
+///
+/// 网格行（`--tessellate` 输出/输入）可达数百 MB，而 `read_line` 会把整行一次
+/// 读进内存且没有上限；这里给**单行**一个硬上限。上限绝不约束整个流：每次
+/// 循环都重新对 `reader.by_ref()` 取一次 `take(...)`，适配器只作用于当前行。
+const MAX_LINE_BYTES: usize = 256 * 1024 * 1024;
+
 fn main() -> ExitCode {
     let parsed = match parse_args(std::env::args().skip(1)) {
         Ok(parsed) => parsed,
@@ -391,6 +398,35 @@ fn run(options: Options) -> ExitCode {
     }
 }
 
+/// 读一行，最多读取 [`MAX_LINE_BYTES`] 字节。
+///
+/// `take` 适配器只包住**这一行**的读取：`reader` 本身是 `&mut R`，函数返回后
+/// 适配器即释放，整个输入流不受限制。读满上限且没有遇到换行时返回的缓冲不以
+/// `b'\n'` 结尾，由调用方判定为超长行。
+fn read_line_limited<R: BufRead>(reader: &mut R, line: &mut Vec<u8>) -> io::Result<usize> {
+    let mut limited = Read::take(&mut *reader, MAX_LINE_BYTES as u64);
+    limited.read_until(b'\n', line)
+}
+
+/// 把当前超长行的剩余部分丢弃到下一个换行（含换行本身）。
+///
+/// 单次 `read_until` 会一直读到下一个换行，超长行的剩余部分不能整块进内存，
+/// 因此每次只读一个固定块。返回丢弃的字节数（计入 `input_bytes` 输入总字节）。
+fn skip_rest_of_line<R: BufRead>(reader: &mut R, skipped: &mut Vec<u8>) -> io::Result<u64> {
+    const SKIP_BLOCK_BYTES: u64 = 64 * 1024;
+    let mut consumed = 0u64;
+    loop {
+        skipped.clear();
+        let mut limited = Read::take(&mut *reader, SKIP_BLOCK_BYTES);
+        let bytes = limited.read_until(b'\n', skipped)?;
+        consumed += bytes as u64;
+        if bytes == 0 || skipped.last() == Some(&b'\n') {
+            break;
+        }
+    }
+    Ok(consumed)
+}
+
 fn process<R, W, E>(
     mut reader: R,
     out: &mut W,
@@ -404,7 +440,12 @@ where
     E: Write,
 {
     let mut stats = Stats::default();
-    let mut line = String::new();
+    // 读缓冲用字节缓冲：只有 `read_until` 才能按单行上限截断（`String` 的
+    // `read_line` 必须一次性读完整行）。正常行随后按 UTF-8 校验，解析路径与
+    // 原来逐字节一致。
+    let mut line: Vec<u8> = Vec::new();
+    // 跳过超长行剩余部分时复用的块缓冲（固定块大小，绝不把剩余部分整块读入）。
+    let mut skipped: Vec<u8> = Vec::new();
     let mut line_number: u64 = 0;
     // 复用的序列化缓冲：网格行可达数百 MB，`serde_json::to_string` 每次都会
     // 新建一个等长 String（再整块拷贝给 writer）。这里直接流式写进复用缓冲，
@@ -414,14 +455,45 @@ where
 
     loop {
         line.clear();
-        let read = reader.read_line(&mut line)?;
+        let read = read_line_limited(&mut reader, &mut line)?;
         if read == 0 {
             break;
         }
+        let mut consumed = read as u64;
+        // 读满上限且末尾没有换行 → 本行超长（上限内放不下完整一行）。必须把该行
+        // 剩余部分跳到下一个换行，否则后续行会与本行前缀拼在一起（错位）。
+        let overlong = line.len() >= MAX_LINE_BYTES && !line.ends_with(b"\n");
+        if overlong {
+            consumed += skip_rest_of_line(&mut reader, &mut skipped)?;
+        }
         line_number += 1;
         stats.lines += 1;
-        stats.input_bytes += read as u64;
-
+        stats.input_bytes += consumed;
+        if overlong {
+            // 沿用现有 `failed_lines` 统计（复用字段，不新增 `Stats` 字段：该
+            // 结构体的字面量在既有测试里被冻结，本项不允许改测试）。退出码语义
+            // 与其它失败行一致（1），并给出行级可追溯信息。
+            writeln!(
+                err,
+                "[geom-sidecar] 第 {line_number} 行: 行长度超过单行上限 {MAX_LINE_BYTES} 字节，已跳过该行剩余内容"
+            )?;
+            stats.failed_lines += 1;
+            if options.fail_fast {
+                break;
+            }
+            continue;
+        }
+        // 与原来的 `read_line` 一致：非法 UTF-8 仍报 `InvalidData` IO 错误
+        // （退出码 2），不把坏字节塞进 JSON 解析。
+        let line = match std::str::from_utf8(&line) {
+            Ok(line) => line,
+            Err(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "stream did not contain valid UTF-8",
+                ))
+            }
+        };
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
