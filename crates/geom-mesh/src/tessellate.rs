@@ -367,6 +367,18 @@ fn tessellate_impl(
     result.stats.welded_vertices = welded;
     result.stats.stitched_vertices = stitched;
     result.stats.elapsed = started.elapsed();
+    // T-1：`max_triangles` 只约束自适应**细分**（上面的 budget 判定/循环），基础
+    // 三角形（以及焊接、T 接缝缝合的增删）本来就可能超过预算。这里绝不为
+    // “满足预算”删减三角形——网格逐位不变——只置统计标志并写一条明确警告，
+    // 让调用方（含程序化调用）能判定“已超出 maxTriangles 请求”。
+    let triangle_count = mesh.triangle_count();
+    result.stats.over_budget = triangle_count > options.max_triangles;
+    if result.stats.over_budget {
+        warnings.push(format!(
+            "三角化超出 maxTriangles 预算：上限 {}，实际 {}（基础三角形已超预算，细分无法回退）",
+            options.max_triangles, triangle_count
+        ));
+    }
     result.face_stats.extend(face_stats);
     result.face_stats.sort_by_key(|stats| stats.face);
     result.warnings.extend(warnings);

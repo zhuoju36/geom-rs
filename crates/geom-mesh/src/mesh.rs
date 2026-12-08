@@ -537,6 +537,13 @@ pub struct MeshStats {
     pub welded_vertices: usize,
     /// T 型接缝缝合时插入的顶点数。
     pub stitched_vertices: usize,
+    /// 最终三角形数是否超过 [`TessellationOptions::max_triangles`]。
+    ///
+    /// `max_triangles` 只约束自适应**细分**：基础三角形（以及焊接/接缝缝合带来
+    /// 的增删）本身可能就超过预算，此时网格不会为了“满足预算”删减三角形，
+    /// 只置该标志并在 [`TessellationResult::warnings`] 里写一条警告，
+    /// 供程序化调用方判定“这次三角化超出了请求的预算”。
+    pub over_budget: bool,
     /// 自适应细分达到的最大二分深度（`1→4` 时代为全局 K 轮数）。
     pub refinement_level: u32,
     pub elapsed: Duration,
