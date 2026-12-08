@@ -251,7 +251,8 @@ pub fn boolean_curved(
     let kept = analysis.select(&plans, op, options)?;
     let assembled = assemble(&analysis, &plans, &kept, options)?;
 
-    let (volume, area) = if assembled.brep.faces.is_empty() {
+    let (volume, area) = if assembled.brep.faces.is_empty() || assembled.naked_edges > 0 {
+        // 空结果或非严格模式带裸边的开放壳没有封闭体积，跳过水密质量属性检查并保留诊断警告。
         (0.0, 0.0)
     } else {
         let measure = measure_brep(&assembled.brep, options.tolerance)?;

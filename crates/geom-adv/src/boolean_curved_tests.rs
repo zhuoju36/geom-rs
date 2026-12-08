@@ -1269,13 +1269,7 @@ fn strict_mode_rejects_naked_edges_from_inconsistent_classification() {
     );
 }
 
-// TODO(source-bug boolean_curved.rs:257,4463): OutputBuilder::finish(options) allows
-// naked_edges != 0 when options.strict == false and attaches a diagnostic warning,
-// but boolean_curved() then unconditionally calls measure_brep(&assembled.brep)?
-// which errors with "measure.naked-edge", making options.strict == false unreachable
-// whenever naked_edges > 0.
 #[test]
-#[ignore = "Discovered Source Bug: boolean_curved.rs:257 calls measure_brep on strict=false results with naked edges, failing with measure.naked-edge"]
 fn non_strict_mode_allows_naked_edges_with_warning() {
     let a = box_brep(Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 1.0, 1.0));
     let b = analytic_cylinder_brep_along(Point3::new(1.0, 0.5, -0.2), Vec3::Z, Vec3::X, 0.4, 1.4);
