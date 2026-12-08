@@ -366,9 +366,17 @@ pub(crate) fn shell_solid_analytic(
             loops.push((LoopKind::Outer, segments.clone()));
         }
         for segments in &inner {
-            // 内环方向必须与「内侧保留面」的内边界相反。开放面的 trim 方向本身
-            // 就与保留面相反，因此这里直接沿用开放面 use 的方向即可。
-            loops.push((LoopKind::Inner, segments.clone()));
+            // 环面（annulus）的内环必须与外环反向：外环沿用开放面边界方向，
+            // 内环若也沿用同一方向，内外环在平面内同向卷绕，rim 面的外向定向
+            // 就与相邻内腔面冲突（validate 报 shell.orientation）。原注释假设
+            // “开放面 trim 方向本身与保留面相反”，这对带 face.reversed 的内腔面
+            // 不成立，因此这里把内环整体反向（倒序 + 每段反向）。
+            let reversed: Vec<SegmentGeom> = segments
+                .iter()
+                .rev()
+                .map(|segment| segment.reversed())
+                .collect();
+            loops.push((LoopKind::Inner, reversed));
         }
         let rim = builder.add_face_multi(face.surface.clone(), &loops, false, None)?;
         rim_face_indices.push(rim);

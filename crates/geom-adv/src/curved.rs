@@ -625,7 +625,11 @@ impl CurvedSolidBuilder {
                 naked += 1;
                 continue;
             }
-            if uses[0].1 == uses[1].1 {
+            // 外向一致走向 dir = trim.reversed XOR face.reversed。
+            // `edge.reversed_relative_to_curve()` 对同一条边的两次使用是恒等项
+            // （两次异或同一个值不改变相等性），在比较中抵消，因此这里省略。
+            let dir = |use_: &(usize, usize)| (use_.1 != 0) ^ self.faces[use_.0].reversed;
+            if dir(&uses[0]) == dir(&uses[1]) {
                 orientation_conflicts += 1;
                 let _ = edge_index;
             }
