@@ -538,7 +538,21 @@ fn weight_of(row: &[(usize, f64)], index: usize) -> f64 {
         .unwrap_or(0.0)
 }
 
-/// 最大偏差：同时在采样参数处与相邻采样参数中点处比较。
+/// 拟合曲线相对源折线的**采样最大偏差**（sampled max error），**不是误差上界**。
+///
+/// 采样口径（每段折线只有 2 个端点采样参与）：
+/// 1. 在每个采样参数 `params[index]` 处求拟合曲线的点，量到 `samples[index]`
+///    的欧氏距离；
+/// 2. 对每两个相邻采样参数取中点求值，量到对应折线段
+///    `samples[index] → samples[index+1]` 的距离（点到线段距离）。
+///
+/// 两者取最大。曲线在采样点之间的真实偏差没有上界保证：曲率大或采样稀疏时，
+/// 采样点之间（尤其端点附近）的偏差可能更大，**真实上界未给出**。
+///
+/// 该值同时是拟合的接受判据（`max_error <= tolerance` 才返回成功），所以成功
+/// 结果里的误差恒不超过请求的 `tolerance`；上层把它暴露为
+/// [`crate::boolean_curved::CurvedBooleanReport::fit_max_error`]（字段名保留
+/// 以兼容现有 API，自指风险详见该字段的“语义”小节）。
 fn measure_deviation(
     control_points: &[Point3],
     knots: &[f64],
