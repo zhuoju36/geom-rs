@@ -185,6 +185,13 @@ pub fn arc_length(polycurve: &PolyCurve, tolerance: f64) -> NurbsResult<f64> {
     Ok(total)
 }
 
+fn evaluate_in_segment(polycurve: &PolyCurve, index: usize, parameter: f64) -> NurbsResult<Point3> {
+    let local = polycurve
+        .segment_local_parameter(index, parameter)
+        .ok_or_else(|| NurbsError::new("polycurve.parameter", "段内参数映射失败"))?;
+    evaluate_any(&polycurve.segments[index], local)
+}
+
 /// 最近点：逐段采样 + Newton，返回总参数域中的参数。
 pub fn closest_point(
     polycurve: &PolyCurve,
@@ -196,14 +203,18 @@ pub fn closest_point(
         return Err(NurbsError::new("polycurve.target", "目标点必须是有限数"));
     }
     let samples = options.samples_per_span.max(8);
-    let mut candidates = Vec::new();
-    for segment_domain in &polycurve.segment_domains {
+    let mut candidates: Vec<(usize, f64)> = Vec::new();
+    for (index, segment_domain) in polycurve.segment_domains.iter().enumerate() {
         let mut distances = Vec::with_capacity(samples + 1);
         let mut parameters = Vec::with_capacity(samples + 1);
         for step in 0..=samples {
-            let parameter = segment_domain[0]
-                + (segment_domain[1] - segment_domain[0]) * step as f64 / samples as f64;
-            let point = evaluate(polycurve, parameter)?;
+            let parameter = if step == samples {
+                segment_domain[1]
+            } else {
+                segment_domain[0]
+                    + (segment_domain[1] - segment_domain[0]) * step as f64 / samples as f64
+            };
+            let point = evaluate_in_segment(polycurve, index, parameter)?;
             distances.push(point.distance_to(target));
             parameters.push(parameter);
         }
@@ -214,18 +225,18 @@ pub fn closest_point(
                 .unwrap_or(f64::INFINITY);
             let right = distances.get(step + 1).copied().unwrap_or(f64::INFINITY);
             if distances[step] <= left && distances[step] <= right {
-                candidates.push(parameters[step]);
+                candidates.push((index, parameters[step]));
             }
         }
+        candidates.push((index, segment_domain[0]));
+        candidates.push((index, segment_domain[1]));
     }
-    candidates.push(domain[0]);
-    candidates.push(domain[1]);
 
     let mut best: Option<CurveProjection> = None;
-    for start in candidates {
-        let refined = refine_projection(polycurve, target, start, domain, &options)?;
+    for (index, start) in candidates {
+        let refined = refine_segment_projection(polycurve, index, target, start, domain, &options)?;
         for parameter in [start, refined] {
-            let point = evaluate(polycurve, parameter)?;
+            let point = evaluate_in_segment(polycurve, index, parameter)?;
             let distance = point.distance_to(target);
             if best.map_or(true, |current| distance < current.distance) {
                 best = Some(CurveProjection {
@@ -239,18 +250,22 @@ pub fn closest_point(
     best.ok_or_else(|| NurbsError::new("polycurve.projection", "复合曲线没有可投影的参数"))
 }
 
-fn refine_projection(
+fn refine_segment_projection(
     polycurve: &PolyCurve,
+    index: usize,
     target: Point3,
     start: f64,
     domain: [f64; 2],
     options: &ProjectionOptions,
 ) -> NurbsResult<f64> {
+    let segment_domain = polycurve.segment_domains[index];
     let scale = (domain[1] - domain[0]).abs().max(1.0);
-    let mut parameter = start;
+    let ratio = segment_parameter_scale(polycurve, index)?;
+    let mut parameter = start.clamp(segment_domain[0], segment_domain[1]);
     for _ in 0..options.max_iterations {
-        let (index, local) = segment_at(polycurve, parameter)?;
-        let ratio = segment_parameter_scale(polycurve, index)?;
+        let local = polycurve
+            .segment_local_parameter(index, parameter)
+            .ok_or_else(|| NurbsError::new("polycurve.parameter", "段内参数映射失败"))?;
         let mut values = derivatives_any(&polycurve.segments[index], local, 2)?;
         // Newton 解在总参数域里做，导数按 d(local)/d(global) 链式缩放。
         values[1] = values[1] * ratio;
@@ -268,7 +283,6 @@ fn refine_projection(
         if !next.is_finite() {
             break;
         }
-        let segment_domain = polycurve.segment_domains[index];
         next = next.clamp(segment_domain[0], segment_domain[1]);
         let step = (next - parameter).abs();
         parameter = next;

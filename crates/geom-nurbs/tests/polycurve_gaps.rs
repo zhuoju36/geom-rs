@@ -629,3 +629,39 @@ fn single_point_polyline_segment_has_zero_tangent() {
         .unwrap()
         .approx_eq(Point3::new(3.0, 4.0, 5.0), 1e-12));
 }
+
+#[test]
+fn closest_point_near_segment_junctions_converges_on_both_sides() {
+    let polycurve = line_arc_polycurve();
+    let corner_polycurve = pc::make_polycurve(
+        vec![
+            line(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)),
+            line(Point3::new(1.0, 0.0, 0.0), Point3::new(1.0, 2.0, 0.0)),
+        ],
+        1e-9,
+    )
+    .unwrap();
+
+    for (name, curve, junction) in [
+        ("g1_line_arc", &polycurve, 1.0),
+        ("c0_corner", &corner_polycurve, 1.0),
+    ] {
+        for offset in [-0.05, -0.005, -1e-4, 0.0, 1e-4, 0.005, 0.05, 0.095] {
+            let t = junction + offset;
+            let on_curve = pc::evaluate(curve, t).unwrap();
+            let projection =
+                pc::closest_point(curve, on_curve, ProjectionOptions::default()).unwrap();
+            assert!(
+                projection.distance < 1e-11,
+                "{name} t={t}: distance={}, projected_t={}",
+                projection.distance,
+                projection.parameter
+            );
+            assert!(
+                (projection.parameter - t).abs() < 1e-10,
+                "{name} t={t}: projected_t={}",
+                projection.parameter
+            );
+        }
+    }
+}
