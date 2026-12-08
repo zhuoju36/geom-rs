@@ -38,3 +38,8 @@ jobs:
 
       - name: Corpus audit
         run: node tests/corpus/runners/audit.mjs
+
+      # 算例数值对拍（188 例，无 OCCT 依赖）。之前只有 audit（结构/解析重算），
+      # 200 例的数值回归只在本机跑，改动坏了数值 CI 也不会红。
+      - name: Corpus cases
+        run: node tests/corpus/runners/run-all.mjs run-fast
