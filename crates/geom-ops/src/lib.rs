@@ -9,6 +9,7 @@ pub mod offset;
 pub mod pipe;
 pub mod sew;
 pub mod surface_edit;
+pub mod surface_normalize;
 pub mod sweep;
 pub mod uv;
 pub mod uv_project;
@@ -43,6 +44,7 @@ pub use surface_edit::{
     AlongProjectionReport, AlongProjectionSample, CurveProjectionReport, ProjectedSample,
     ProjectionOptions, UvLoop,
 };
+pub use surface_normalize::{needs_normalize, surface_to_nurbs, surfaces_to_nurbs};
 pub use sweep::{rail_revolve, sweep1, sweep2, ClosedRailPolicy, RailRevolveOptions, SweepOptions};
 pub use uv::{SegmentCross, Uv};
 pub use uv_project::{unwrap_near, UvProjector};
