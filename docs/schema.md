@@ -133,6 +133,27 @@ M1-A 相对 M0 的变化（**加法式**，旧 JSON 仍可解析）：
 - 由 C++ sidecar 计算：该壳引用的每条 edge 都至少被 2 条 trim 使用（没有裸边）；
 - 中性层只存储/校验一致性，不做几何求值验证。
 
+### 2.2.1 环方向与 `Face.reversed`（闭合壳定向约定）
+
+环（`loop.trims`）沿**曲面参数自然方向**存储；`Face.reversed` 才表示“外法向相对
+曲面法向翻转”（ON_Brep `m_bRev`）。因此一条 trim 在实体边界上的实际（外法向一致）
+走向必须用三项异或：
+
+```text
+dir = trim.reversed XOR edge.reversed_relative_to_curve() XOR face.reversed
+```
+
+只看前两项会把合法的反向面误判为定向冲突（实测 103 个真实样本中 77 条边 / 14 个
+样本会误报；计入 `face.reversed` 后 0 条）。`Brep::validate()` 只在
+`shells[].closed == true` 的壳上（且 `shells` 非空时）检查该约定：
+
+- 每条被引用的 edge 必须**恰好被 2 条 trim 使用**，否则 `shell.edge-use-count`；
+- 两次使用的 `dir` 必须**相反**，否则 `shell.orientation`；
+- `trim.edge == None`（3dm 旧行没有 edges）不可评估，跳过；开放壳不检查。
+
+因此 `Shell.closed=true` 的壳必须真的“每条边两次使用、一正一反”；开放壳
+（`closed=false`）不适用该检查。
+
 ### 2.3 FaceAttributes（M4.1，加法式）
 
 `FaceAttributes` 是**与 `faces` 平行**的可选表（长度要么为 0，要么等于面数）。
@@ -299,11 +320,14 @@ loop.not-closed at faces[2].loops[0].trims[3]: trim 3 终点与下一条 trim 4 
 | `shell.duplicate-face` | 同一壳不能重复引用同一面 |
 | `shell.face-overlap` | 一个面最多属于一个壳 |
 | `shell.face-uncovered` | `topologyComplete` 时每个面必须恰好属于一个壳 |
+| `shell.edge-use-count` | 闭合壳内每条边必须恰好被 2 条 trim 使用 |
+| `shell.orientation` | 闭合壳内同一条边的两次使用走向必须相反（`trim.reversed XOR edge.reversed_relative_to_curve() XOR face.reversed`） |
 | `flags.closed-mismatch` | `shells` 非空时，`flags.closed` 必须等于“所有 shell 都 closed” |
 | `flags.solid-open` | `flags.solid=true` 必须蕴含 `flags.closed=true` |
 
 **不做**曲面/曲线求值，因此不校验 trim 是否落在曲面上、环是否自交、shell 的
-`closed` 是否几何正确。环闭合端点来源优先级：
+`closed` 是否**几何**正确；只在 `closed=true` 的壳上校验边使用次数与定向的**标志
+自洽性**（见 2.2.1）。环闭合端点来源优先级：
 
 1. `trim.start/end`（旧 3dm 行）；
 2. 所属 edge 的起止顶点（`topology` 行；按 `trim.reversed XOR edge.domain` 选端点）；

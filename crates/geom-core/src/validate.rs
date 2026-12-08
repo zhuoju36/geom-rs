@@ -9,11 +9,14 @@
 //!   outer 环唯一、环闭合（用 trim 端点 / edge 顶点 / clamped 3D 曲线端点）；
 //! - 完整拓扑（edges/vertices/shells）：edge 曲线/顶点引用、`edge.domain` 在
 //!   曲线参数域内、trim→edge 与 trim→curve3d 一致、shell→face 引用与归属、
-//!   `flags.closed/solid` 与 shells 一致；
+//!   `flags.closed/solid` 与 shells 一致；闭合壳内每条边恰被 2 条 trim 使用且
+//!   两次走向相反（走向 = `trim.reversed XOR edge.reversed_relative_to_curve()
+//!   XOR face.reversed`，见 `docs/schema.md`）；
 //! - **不做**曲面/曲线求值，因此不校验 trim 是否真的落在曲面上、环是否自交，
-//!   也不验证 `shells[].closed` 的几何正确性（它来自 3dm 上游）。
+//!   也不验证 `shells[].closed` 的**几何**正确性（它来自 3dm 上游）；只在
+//!   `closed == true` 的壳上校验边使用次数与定向的**标志自洽性**。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::brep::{Brep, Face, Loop, LoopKind, Trim};
 use crate::curve::Curve;
@@ -1076,6 +1079,7 @@ fn validate_shells(brep: &Brep, errors: &mut Vec<ValidationError>) {
     if brep.shells.is_empty() {
         return;
     }
+    validate_closed_shell_edge_uses(brep, errors);
 
     let all_closed = brep.shells.iter().all(|shell| shell.closed);
     if brep.flags.closed != all_closed {
@@ -1105,6 +1109,77 @@ fn validate_shells(brep: &Brep, errors: &mut Vec<ValidationError>) {
                     "shell.face-uncovered",
                     format!("faces[{face_index}]"),
                     "topologyComplete 的 Brep 要求每个面恰好属于一个 shell",
+                );
+            }
+        }
+    }
+}
+
+/// 闭合壳内的边使用次数与定向（R1）。
+///
+/// 只在 `closed == true` 的壳上生效；开放壳必有裸边，不能按恰好 2 次要求。
+/// 环（`loop.trims`）沿**曲面参数自然方向**存储，`Face.reversed` 才表示外法向
+/// 相对曲面法向翻转，因此一条 trim 沿边的实际（外向一致）走向是
+/// `trim.reversed XOR edge.reversed_relative_to_curve() XOR face.reversed`。
+///
+/// 规则：
+/// - 闭合壳内每条边必须恰好被 2 条 trim 使用 → 否则 `shell.edge-use-count`；
+/// - 两次使用的走向必须相反 → 否则 `shell.orientation`。
+///
+/// `trim.edge == None`（3dm 旧行没有 edges）不可评估，跳过；edge 索引越界已由
+/// `check_index` 单独报错，这里也跳过。
+fn validate_closed_shell_edge_uses(brep: &Brep, errors: &mut Vec<ValidationError>) {
+    for (shell_index, shell) in brep.shells.iter().enumerate() {
+        if !shell.closed {
+            continue;
+        }
+        // edge 下标 → [(face 下标, 该次使用的外向一致走向)]。
+        let mut uses: BTreeMap<usize, Vec<(usize, bool)>> = BTreeMap::new();
+        for face_index in &shell.faces {
+            let Some(face) = brep.faces.get(*face_index) else {
+                continue;
+            };
+            for loop_index in &face.loops {
+                let Some(loop_) = brep.loops.get(*loop_index) else {
+                    continue;
+                };
+                for trim_index in &loop_.trims {
+                    let Some(trim) = brep.trims.get(*trim_index) else {
+                        continue;
+                    };
+                    let Some(edge_index) = trim.edge else {
+                        continue;
+                    };
+                    let Some(edge) = brep.edges.get(edge_index) else {
+                        continue;
+                    };
+                    // face.reversed 不能省：环按曲面参数自然方向存储，只有带上它
+                    // 才得到实体边界上的实际走向。
+                    let dir = trim.reversed ^ edge.reversed_relative_to_curve() ^ face.reversed;
+                    uses.entry(edge_index).or_default().push((*face_index, dir));
+                }
+            }
+        }
+        for (edge_index, edge_uses) in uses {
+            if edge_uses.len() != 2 {
+                push(
+                    errors,
+                    "shell.edge-use-count",
+                    format!("shells[{shell_index}]"),
+                    format!(
+                        "闭合壳内边 {edge_index} 被 {} 条 trim 使用（闭合壳要求恰好 2 条）",
+                        edge_uses.len()
+                    ),
+                );
+            } else if edge_uses[0].1 == edge_uses[1].1 {
+                push(
+                    errors,
+                    "shell.orientation",
+                    format!("shells[{shell_index}]"),
+                    format!(
+                        "边 {edge_index} 被 faces[{}] 与 faces[{}] 同向使用（闭合壳要求一正一反）",
+                        edge_uses[0].0, edge_uses[1].0
+                    ),
                 );
             }
         }
@@ -1473,6 +1548,58 @@ mod tests {
     fn closed_box_passes_edge_orientation_check() {
         let brep = closed_box_brep();
         brep.validate().expect("自洽闭合盒应通过校验");
+    }
+
+    /// M1（真定向冲突）：把一个合法闭合盒的某个面 `face.reversed` 取反。
+    ///
+    /// 该面的 4 条边因此与相邻面同向使用，`validate()` 必须报 `shell.orientation`。
+    #[test]
+    fn m1_single_face_flip_is_orientation_error() {
+        let mut brep = closed_box_brep();
+        brep.faces[2].reversed = true;
+        let errors = brep.validate().unwrap_err();
+        let orientations: Vec<_> = errors
+            .as_slice()
+            .iter()
+            .filter(|error| error.code == "shell.orientation")
+            .collect();
+        assert_eq!(
+            orientations.len(),
+            4,
+            "翻转一个面应让它的 4 条边都同向：{errors:?}"
+        );
+        assert!(orientations.iter().all(|error| error.path == "shells[0]"));
+        assert!(
+            !errors
+                .as_slice()
+                .iter()
+                .any(|error| error.code == "shell.edge-use-count"),
+            "M1 只应改变定向，不应改变边的使用次数：{errors:?}"
+        );
+    }
+
+    /// M2（等价表示）：所有面 `face.reversed` 取反，同时把每条环真正反向
+    /// （`loop.trims` 倒序 + 每条 `Trim.reversed` 取反）——实体几何与定向不变。
+    ///
+    /// 注意：只把 `loop.trims` 倒序而不翻转 `Trim.reversed` 会破坏环的端点衔接
+    /// （`validate()` 会报 `loop.not-closed`），在本数据模型里**不是**等价表示；
+    /// 真正等价的是「环遍历方向 × `Face.reversed` 同时取反」，即 ON_Brep
+    /// `m_bRev` 与 `m_bRev3d` 同步翻转。规则必须对这种表示不敏感。
+    #[test]
+    fn m2_equivalent_representation_still_passes() {
+        let mut brep = closed_box_brep();
+        for face in &mut brep.faces {
+            face.reversed = !face.reversed;
+            for loop_index in &face.loops {
+                let loop_ = &mut brep.loops[*loop_index];
+                loop_.trims.reverse();
+                for trim_index in &loop_.trims {
+                    brep.trims[*trim_index].reversed = !brep.trims[*trim_index].reversed;
+                }
+            }
+        }
+        brep.validate()
+            .expect("face.reversed × 环方向同时取反的等价表示必须通过");
     }
 
     #[test]
