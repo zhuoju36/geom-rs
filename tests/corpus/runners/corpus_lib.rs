@@ -366,6 +366,14 @@ pub struct Case {
     pub op: String,
     pub params: Value,
     pub reference: Value,
+    /// 顶层 `expect`：**实现自产**的期望值（不是外部真值）。
+    ///
+    /// 与 `reference.values` 分开存放，是因为 `reference.kind` 是对外声明的
+    /// 真值来源（`occt` / `analytic` / …）。曾把 NURBS 拟合误差这类由我们自己的
+    /// 实现产出的指标塞进 `reference.values`，于是 `fit_max_error@max` 等于
+    /// `params.fit_tolerance` —— 用自家阈值当外部真值断言自己（F-1）。
+    /// 现在 provenance 不同的值各归各位，比较逻辑与容差完全相同。
+    pub expect: Option<Value>,
     pub tolerance: Tolerance,
     pub tags: Vec<String>,
     pub notes: String,
@@ -392,6 +400,7 @@ impl Case {
             .ok_or_else(|| format!("{id}: 缺少 op"))?
             .to_string();
         let params = value.get("params").cloned().unwrap_or(Value::Null);
+        let expect = value.get("expect").cloned();
         let reference = value
             .get("reference")
             .cloned()
@@ -433,6 +442,7 @@ impl Case {
             op,
             params,
             reference,
+            expect,
             tolerance,
             tags,
             notes,
@@ -1810,7 +1820,16 @@ fn run_case(case: &Case) -> CaseResult {
                 }
             } else {
                 let values = case.reference.get("values").cloned().unwrap_or(Value::Null);
-                let (mismatches, max_error) = compare_values(&values, &actual, case.tolerance);
+                let (mut mismatches, mut max_error) =
+                    compare_values(&values, &actual, case.tolerance);
+                // 顶层 `expect` 是**实现自产**的期望（非外部真值），比较口径与容差相同，
+                // 只是 provenance 分开记录（见 `Case::expect` 的文档）。
+                if let Some(expect) = &case.expect {
+                    let (expect_mismatches, expect_error) =
+                        compare_values(expect, &actual, case.tolerance);
+                    mismatches.extend(expect_mismatches);
+                    max_error = max_error.max(expect_error);
+                }
                 let status = if mismatches.is_empty() {
                     Status::Pass
                 } else {
@@ -4559,6 +4578,7 @@ mod unit_tests {
     #[test]
     fn error_kind_fails_when_mismatches_are_non_empty() {
         let case = Case {
+            expect: None,
             id: "unit.error_extra_mismatch".into(),
             feature: "pipe".into(),
             op: "pipe_curve".into(),

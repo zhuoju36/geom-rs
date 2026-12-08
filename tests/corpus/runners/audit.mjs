@@ -77,6 +77,22 @@ for (const file of caseFiles) {
   byId.set(id, doc)
   cases.push(doc)
   featureCounts.set(feature, (featureCounts.get(feature) ?? 0) + 1)
+  // 顶层 `expect`：实现自产的期望值，与 `reference`（外部真值）分开记录。
+  // 结构上要求是对象，且键不得与 reference.values 重叠——重叠会让"这个值到底是
+  // 外部真值还是我们自己的预期"重新变模糊（F-1 就是 fit_max_error 被塞进 occt 参考）。
+  if (doc.expect !== undefined) {
+    if (typeof doc.expect !== 'object' || doc.expect === null || Array.isArray(doc.expect)) {
+      fail(`${id}: expect 必须是对象（实现自产期望值），实际 ${JSON.stringify(doc.expect)}`)
+    } else {
+      const refValues = doc.reference?.values ?? {}
+      for (const key of Object.keys(doc.expect)) {
+        if (Object.prototype.hasOwnProperty.call(refValues, key)) {
+          fail(`${id}: expect.${key} 与 reference.values 重名（会模糊 provenance）`)
+        }
+      }
+    }
+  }
+
   const ref = doc.reference ?? {}
   const kind = ref.kind
   if (!VALID_KINDS.has(kind)) fail(`${id}: reference.kind=${JSON.stringify(kind)} 非法`)

@@ -139,6 +139,14 @@ cargo run -p geom-adv --example corpus_runner -- --mode full
     同时要求 `reference.kind:"na"` 并对其几何参数做可解析性检查（避免坏参数
     长期潜伏）。M6.1 的 miter pipe 与非平面曲面盖 API 已可用，对应 pending
     已改为解析参考的通过算例。
+- 顶层 `expect`（可选）：**实现自产**的期望值，与 `reference` 分开记录。
+  `reference.kind` 是对外声明的**真值来源**（`occt` / `analytic` / …），而 NURBS 拟合
+  误差（`fit_max_error` / `fit_failures` / `nurbs_edges`）这类指标是我们自己的实现
+  产出的，不属于任何外部真值。曾经它们被塞进 `reference.values`，于是
+  `fit_max_error@max` 恰好等于 `params.fit_tolerance` —— **拿自家阈值当外部真值去
+  断言自己**（审核报告 F-1）。现在 provenance 不同的值各归各位：比较口径与容差完全
+  相同，但 `expect` 的键不允许与 `reference.values` 重名（`audit.mjs` 会 FAIL）。
+  目前只有 `boolean.box_cylinder_intersection_nurbs_fit_01` 用到它。
 - 指标名与 runner 的 `op` 对应；数值/点按容差比较，布尔/字符串精确比较。
   单边界参考用 `@min` / `@max` 后缀（如 `"boundary_edges@min": 1`）。
   拓扑契约（`valid`/`naked_edges`/`non_manifold_edges`/`face_count`）与
