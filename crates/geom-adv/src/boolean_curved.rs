@@ -773,6 +773,8 @@ struct AnalysisFace {
     orientation: f64,
     /// `u` 方向几何周期（周期曲面才有；plane 为 `None`）。
     period_u: Option<f64>,
+    /// `v` 方向几何周期（双周期曲面才有，例如单张 `Surface::Torus`）。
+    period_v: Option<f64>,
     /// 输入外环的 UV 多边形（闭合，不重复首点）。
     loop_uv: Vec<Uv>,
     /// `loop_uv` 的复用查询索引（包围盒 + 边表 + v 分箱），建一次供
@@ -958,11 +960,25 @@ impl Analysis {
             let samples = surface_loop_samples(brep, face);
             let mut projector = Projector::new_with_points(surface.clone(), &samples)?;
             let period_u = projector.period_u();
+            // 双周期曲面（单张 `Surface::Torus` 归一化出的 NURBS）的 v 方向
+            // 也能回绕：平面图节点必须按 (u_turn, v_turn) 同时分放置，否则
+            // 参数矩形四个角在 3D 上重合、被焊成同一节点，环面追踪出伪区域。
+            let period_v = surface
+                .periodic()
+                .1
+                .then(|| brep.face_natural_domain(index))
+                .flatten()
+                .filter(|domain| domain.is_valid())
+                .map(|domain| domain.v_span())
+                .filter(|span| span.is_finite() && *span > 0.0);
             let natural_domain = brep
                 .face_natural_domain(index)
                 .filter(|domain| domain.is_valid());
             let u_hint = natural_domain
                 .map(|domain| domain.u)
+                .unwrap_or([f64::NEG_INFINITY, f64::INFINITY]);
+            let v_hint = natural_domain
+                .map(|domain| domain.v)
                 .unwrap_or([f64::NEG_INFINITY, f64::INFINITY]);
             let (mut usages, loop_uv, mut bbox_points) = self.build_face_loop(
                 brep,
@@ -972,6 +988,7 @@ impl Analysis {
                 &edge_sources,
                 &mut projector,
                 u_hint,
+                v_hint,
             )?;
             let mut holes_uv: Vec<Vec<Uv>> = Vec::with_capacity(inner_loops.len());
             for inner_loop in inner_loops {
@@ -983,6 +1000,7 @@ impl Analysis {
                     &edge_sources,
                     &mut projector,
                     u_hint,
+                    v_hint,
                 )?;
                 let inner_area = signed_area(&inner_uv);
                 if inner_area >= 0.0 {
@@ -1103,6 +1121,7 @@ impl Analysis {
                 surface,
                 orientation,
                 period_u,
+                period_v,
                 loop_uv,
                 loop_index: face_loop_index,
                 holes_uv,
@@ -1209,6 +1228,7 @@ impl Analysis {
         edge_sources: &[usize],
         projector: &mut Projector,
         u_range: [f64; 2],
+        v_range: [f64; 2],
     ) -> AdvResult<(Vec<Usage>, Vec<Uv>, Vec<Point3>)> {
         let loop_ = brep.loops.get(loop_index).ok_or_else(|| {
             AdvError::new(
@@ -1217,6 +1237,16 @@ impl Analysis {
             )
         })?;
         let period = projector.period_u();
+        // v 方向周期（双周期曲面的第二接缝）。`period_u` 只覆盖 u 周期；
+        // `Surface::Torus` 归一化出的 NURBS 在 u/v 两个方向都闭合，环里会出现
+        // 两条 v 接缝（同一管圆 edge 用两次）。不做 v 展开时第二条接缝会被
+        // 投影回 v=0，UV 环自交/退化，整张环面被切成多个伪面域。
+        let period_v = if projector.surface().periodic().1 {
+            let span = v_range[1] - v_range[0];
+            (span.is_finite() && span > 0.0).then_some(span)
+        } else {
+            None
+        };
         let mut usages: Vec<Usage> = Vec::with_capacity(loop_.trims.len());
         let mut polygon: Vec<Uv> = Vec::new();
         let mut bbox_points: Vec<Point3> = Vec::new();
@@ -1298,6 +1328,17 @@ impl Analysis {
                                 uv[0] = target;
                             }
                         }
+                    }
+                }
+                if let Some(span) = period_v {
+                    // 连续展开优先跟随本 trim 上一采样，trim 首点才回到上一条
+                    // trim 的末端（与 u 的口径一致）。
+                    let reference = uv_traversal
+                        .last()
+                        .map(|last: &Uv| last[1])
+                        .or_else(|| previous_end.map(|end| end[1]));
+                    if let Some(reference) = reference {
+                        uv[1] = unwrap_near(uv[1], reference, span);
                     }
                 }
                 first = false;
@@ -1595,6 +1636,14 @@ impl Analysis {
         // 每段 3D 中点同时投到两张面，UV 中点偏差超过 `uv_tolerance/10` 就
         // 二分，直到 UV 折线足够贴曲线（解析交线本来就密，不加密）。
         if curve.approximate {
+            // 投影残差上限 = 最粗弦长的一半（弦中点离曲面不会超过半个弦长）
+            // + 建模容差；只用于让交替投影起步不被严格残差拒绝，收敛判据仍
+            // 是 `chord_target/4`。
+            let max_chord = points
+                .windows(2)
+                .map(|pair| pair[0].distance_to(pair[1]))
+                .fold(0.0_f64, f64::max);
+            let projection_residual = (0.5 * max_chord + self.options.tolerance).max(1e-9);
             refine_cut_uv(
                 &self.faces[first_face].surface,
                 &self.faces[second_face].surface,
@@ -1605,6 +1654,7 @@ impl Analysis {
                 // 3D 弦高目标：交线折线直接决定面域边界（圆锥横切的圆盘面积
                 // 误差 ~ 弦高），取 chord_tolerance/4 使圆盘面积相对误差 ~3e-6。
                 self.options.chord_tolerance * 0.25,
+                projection_residual,
             )?;
         }
         let mut closed = curve.closed;
@@ -1646,6 +1696,14 @@ impl Analysis {
                 for index in 1..uvs.len() {
                     let previous = uvs[index - 1][0];
                     uvs[index][0] = unwrap_near(uvs[index][0], previous, period);
+                }
+            }
+            // 双周期曲面（单张圆环面）上的闭合交线可能沿 v 绕满一圈：不展开
+            // v 的话交线 UV 在 v=0/2π 之间来回跳，被切成互不相接的碎片。
+            if let Some(period) = self.faces[face_index].period_v {
+                for index in 1..uvs.len() {
+                    let previous = uvs[index - 1][1];
+                    uvs[index][1] = unwrap_near(uvs[index][1], previous, period);
                 }
             }
         }
@@ -2027,6 +2085,8 @@ impl Analysis {
                 if uv.len() < 2 || piece_degenerate(source, t0, t1, &uv, options) {
                     continue;
                 }
+                let mut uv = uv;
+                snap_piece_seam_uv(&mut uv, face, self.options.uv_tolerance * 10.0);
                 pieces.push(Piece {
                     source: usage.source,
                     t0,
@@ -2052,12 +2112,8 @@ impl Analysis {
                 if t1 - t0 <= 1e-12 {
                     continue;
                 }
-                let Some(uv) = align_piece_uv(
-                    collect_uv(&cut.uv[side], &source.params, t0, t1),
-                    face,
-                    options,
-                )?
-                else {
+                let raw_uv = collect_uv(&cut.uv[side], &source.params, t0, t1);
+                let Some(uv) = align_piece_uv(raw_uv, face, options)? else {
                     continue;
                 };
                 if uv.len() < 2 || piece_degenerate(source, t0, t1, &uv, options) {
@@ -2085,6 +2141,8 @@ impl Analysis {
                 if !other_ok {
                     continue;
                 }
+                let mut uv = uv;
+                snap_piece_seam_uv(&mut uv, face, self.options.uv_tolerance * 10.0);
                 pieces.push(Piece {
                     source: cut.source,
                     t0,
@@ -2193,19 +2251,55 @@ impl Analysis {
 /* ───────────────────────── 平面图追踪 ───────────────────────── */
 
 fn placement_of(uv: Uv, face: &AnalysisFace, options: &CurvedBooleanOptions) -> i64 {
-    let Some(period) = face.period_u else {
-        return 0;
+    let turn_along = |value: f64, range: [f64; 2], period: Option<f64>| -> i64 {
+        let Some(period) = period else {
+            return 0;
+        };
+        if period <= 0.0 {
+            return 0;
+        }
+        let turns = (value - range[0]) / period;
+        let tolerance = options.uv_tolerance / period;
+        let rounded = turns.round();
+        if (turns - rounded).abs() <= tolerance.max(1e-6) {
+            rounded as i64
+        } else {
+            0
+        }
     };
-    if period <= 0.0 {
-        return 0;
+    let u_turn = turn_along(uv[0], face.u_range, face.period_u);
+    let v_turn = turn_along(uv[1], face.v_range, face.period_v);
+    // 单 i64 编码两个方向的分支序号（只用于相等判定）：高 32 位 u、低 32 位 v。
+    ((u_turn & 0xffff_ffff) << 32) | (v_turn & 0xffff_ffff)
+}
+
+/// 把片段端点的 UV 贴到周期参数域的接缝上。
+///
+/// 数值 S-S 的收敛残差会让「理论上落在接缝上」的交线端点差出 1e-5 量级
+/// （实测圆环面 × 平面：端点 v = 2π − 4.3e-5）。节点放置序号按
+/// `round((v − v_min)/period)` 计算，4.3e-5 的偏差就会把接缝端点归到 v=0
+/// 分支、与另一分支的边界节点焊在一起，平面图退化成一个大环、追踪不出面域。
+fn snap_piece_seam_uv(uv: &mut [Uv], face: &AnalysisFace, tolerance: f64) {
+    let snap = |value: f64, range: [f64; 2]| -> f64 {
+        if (value - range[0]).abs() <= tolerance {
+            return range[0];
+        }
+        if (value - range[1]).abs() <= tolerance {
+            return range[1];
+        }
+        value
+    };
+    if uv.len() < 2 {
+        return;
     }
-    let turns = (uv[0] - face.u_range[0]) / period;
-    let tolerance = options.uv_tolerance / period;
-    let rounded = turns.round();
-    if (turns - rounded).abs() <= tolerance.max(1e-6) {
-        rounded as i64
-    } else {
-        0
+    let last = uv.len() - 1;
+    for index in [0, last] {
+        if face.period_u.is_some() {
+            uv[index][0] = snap(uv[index][0], face.u_range);
+        }
+        if face.period_v.is_some() {
+            uv[index][1] = snap(uv[index][1], face.v_range);
+        }
     }
 }
 
@@ -3739,6 +3833,12 @@ impl Projector {
 
     /// 质量属性入口：带面环采样点，给 cone/torus/revolution/extrusion 的通用
     /// 数值反解兜底提供有限参数域（无界方向由采样点包围盒反推）。
+    fn new_with_residual(surface: Surface, residual_tolerance: f64) -> AdvResult<Self> {
+        UvProjector::new_with_residual(surface, residual_tolerance)
+            .map(Self)
+            .map_err(to_adv)
+    }
+
     fn new_with_residual_and_points(
         surface: Surface,
         residual_tolerance: f64,
@@ -3759,6 +3859,10 @@ impl Projector {
 
     fn period_u(&self) -> Option<f64> {
         self.0.period_u()
+    }
+
+    fn period_v(&self) -> Option<f64> {
+        self.0.period_v()
     }
 
     fn domain(&self) -> Option<([f64; 2], [f64; 2])> {
@@ -4818,6 +4922,7 @@ fn refine_cut_uv(
     uv_second: &mut Vec<Uv>,
     uv_target: f64,
     chord_target: f64,
+    projection_residual: f64,
 ) -> AdvResult<()> {
     if points.len() < 2 || !uv_target.is_finite() || uv_target <= 0.0 {
         return Ok(());
@@ -4825,8 +4930,11 @@ fn refine_cut_uv(
     if !chord_target.is_finite() || chord_target <= 0.0 {
         return Ok(());
     }
-    let mut first = Projector::new(first_surface.clone())?;
-    let mut second = Projector::new(second_surface.clone())?;
+    // 反解允许的 3D 残差要覆盖「弦中点离曲面半个弦高」：否则交替投影第一步
+    // 就被严格残差拒绝，`intersection_midpoint` 恒返回 None，3D 弦高加密被
+    // 静默跳过（实测平面×圆锥的数值交线只剩 60 点，接缝交点事件漏掉）。
+    let mut first = Projector::new_with_residual(first_surface.clone(), projection_residual)?;
+    let mut second = Projector::new_with_residual(second_surface.clone(), projection_residual)?;
     let first_period = first.period_u();
     let second_period = second.period_u();
     let mut output: Vec<(Point3, Uv, Uv)> = Vec::with_capacity(points.len() * 2);
@@ -6265,6 +6373,9 @@ fn measure_loop_polygon(
         .map(|domain| domain.u)
         .or_else(|| projector.domain().map(|(u, _)| u));
     let mut seam_first_u: HashMap<usize, f64> = HashMap::new();
+    // 双周期曲面（整张圆环面）的 v 方向也要连续展开：否则接缝两侧的管圆
+    // 都被投影到 v=0，UV 环退化成一条线、质量属性算不出体积。
+    let period_v = projector.period_v();
     for trim_index in &loop_.trims {
         let trim = brep
             .trims
@@ -6324,6 +6435,9 @@ fn measure_loop_polygon(
                 if let Some(period) = projector.period_u() {
                     uv[0] = unwrap_near(uv[0], last[0], period);
                 }
+                if let Some(period) = period_v {
+                    uv[1] = unwrap_near(uv[1], last[1], period);
+                }
             } else if let (Some(previous), Some(period)) = (previous_end, projector.period_u()) {
                 uv[0] = unwrap_near(uv[0], previous[0], period);
                 if point_index == 0 {
@@ -6334,6 +6448,11 @@ fn measure_loop_polygon(
                             uv[0] = target;
                         }
                     }
+                }
+            }
+            if let (Some(period), Some(previous)) = (period_v, previous_end) {
+                if chain.is_empty() {
+                    uv[1] = unwrap_near(uv[1], previous[1], period);
                 }
             }
             chain.push(uv);

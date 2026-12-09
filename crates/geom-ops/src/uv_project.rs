@@ -38,6 +38,9 @@ pub struct UvProjector {
     domain: Option<([f64; 2], [f64; 2])>,
     period_u: Option<f64>,
     u_origin: Option<f64>,
+    /// `v` 方向周期（双周期曲面，如整张圆环面归一化出的 NURBS）。
+    period_v: Option<f64>,
+    v_origin: Option<f64>,
     last: Option<Uv>,
     /// NURBS / 数值反解允许的 3D 残差（`None` = 严格 1e-9·scale）。
     residual_tolerance: Option<f64>,
@@ -52,11 +55,15 @@ impl UvProjector {
         let domain = surface.natural_domain();
         let period_u = detect_period_u(&surface, domain)?;
         let u_origin = domain.map(|(u, _)| u[0]);
+        let period_v = detect_period_v(&surface, domain)?;
+        let v_origin = domain.map(|(_, v)| v[0]);
         Ok(Self {
             surface,
             domain,
             period_u,
             u_origin,
+            period_v,
+            v_origin,
             last: None,
             residual_tolerance: None,
             numeric_points: Vec::new(),
@@ -115,6 +122,11 @@ impl UvProjector {
         self.period_u
     }
 
+    /// `v` 方向的周期（双周期曲面才有）；否则 `None`。
+    pub fn period_v(&self) -> Option<f64> {
+        self.period_v
+    }
+
     /// 被反解的曲面。
     pub fn surface(&self) -> &Surface {
         &self.surface
@@ -167,6 +179,8 @@ impl UvProjector {
                     domain,
                     period_u: self.period_u,
                     u_origin: self.u_origin.unwrap_or(0.0),
+                    period_v: self.period_v,
+                    v_origin: self.v_origin.unwrap_or(0.0),
                 };
                 nurbs_uv(
                     &self.surface,
@@ -258,6 +272,38 @@ pub(crate) fn detect_period_u(
     Ok(Some(u[1] - u[0]))
 }
 
+/// `v` 方向的几何周期：双周期曲面（整张圆环面归一化出的 NURBS）才有。
+///
+/// 判据与 [`detect_period_u`] 相同：`periodic().1` 为真且 v 域有限时取域跨度；
+/// NURBS 几何闭合但未标 periodic_v 时，用域两端 5 个采样点对拍兜底。
+pub(crate) fn detect_period_v(
+    surface: &Surface,
+    domain: Option<([f64; 2], [f64; 2])>,
+) -> OpsResult<Option<f64>> {
+    let (_, periodic) = surface.periodic();
+    let Some((u, v)) = domain else {
+        return Ok(None);
+    };
+    if !v[0].is_finite() || !v[1].is_finite() || v[1] <= v[0] {
+        return Ok(None);
+    }
+    if periodic {
+        return Ok(Some(v[1] - v[0]));
+    }
+    if !matches!(surface, Surface::Nurbs(_)) {
+        return Ok(None);
+    }
+    for fraction in [0.0, 0.25, 0.5, 0.75, 1.0] {
+        let u_value = u[0] + (u[1] - u[0]) * fraction;
+        let left = evaluate_surface(surface, u_value, v[0])?;
+        let right = evaluate_surface(surface, u_value, v[1])?;
+        if left.distance_to(right) > 1e-7 {
+            return Ok(None);
+        }
+    }
+    Ok(Some(v[1] - v[0]))
+}
+
 /// 平面上的 `(u, v)`：解 `x_axis` / `y_axis` 的 2×2 正规方程（轴未必正交）。
 pub fn plane_uv(plane: &PlaneSurface, point: Point3) -> Uv {
     let direction = point - plane.origin;
@@ -322,6 +368,8 @@ struct NurbsFrame {
     domain: ([f64; 2], [f64; 2]),
     period_u: Option<f64>,
     u_origin: f64,
+    period_v: Option<f64>,
+    v_origin: f64,
 }
 
 fn nurbs_uv(
@@ -389,6 +437,8 @@ fn nurbs_newton(
         domain: (u_domain, v_domain),
         period_u,
         u_origin,
+        period_v,
+        v_origin,
     } = frame;
     let scale = ((u_domain[1] - u_domain[0])
         .abs()
@@ -403,6 +453,9 @@ fn nurbs_newton(
     if let Some(period) = period_u {
         uv[0] = wrap_period(uv[0], u_origin, period);
     }
+    if let Some(period) = period_v {
+        uv[1] = wrap_period(uv[1], v_origin, period);
+    }
     // 收敛判据只决定"可以接受"，不决定"停止迭代"：若一达到容差就返回，返回的
     // 参数带着一个与容差同量级的系统偏差（实测质量属性路径残差 1e-5 时锥面
     // 底圆点的 v 偏 1.9e-6，体积相对误差 1.6e-6，超过验收 1e-6）。接近收敛后
@@ -413,7 +466,9 @@ fn nurbs_newton(
         let residual = partials.point - point;
         if residual.length() <= residual_tolerance {
             if polish_steps >= 2 {
-                return Ok(finalize_nurbs_uv(uv, period_u, u_origin));
+                return Ok(finalize_nurbs_uv(
+                    uv, period_u, u_origin, period_v, v_origin,
+                ));
             }
             polish_steps += 1;
         }
@@ -467,14 +522,19 @@ fn nurbs_newton(
             Some(period) => next[0] = wrap_period(next[0], u_origin, period),
             None => next[0] = next[0].clamp(u_domain[0], u_domain[1]),
         }
-        next[1] = next[1].clamp(v_domain[0], v_domain[1]);
+        match period_v {
+            // 双周期曲面（整张圆环面）：v 与 u 同理按周期回绕，否则接缝点会被
+            // 夹在 v=0、残差停在弦高量级（实测 3.1e-3）。
+            Some(period) => next[1] = wrap_period(next[1], v_origin, period),
+            None => next[1] = next[1].clamp(v_domain[0], v_domain[1]),
+        }
         let movement = (next[0] - uv[0]).abs() + (next[1] - uv[1]).abs();
         uv = next;
         if movement <= 1e-15 * scale {
             break;
         }
     }
-    let uv = finalize_nurbs_uv(uv, period_u, u_origin);
+    let uv = finalize_nurbs_uv(uv, period_u, u_origin, period_v, v_origin);
     let residual = evaluate_surface(surface, uv[0], uv[1])?.distance_to(point);
     if residual > residual_tolerance * 100.0 {
         return Err(OpsError::new(
@@ -486,11 +546,21 @@ fn nurbs_newton(
 }
 
 /// 收敛后的 u 回绕到 `[u_origin, u_origin + period)`；非周期原样返回。
-fn finalize_nurbs_uv(uv: Uv, period_u: Option<f64>, u_origin: f64) -> Uv {
-    match period_u {
-        Some(period) => [wrap_period(uv[0], u_origin, period), uv[1]],
-        None => uv,
+fn finalize_nurbs_uv(
+    uv: Uv,
+    period_u: Option<f64>,
+    u_origin: f64,
+    period_v: Option<f64>,
+    v_origin: f64,
+) -> Uv {
+    let mut uv = uv;
+    if let Some(period) = period_u {
+        uv[0] = wrap_period(uv[0], u_origin, period);
     }
+    if let Some(period) = period_v {
+        uv[1] = wrap_period(uv[1], v_origin, period);
+    }
+    uv
 }
 
 /// 把 `value` 平移到离 `reference` 最近的等价角（相差 `period` 的整数倍）。

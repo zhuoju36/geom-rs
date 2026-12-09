@@ -1823,3 +1823,154 @@ fn non_strict_mode_allows_naked_edges_with_warning() {
         .iter()
         .any(|warning| warning.contains("非严格模式")));
 }
+
+/* ───────── G-3e：解析 cylinder/cone/torus 构造器 × box 布尔 ───────── */
+
+/// G-3e 构造器产物必须能直接进 `boolean_curved`，且质量属性与 `geom_ops`
+/// 的 measure 一致（trimmed_solid_* vs solid_*，相对 1e-6）。
+#[test]
+fn analytic_constructor_measures_agree_with_geom_ops() {
+    let cylinder =
+        geom_ops::cylinder_solid(Point3::ORIGIN, Vec3::Z, Vec3::X, 1.0, 3.0).expect("解析圆柱");
+    let cone = geom_ops::cone_solid(Point3::ORIGIN, Vec3::Z, Vec3::X, 1.0, 3.0).expect("解析圆锥");
+    let torus =
+        geom_ops::torus_solid(Point3::ORIGIN, Vec3::Z, Vec3::X, 1.5, 0.5).expect("解析圆环");
+    for (label, brep, expected_volume, expected_area) in [
+        ("cylinder", &cylinder, 3.0 * PI, 8.0 * PI),
+        ("cone", &cone, PI, PI * (1.0 + 10.0_f64.sqrt())),
+        (
+            "torus",
+            &torus,
+            2.0 * PI * PI * 1.5 * 0.25,
+            4.0 * PI * PI * 1.5 * 0.5,
+        ),
+    ] {
+        assert_watertight_solid(brep);
+        let adv_volume = trimmed_solid_volume(brep, 1e-9).expect("adv 体积");
+        let ops_volume = geom_ops::solid_volume(brep, 1e-9).expect("ops 体积");
+        assert_relative(
+            adv_volume,
+            expected_volume,
+            1e-6,
+            &format!("{label} adv 体积解析值"),
+        );
+        assert_relative(
+            ops_volume,
+            adv_volume,
+            1e-6,
+            &format!("{label} adv/ops 体积一致"),
+        );
+        let adv_area = trimmed_solid_area(brep, 1e-9).expect("adv 面积");
+        let ops_area = geom_ops::solid_area(brep, 1e-9).expect("ops 面积");
+        assert_relative(
+            adv_area,
+            expected_area,
+            1e-6,
+            &format!("{label} adv 面积解析值"),
+        );
+        assert_relative(
+            ops_area,
+            adv_area,
+            1e-6,
+            &format!("{label} adv/ops 面积一致"),
+        );
+    }
+}
+
+/// 验收 4a：cylinder(r=1,h=3) × box[-2,-2,-2]..[0,2,5]。
+///
+/// 交集体积 = 圆柱被 x≤0 切掉的一半 = 3π/2；并 = 56 + 3π/2。
+#[test]
+fn analytic_cylinder_constructor_union_with_box_matches_analytic() {
+    let cylinder =
+        geom_ops::cylinder_solid(Point3::ORIGIN, Vec3::Z, Vec3::X, 1.0, 3.0).expect("解析圆柱");
+    let boxb = box_brep(Point3::new(-2.0, -2.0, -2.0), Point3::new(0.0, 2.0, 5.0));
+    let options = CurvedBooleanOptions::default();
+
+    let intersection = intersection_curved(&boxb, &cylinder, &options).expect("盒-解析圆柱交集");
+    assert_watertight(&intersection);
+    // 非验收项：adv 对布尔输出的质量问题按 `options.tolerance` 采样，圆柱
+    // 交集体积实测相对差 2.1e-6；验收 4a 只要求并集 ≤1e-6。
+    assert_relative(
+        intersection.report.volume,
+        1.5 * PI,
+        1e-5,
+        "盒-解析圆柱交集体积 3π/2",
+    );
+
+    let union = union_curved(&boxb, &cylinder, &options).expect("盒-解析圆柱并集");
+    assert_watertight(&union);
+    assert_relative(
+        union.report.volume,
+        56.0 + 1.5 * PI,
+        1e-6,
+        "盒-解析圆柱并集体积 56+3π/2",
+    );
+}
+
+/// 验收 4b：cone(r=1,h=3) × box[-2,-2,1.5]..[2,2,4]。
+///
+/// 盒子只罩住圆锥顶点一侧：交 = π/8，box 体积 = 40，并 = 40 + 7π/8。
+#[test]
+fn analytic_cone_constructor_boolean_with_box_matches_analytic() {
+    let cone = geom_ops::cone_solid(Point3::ORIGIN, Vec3::Z, Vec3::X, 1.0, 3.0).expect("解析圆锥");
+    let boxb = box_brep(Point3::new(-2.0, -2.0, 1.5), Point3::new(2.0, 2.0, 4.0));
+    let options = CurvedBooleanOptions::default();
+
+    let intersection = intersection_curved(&boxb, &cone, &options).expect("盒-解析圆锥交集");
+    assert_watertight(&intersection);
+    assert_relative(
+        intersection.report.volume,
+        PI / 8.0,
+        1e-5,
+        "盒-解析圆锥交集体积 π/8",
+    );
+
+    let union = union_curved(&boxb, &cone, &options).expect("盒-解析圆锥并集");
+    assert_watertight(&union);
+    assert_relative(
+        union.report.volume,
+        40.0 + 7.0 * PI / 8.0,
+        1e-5,
+        "盒-解析圆锥并集体积 40+7π/8",
+    );
+}
+
+/// 验收 4c（**未达成**）：torus(R=1.5,r=0.5) × box[-3,-3,-1]..[3,-1.4,1]。
+///
+/// 现状：单张 `Surface::Torus` 面的交线沿 v 绕满一周，`boolean_curved` 的
+/// 平面图追踪仍装配不出水密壳（`boolean.curved-non-manifold`）；详见
+/// `audit-reports/g3e-fix-log.md`。保留测试作为回归锚点，实现修复后去掉
+/// `#[ignore]`。
+///
+/// 交集体积由柱坐标积分给出（y ≤ −1.4 的圆管部分）：
+/// `V = ∫_{1.4}^{2} ρ·(π − 2asin(1.4/ρ))·2√(r²−(ρ−R0)²) dρ = 0.884381451…`，
+/// 并 = 19.2 + 2π²Rr² − 交。
+#[test]
+#[ignore = "G-3e 未达成：boolean_curved 对单张 Surface::Torus 的 v 向绕满交线仍装配不出水密壳"]
+fn analytic_torus_constructor_boolean_with_box_matches_analytic() {
+    let torus =
+        geom_ops::torus_solid(Point3::ORIGIN, Vec3::Z, Vec3::X, 1.5, 0.5).expect("解析圆环");
+    let boxb = box_brep(Point3::new(-3.0, -3.0, -1.0), Point3::new(3.0, -1.4, 1.0));
+    let options = CurvedBooleanOptions::default();
+    let expected_intersection = 0.884_381_451_f64;
+    let torus_volume = 2.0 * PI * PI * 1.5 * 0.25;
+
+    let intersection = intersection_curved(&boxb, &torus, &options).expect("盒-解析圆环交集");
+    assert_watertight(&intersection);
+    assert_relative(
+        intersection.report.volume,
+        expected_intersection,
+        1e-4,
+        "盒-解析圆环交集体积 0.884381451",
+    );
+
+    let union = union_curved(&boxb, &torus, &options).expect("盒-解析圆环并集");
+    assert_watertight(&union);
+    assert_relative(
+        union.report.volume,
+        19.2 + torus_volume - expected_intersection,
+        1e-4,
+        "盒-解析圆环并集体积 25.717821850",
+    );
+}

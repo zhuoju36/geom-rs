@@ -40,7 +40,10 @@ use geom_core::curve::{
     ArcCurve, Curve, EllipseCurve, LineCurve, NurbsCurve, PolyCurve, PolylineCurve,
 };
 use geom_core::math::{Point3, Vec3};
-use geom_core::surface::{ExtrusionSurface, NurbsSurface, PlaneSurface, RevolutionSurface};
+use geom_core::surface::{
+    ConeSurface, CylinderSurface, ExtrusionSurface, NurbsSurface, PlaneSurface, RevolutionSurface,
+    TorusSurface,
+};
 use geom_core::Surface;
 use geom_nurbs::{
     adaptive_polyline, any_domain, evaluate_any, evaluate_surface, surface_derivatives, to_nurbs,
@@ -56,6 +59,14 @@ use crate::uv::{distance, segment_cross, signed_area, Uv};
 
 /// 构造算子使用的全局建模容差（与 `Brep::default()` 一致）。
 pub const CONSTRUCT_TOLERANCE: f64 = 1e-6;
+
+/// 解析二次曲面实体（cylinder/cone/torus）的 Brep 容差。
+///
+/// 比 [`CONSTRUCT_TOLERANCE`] 更紧：`geom_adv` 的质量属性按
+/// `tolerance × 10` 采样 3D 弦高，1e-6 容差会让端盖圆盘面积/体积相对差达到
+/// 1.5e-6~2.1e-6（超过「adv 与 ops 一致 ≤1e-6」的验收线）；1e-8 时实测
+/// 3.3e-8。几何本身是解析精确的，收紧容差不会引入矛盾。
+pub const ANALYTIC_SOLID_TOLERANCE: f64 = 1e-8;
 
 /* ───────────────────────── 公共选项/报告 ───────────────────────── */
 
@@ -90,7 +101,14 @@ pub(crate) struct Builder {
 
 impl Builder {
     pub(crate) fn new() -> Self {
-        let mut brep = Brep::new(CONSTRUCT_TOLERANCE);
+        Self::with_tolerance(CONSTRUCT_TOLERANCE)
+    }
+
+    /// 指定 Brep/顶点/边/trim 容差的构造器。解析实体用更紧的容差，使
+    /// `geom_adv::trimmed_solid_*` 的 3D 弦高采样（`tolerance × 10`）足够密，
+    /// 与 `geom_ops::solid_*` 的相对差达到 1e-6 以内。
+    pub(crate) fn with_tolerance(tolerance: f64) -> Self {
+        let mut brep = Brep::new(tolerance);
         brep.flags.topology_complete = true;
         Self { brep }
     }
@@ -1586,6 +1604,395 @@ fn build_loft(sections: &[Curve], options: &LoftOptions, solid: bool) -> OpsResu
         validate_constructed(&brep, "loft")?;
         Ok(brep)
     }
+}
+
+/* ───────────────────────── 解析二次曲面实体 ───────────────────────── */
+
+/// 解析构造器的公共轴基：单位化 `axis`，并把 `x_axis` 对 `axis` 正交化。
+///
+/// 返回 `(axis, x_axis)`，两者单位正交；`y_axis = axis × x_axis` 由曲面参数化
+/// 内部推导，不需要显式保存。三个错误码分别用于起点、轴、参考轴，保持与
+/// extrude/revolve 一致的可读错误风格。
+fn analytic_axes(
+    origin: Point3,
+    axis: Vec3,
+    x_axis: Vec3,
+    origin_code: &'static str,
+    axis_code: &'static str,
+    x_axis_code: &'static str,
+) -> OpsResult<(Vec3, Vec3)> {
+    if !origin.is_finite() {
+        return Err(OpsError::new(origin_code, "起点/中心坐标必须是有限数"));
+    }
+    if !axis.is_finite() {
+        return Err(OpsError::new(axis_code, "轴方向分量必须是有限数"));
+    }
+    let axis = axis
+        .normalized()
+        .ok_or_else(|| OpsError::new(axis_code, "轴方向不能是零向量"))?;
+    if !x_axis.is_finite() {
+        return Err(OpsError::new(x_axis_code, "参考轴分量必须是有限数"));
+    }
+    let hint = x_axis
+        .normalized()
+        .ok_or_else(|| OpsError::new(x_axis_code, "参考轴不能是零向量"))?;
+    let y_axis = axis.cross(hint).normalized().ok_or_else(|| {
+        OpsError::new(
+            x_axis_code,
+            "参考轴与轴方向平行（叉积退化），无法构造正交参数基",
+        )
+    })?;
+    let x_axis = y_axis
+        .cross(axis)
+        .normalized()
+        .ok_or_else(|| OpsError::new(x_axis_code, "参考轴正交化后退化"))?;
+    Ok((axis, x_axis))
+}
+
+/// 正参数校验（半径/高度/环半径等必须有限且大于 0）。
+fn positive_parameter(value: f64, code: &'static str) -> OpsResult<()> {
+    if !value.is_finite() {
+        return Err(OpsError::new(
+            code,
+            format!("参数必须是有限数，实际为 {value}"),
+        ));
+    }
+    if value <= 0.0 {
+        return Err(OpsError::new(
+            code,
+            format!("参数必须大于 0，实际为 {value}"),
+        ));
+    }
+    Ok(())
+}
+
+/// 解析圆柱实体：`Surface::Cylinder` 侧面 + 上/下两个平面端盖。
+///
+/// - `origin` 为**底面圆心**，`axis` 为底面指向顶面的轴（内部单位化），
+///   `x_axis` 为 u=0 的参考径向（对 `axis` 正交化）；
+/// - `radius` 为圆柱半径，`height` 为轴向高度，均必须 > 0；
+/// - 拓扑与 `geom-adv` 的 `analytic_cylinder_brep` 完全同构：侧面 4 条 trim
+///   （底圆正、seam 正、顶圆反、seam 反）+ 两张单环平面端盖，闭合壳
+///   `shells=[side, bottom_cap, top_cap]`，每条 edge 恰好两条 trim 且一正一反。
+pub fn cylinder_solid(
+    origin: Point3,
+    axis: Vec3,
+    x_axis: Vec3,
+    radius: f64,
+    height: f64,
+) -> OpsResult<Brep> {
+    let (axis, x_axis) = analytic_axes(
+        origin,
+        axis,
+        x_axis,
+        "cylinder.origin",
+        "cylinder.axis",
+        "cylinder.x-axis",
+    )?;
+    positive_parameter(radius, "cylinder.radius")?;
+    positive_parameter(height, "cylinder.height")?;
+
+    let top = origin + axis * height;
+    let base_point = origin + x_axis * radius;
+    let top_point = top + x_axis * radius;
+    let tolerance = ANALYTIC_SOLID_TOLERANCE;
+    let mut builder = Builder::with_tolerance(ANALYTIC_SOLID_TOLERANCE);
+
+    let surface = builder.add_surface(Surface::Cylinder(CylinderSurface {
+        origin,
+        axis,
+        x_axis,
+        radius,
+    }));
+    // 底圆（u: 0→2π）与顶圆（u: 2π→0，与侧面环方向一致），两者都是闭合边：
+    // 起止顶点为同一个 seam 顶点。
+    let bottom_circle_curve = builder.add_curve(Curve::Arc(ArcCurve {
+        reversed: false,
+        center: origin,
+        radius,
+        normal: axis,
+        x_axis,
+        start_angle: 0.0,
+        end_angle: TAU,
+    }));
+    let top_circle_curve = builder.add_curve(Curve::Arc(ArcCurve {
+        reversed: false,
+        center: top,
+        radius,
+        normal: axis,
+        x_axis,
+        start_angle: 0.0,
+        end_angle: TAU,
+    }));
+    let seam_curve = builder.add_curve(Curve::Line(LineCurve {
+        reversed: false,
+        start: base_point,
+        end: top_point,
+    }));
+    let v_base = builder.add_vertex(base_point);
+    let v_top = builder.add_vertex(top_point);
+    let bottom_edge = builder.add_edge(bottom_circle_curve, v_base, v_base);
+    let top_edge = builder.add_edge(top_circle_curve, v_top, v_top);
+    let seam_edge = builder.add_edge(seam_curve, v_base, v_top);
+
+    // 环：底圆（u 0→2π）→ seam（v 0→h）→ 顶圆（u 2π→0）→ seam（v h→0）。
+    // 参数平面里是规范矩形（逆时针），`S_u × S_v` 即外法向。
+    let trim_bottom = builder.add_uv_trim([0.0, 0.0], [TAU, 0.0], bottom_edge, false);
+    let trim_seam_up = builder.add_uv_trim([TAU, 0.0], [TAU, height], seam_edge, false);
+    let trim_top = builder.add_uv_trim([TAU, height], [0.0, height], top_edge, true);
+    let trim_seam_down = builder.add_uv_trim([0.0, height], [0.0, 0.0], seam_edge, true);
+    let loop_index = builder.add_loop(
+        LoopKind::Outer,
+        vec![trim_bottom, trim_seam_up, trim_top, trim_seam_down],
+    );
+    let side = builder.add_face(surface, vec![loop_index]);
+    builder.set_natural_domain(side, NaturalDomain::new([0.0, TAU], [0.0, height]));
+
+    // 端盖：底面法向 -axis（`reversed=true`，与侧面的 trim_bottom 反向），
+    // 顶面法向 +axis（`reversed=false`，与侧面的 trim_top 反向）。
+    let bottom_plane = PlaneSurface {
+        origin,
+        normal: -axis,
+        x_axis,
+    };
+    let bottom_curve = builder.brep.curves[bottom_circle_curve].clone();
+    let bottom_cap = add_planar_cap(
+        &mut builder,
+        bottom_plane,
+        &bottom_curve,
+        bottom_edge,
+        bottom_circle_curve,
+        true,
+        tolerance,
+    )?;
+    let top_plane = PlaneSurface {
+        origin: top,
+        normal: axis,
+        x_axis,
+    };
+    let top_curve = builder.brep.curves[top_circle_curve].clone();
+    let top_cap = add_planar_cap(
+        &mut builder,
+        top_plane,
+        &top_curve,
+        top_edge,
+        top_circle_curve,
+        false,
+        tolerance,
+    )?;
+
+    let mut brep = builder.finish();
+    brep.shells.push(Shell {
+        faces: vec![side, bottom_cap, top_cap],
+        closed: true,
+    });
+    brep.flags.closed = true;
+    brep.flags.solid = true;
+    validate_solid(&brep, "cylinder")?;
+    Ok(brep)
+}
+
+/// 解析圆锥实体：`Surface::Cone` 侧面 + **底面**一个平面端盖（顶点不设面）。
+///
+/// - `origin` 为**底面圆心**，顶点在 `origin + axis * height`；`axis` 单位化，
+///   `x_axis` 对 `axis` 正交化；
+/// - `ConeSurface.axis` 按曲面定义取**顶点指向底面**（`-axis`），
+///   `half_angle = atan(base_radius / height)`，底圆处 `v = height`；
+/// - 顶点是参数化奇异点（`v = 0` 处底半径为 0），因此侧面环只有 3 条 trim：
+///   `u=2π` seam（顶点→底）、底圆（u 2π→0）、`u=0` seam（底→顶点）。
+///   两条 seam trim 复用同一条 edge 且方向相反；顶点处的环闭合由两条 seam
+///   的 3D 端点重合（都是顶点）满足，UV 上等价于漏掉 v=0 的退化底边（其
+///   Green 贡献恒为 0），面积/体积积分仍覆盖整个参数矩形。
+pub fn cone_solid(
+    origin: Point3,
+    axis: Vec3,
+    x_axis: Vec3,
+    base_radius: f64,
+    height: f64,
+) -> OpsResult<Brep> {
+    let (axis, x_axis) = analytic_axes(
+        origin,
+        axis,
+        x_axis,
+        "cone.origin",
+        "cone.axis",
+        "cone.x-axis",
+    )?;
+    positive_parameter(base_radius, "cone.base-radius")?;
+    positive_parameter(height, "cone.height")?;
+
+    let apex = origin + axis * height;
+    let base_point = origin + x_axis * base_radius;
+    // 圆锥面参数化：顶点 + axis*v + radial*(v*tanα)，v 从顶点向底面增大。
+    let half_angle = (base_radius / height).atan();
+    let cone_axis = -axis;
+    let tolerance = ANALYTIC_SOLID_TOLERANCE;
+    let mut builder = Builder::with_tolerance(ANALYTIC_SOLID_TOLERANCE);
+
+    let surface = builder.add_surface(Surface::Cone(ConeSurface {
+        apex,
+        axis: cone_axis,
+        x_axis,
+        half_angle,
+    }));
+    let base_circle_curve = builder.add_curve(Curve::Arc(ArcCurve {
+        reversed: false,
+        center: origin,
+        radius: base_radius,
+        normal: axis,
+        x_axis,
+        start_angle: 0.0,
+        end_angle: TAU,
+    }));
+    // seam 的自然方向取顶点→底面（v 增大方向）。
+    let seam_curve = builder.add_curve(Curve::Line(LineCurve {
+        reversed: false,
+        start: apex,
+        end: base_point,
+    }));
+    let v_apex = builder.add_vertex(apex);
+    let v_base = builder.add_vertex(base_point);
+    let base_edge = builder.add_edge(base_circle_curve, v_base, v_base);
+    let seam_edge = builder.add_edge(seam_curve, v_apex, v_base);
+
+    // 环（参数平面里逆时针）：u=0 seam 底→顶点（反向）→ u=2π seam 顶点→底
+    // （正向）→ 底圆 u 2π→0（正向），环闭合回到 u=0 的底点。
+    //
+    // 顺序与 `revolve_surface + cap_boundaries` 装出的锥面侧壁完全一致（布尔
+    // 对「同一 seam edge 在环里出现两次」的处理见其 `build_face_loop`）：
+    // - 环从**可辨识的底点**出发沿 u=0 上行，顶点奇异（u 无定义）只能沿用
+    //   上一采样的 u=0；
+    // - 第二次用到 seam 时显式挪到 u=2π（回程），底圆从 2π 收回 0；
+    // 这样投影出的 UV 多边形是正面积矩形。若反过来从顶点起手，顶点 u 会被
+    // 锚到 0、底圆朝 -u 展开，回程 seam 被挪到 +2π，面域 UV 面积反号，
+    // 布尔会把整张锥面判成内翻（实测交集体积 ~1e-5）。
+    let trim_seam_zero = builder.add_uv_trim([0.0, height], [0.0, 0.0], seam_edge, true);
+    let trim_seam_tau = builder.add_uv_trim([TAU, 0.0], [TAU, height], seam_edge, false);
+    let trim_base = builder.add_uv_trim([TAU, height], [0.0, height], base_edge, false);
+    let loop_index = builder.add_loop(
+        LoopKind::Outer,
+        vec![trim_seam_zero, trim_seam_tau, trim_base],
+    );
+    let side = builder.add_face(surface, vec![loop_index]);
+    builder.set_natural_domain(side, NaturalDomain::new([0.0, TAU], [0.0, height]));
+
+    // 底盖：法向 -axis（`reversed=true`，与侧面的 trim_base 反向）。
+    let bottom_plane = PlaneSurface {
+        origin,
+        normal: -axis,
+        x_axis,
+    };
+    let base_curve = builder.brep.curves[base_circle_curve].clone();
+    let bottom_cap = add_planar_cap(
+        &mut builder,
+        bottom_plane,
+        &base_curve,
+        base_edge,
+        base_circle_curve,
+        true,
+        tolerance,
+    )?;
+
+    let mut brep = builder.finish();
+    brep.shells.push(Shell {
+        faces: vec![side, bottom_cap],
+        closed: true,
+    });
+    brep.flags.closed = true;
+    brep.flags.solid = true;
+    validate_solid(&brep, "cone")?;
+    Ok(brep)
+}
+
+/// 解析圆环实体：**单张** `Surface::Torus`，u 绕轴、v 绕管，闭合、无端盖。
+///
+/// - `origin` 为环心，`axis` 为环轴（单位化），`x_axis` 为 u=0 参考径向；
+/// - `major_radius` 为环半径、`minor_radius` 为管半径；两者 > 0，且要求
+///   `minor_radius < major_radius`（否则环面自交或与轴相切，不能作为简单实体；
+///   返回可读错误 `torus.minor-radius`）；
+/// - 拓扑：4 条 trim 覆盖参数矩形 [0,2π]×[0,2π]——v=0 圆（u 0→2π）、
+///   u=2π 管圆（v 0→2π）、v=2π 圆（u 2π→0）、u=0 管圆（v 2π→0）。
+///   两条环向 seam 各自只存一条 edge，各被两条 trim 一正一反使用，无端盖。
+pub fn torus_solid(
+    origin: Point3,
+    axis: Vec3,
+    x_axis: Vec3,
+    major_radius: f64,
+    minor_radius: f64,
+) -> OpsResult<Brep> {
+    let (axis, x_axis) = analytic_axes(
+        origin,
+        axis,
+        x_axis,
+        "torus.origin",
+        "torus.axis",
+        "torus.x-axis",
+    )?;
+    positive_parameter(major_radius, "torus.major-radius")?;
+    positive_parameter(minor_radius, "torus.minor-radius")?;
+    if minor_radius >= major_radius {
+        return Err(OpsError::new(
+            "torus.minor-radius",
+            format!(
+                "管半径必须小于环半径（实际管半径 {minor_radius}，环半径 {major_radius}）；\
+                 否则环面自交/与轴相切，不是简单实体"
+            ),
+        ));
+    }
+
+    let mut builder = Builder::with_tolerance(ANALYTIC_SOLID_TOLERANCE);
+    let surface = builder.add_surface(Surface::Torus(TorusSurface {
+        center: origin,
+        axis,
+        x_axis,
+        major_radius,
+        minor_radius,
+    }));
+    // v=0 的外赤道圆：半径 R+r，法向 +axis。
+    let outer_circle_curve = builder.add_curve(Curve::Arc(ArcCurve {
+        reversed: false,
+        center: origin,
+        radius: major_radius + minor_radius,
+        normal: axis,
+        x_axis,
+        start_angle: 0.0,
+        end_angle: TAU,
+    }));
+    // u=0 的管截面圆：圆心 origin + R*x_axis，半径 r，法向 x_axis×axis
+    // （使 normal×x_axis = +axis，即 v 增大方向的切向）。
+    let tube_circle_curve = builder.add_curve(Curve::Arc(ArcCurve {
+        reversed: false,
+        center: origin + x_axis * major_radius,
+        radius: minor_radius,
+        normal: x_axis.cross(axis),
+        x_axis,
+        start_angle: 0.0,
+        end_angle: TAU,
+    }));
+    let seam_point = origin + x_axis * (major_radius + minor_radius);
+    let v_seam = builder.add_vertex(seam_point);
+    let outer_edge = builder.add_edge(outer_circle_curve, v_seam, v_seam);
+    let tube_edge = builder.add_edge(tube_circle_curve, v_seam, v_seam);
+
+    // 环（参数矩形逆时针）：v=0 圆（u 0→2π）→ u=2π 管圆（v 0→2π）→
+    // v=2π 圆（u 2π→0）→ u=0 管圆（v 2π→0）。
+    let trim_v0 = builder.add_uv_trim([0.0, 0.0], [TAU, 0.0], outer_edge, false);
+    let trim_u2 = builder.add_uv_trim([TAU, 0.0], [TAU, TAU], tube_edge, false);
+    let trim_v2 = builder.add_uv_trim([TAU, TAU], [0.0, TAU], outer_edge, true);
+    let trim_u0 = builder.add_uv_trim([0.0, TAU], [0.0, 0.0], tube_edge, true);
+    let loop_index = builder.add_loop(LoopKind::Outer, vec![trim_v0, trim_u2, trim_v2, trim_u0]);
+    let side = builder.add_face(surface, vec![loop_index]);
+    builder.set_natural_domain(side, NaturalDomain::new([0.0, TAU], [0.0, TAU]));
+
+    let mut brep = builder.finish();
+    brep.shells.push(Shell {
+        faces: vec![side],
+        closed: true,
+    });
+    brep.flags.closed = true;
+    brep.flags.solid = true;
+    validate_solid(&brep, "torus")?;
+    Ok(brep)
 }
 
 /* ───────────────────────── 拓扑/质量属性 ───────────────────────── */
