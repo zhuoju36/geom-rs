@@ -100,7 +100,23 @@ pub fn surface_to_nurbs(
                 .ok_or_else(|| {
                     OpsError::new("surface-normalize.domain", "revolution 的轮廓参数域非法")
                 })?;
-            let u = revolution.u_domain.unwrap_or([0.0, TAU]);
+            let full_u = revolution.u_domain.unwrap_or([0.0, TAU]);
+            // 部分角旋转面（例如 `revolve_surface(..., angle = π)`，其 `u_domain = None`、
+            // 实际角范围记在 face `natural_domain.u`）：按 `u_range` 只构造对应张角的有界
+            // NURBS（`periodic_u = false`），而不是铺成整周 2π 周期面；否则相邻半环带面
+            // 在归一化后重叠成两张完整环面，S-S 会产出重合交线并触发事件爆炸。
+            let u = match u_range {
+                Some(range)
+                    if valid_range(range)
+                        && (map_parameter(range[1], full_u, [0.0, TAU])
+                            - map_parameter(range[0], full_u, [0.0, TAU]))
+                        .abs()
+                            <= TAU + 1e-12 =>
+                {
+                    range
+                }
+                _ => full_u,
+            };
             Ok(Surface::Nurbs(revolution_to_nurbs(revolution, u, v)?))
         }
         Surface::Extrusion(extrusion) => {
@@ -180,10 +196,12 @@ fn revolution_to_nurbs(
     })?;
     let origin = revolution.axis_origin;
     let profile = profile_nurbs(&revolution.curve, v_range)?;
-    // 表面 u → 旋转角：map(u, u_domain, [0, 2π])，u_range 就是 u_domain。
-    let start_angle = 0.0;
-    let sweep = map_parameter(u_range[1], u_range, [0.0, TAU])
-        - map_parameter(u_range[0], u_range, [0.0, TAU]);
+    // 表面 u → 旋转角：按曲面自身的 `u_domain`（缺省 [0, 2π]）线性映射到 [0, 2π]；
+    // 当 `u_range` 是其子区间（例如部分角旋转面 [0, π]）时，只构造对应张角圆弧。
+    let full_u = revolution.u_domain.unwrap_or([0.0, TAU]);
+    let start_angle = map_parameter(u_range[0], full_u, [0.0, TAU]);
+    let end_angle = map_parameter(u_range[1], full_u, [0.0, TAU]);
+    let sweep = end_angle - start_angle;
     let arc = rational_arc(start_angle, sweep)?;
     let arc_knots = map_knots(&arc.knots, [0.0, arc.span], u_range);
     // 轮廓控制点分解成轴向 + 径向分量；径向按圆控制点的 sec 缩放并旋转。
@@ -618,6 +636,40 @@ mod tests {
                         "u = {knot} 段边界、v = {v} 处两曲面不等：{expected} vs {actual}"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn partial_angle_revolution_normalizes_to_bounded_non_periodic_nurbs() {
+        let surface = Surface::Revolution(RevolutionSurface {
+            curve: Curve::Line(LineCurve {
+                reversed: false,
+                start: Point3::new(1.5, 0.0, 0.0),
+                end: Point3::new(1.5, 0.0, 2.0),
+            }),
+            axis_origin: Point3::ORIGIN,
+            axis_direction: Vec3::Z,
+            u_domain: None,
+            v_domain: None,
+        });
+        let u_range = [0.0, std::f64::consts::PI];
+        let converted = surface_to_nurbs(&surface, Some(u_range), None).expect("半周旋转面归一化");
+        let Surface::Nurbs(nurbs) = &converted else {
+            panic!("归一化结果必须是 NURBS");
+        };
+        assert!(!nurbs.periodic_u, "半周旋转面不应标为 periodic_u");
+        let (u_dom, _) = converted.natural_domain().expect("NURBS 自然域");
+        assert!((u_dom[0] - 0.0).abs() < 1e-12);
+        assert!((u_dom[1] - std::f64::consts::PI).abs() < 1e-12);
+        for &u in &[0.0, std::f64::consts::FRAC_PI_2, std::f64::consts::PI] {
+            for &v in &[0.0, 0.5, 1.0] {
+                let expected = evaluate_surface(&surface, u, v).expect("原曲面");
+                let actual = evaluate_surface(&converted, u, v).expect("NURBS");
+                assert!(
+                    expected.distance_to(actual) <= 1e-12,
+                    "u={u} v={v}: expected={expected} actual={actual}"
+                );
             }
         }
     }

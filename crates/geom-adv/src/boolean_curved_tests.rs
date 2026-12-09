@@ -996,30 +996,39 @@ fn trimmed_measure_matches_box_and_analytic_cylinder() {
     );
 }
 
-/// 环面 xbox（seam 方向）的**区域数守卫**回归。
+/// 环面 xbox（seam 方向）回归：`torus_solid × box[-3,-3,-1]..[-1.4,3,1]`（x ≤ −1.4，
+/// 正好横切拆面后的 u = π 接缝）。
 ///
-/// `torus_solid × box[-3,-3,-1]..[-1.4,3,1]`（x ≤ −1.4，切在 u=0/π seam 方向）
-/// 实测会让面域切分产生 **6152 个区域（单面最多 3209）**——对比 corpus 全量 200 例的
-/// 最大总区域数是 29。随后 `select` 要对每个区域做两次射线奇偶分类，规模爆炸，
-/// 实测会**挂死**（给 180 秒硬超时仍无输出）。
-///
-/// 守卫把这种情况转成 `boolean.curved-region-count` 显式错误（约 10 秒返回）。
-/// 注意这**不是**修好了该用例——它仍不通过，只是不再挂住。
-/// 单次约 10 秒（面域切分本身耗时），故标 `#[ignore]`，手动运行。
+/// 历史故障：`surfaces_to_nurbs` 忽略了部分角旋转面的 `u_range = [0, π]`，把两张半环带
+/// 面都归一化成了整周 2π 周期面，导致同一条交线被重复追踪并互相求交，产生 4.6 万+
+/// 事件与 6152 个微区域。修复后两张半环带面各自保持 `periodic_u = false` 的 [0, π]
+/// 有界 NURBS，交集/差集均水密通过且体积对拍精确积分与守恒律。
 #[test]
-#[ignore = "单次约 10 秒（面域切分本身耗时）；断言 xbox seam 方向转成显式错误而非挂死"]
-fn torus_seam_direction_exceeds_region_budget_instead_of_hanging() {
+fn torus_seam_direction_boolean_succeeds_watertight_and_matches_volume() {
     use geom_ops::torus_solid;
 
     let torus = torus_solid(Point3::ORIGIN, Vec3::Z, Vec3::X, 1.5, 0.5).expect("环面");
     let box_brep = box_brep(Point3::new(-3.0, -3.0, -1.0), Point3::new(-1.4, 3.0, 1.0));
-    let error = intersection_curved(&torus, &box_brep, &CurvedBooleanOptions::default())
-        .expect_err("seam 方向的面域切分应触发区域数守卫");
-    assert_eq!(error.code, "boolean.curved-region-count");
+    let opts = CurvedBooleanOptions::default();
+
+    let inter = intersection_curved(&torus, &box_brep, &opts).expect("环面 seam 方向交集应成功");
+    assert_watertight(&inter);
     assert!(
-        error.message.contains("区域"),
-        "消息要说明区域数超限，实际：{}",
-        error.message
+        inter.report.regions <= 16,
+        "区域数不应爆炸，实际 {}",
+        inter.report.regions
+    );
+    // 独立二维数值积分参考值：V(torus(R=1.5, r=0.5) ∩ {x <= -1.4}) ≈ 0.884385
+    assert_relative(inter.report.volume, 0.884385, 1e-4, "环面 seam 交集体积");
+
+    let diff = difference_curved(&torus, &box_brep, &opts).expect("环面 seam 方向差集应成功");
+    assert_watertight(&diff);
+    let torus_volume = 2.0 * std::f64::consts::PI * std::f64::consts::PI * 1.5 * 0.25;
+    assert_relative(
+        inter.report.volume + diff.report.volume,
+        torus_volume,
+        1e-4,
+        "环面 seam 交+差体积守恒",
     );
 }
 
