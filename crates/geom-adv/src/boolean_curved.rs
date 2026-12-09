@@ -5206,6 +5206,16 @@ fn point_polyline_distance(point: Point3, polyline: &[Point3]) -> f64 {
 ///
 /// 细分点用**交替投影**求交线上的真实点（而不是 3D 弦中点），投影失败就按
 /// 原折线接受（不伪造点）。
+/// 数值交线加密的总细分调用上限（跨全部切线段累计）。
+///
+/// 取值依据（实测）：环面 ybox 的每条交线用到 7687 / 7777 / 7596 次细分；
+/// 取 60_000 约 8 倍余量。超出即说明交线存在尖角/退化段，应当报错而非挂住。
+///
+/// **注意**：这条守卫**没有**修好环面 xbox（seam 方向）的挂死——实测该用例
+/// refine 阶段只用 7.7k 次、<1 s 就跑完，挂在下游（平面图/装配/measure）。
+/// 它的价值是把「refine 侧的指数爆炸」这类未来故障从挂死转成显式错误。
+const REFINE_CALL_BUDGET: usize = 60_000;
+
 #[allow(clippy::too_many_arguments)]
 fn refine_cut_uv(
     first_surface: &Surface,
@@ -5232,6 +5242,13 @@ fn refine_cut_uv(
     let second_period = second.period_u();
     let mut output: Vec<(Point3, Uv, Uv)> = Vec::with_capacity(points.len() * 2);
     output.push((points[0], uv_first[0], uv_second[0]));
+    // 全局细分预算：`refine_cut_segment` 单条路径有 MAX_DEPTH，但**每条切线段**
+    // 都会各自细分，总调用数按段数 × 2^MAX_DEPTH 增长；在交线 UV 出现「尖角」
+    // （例如环面被平面切、seam 方向）时判据长期不满足，实测会挂死（CTO 复验：
+    // 给 180 秒硬超时仍无输出）。预算耗尽转成**显式错误**，而不是挂住或静默
+    // 交出错误几何。
+    let mut refine_budget = REFINE_CALL_BUDGET;
+    let mut refine_exhausted = false;
     for index in 1..points.len() {
         let start = (points[index - 1], uv_first[index - 1], uv_second[index - 1]);
         let end = (points[index], uv_first[index], uv_second[index]);
@@ -5246,8 +5263,20 @@ fn refine_cut_uv(
             second_period,
             0,
             &mut output,
+            &mut refine_budget,
+            &mut refine_exhausted,
         );
         output.push(end);
+    }
+    if refine_exhausted {
+        return Err(AdvError::new(
+            "boolean.curved-refine-budget",
+            format!(
+                "数值交线加密超出预算（{REFINE_CALL_BUDGET} 次细分，交线 {} 段）：\
+                 交线在参数域很可能存在尖角/退化段，已中止而不是继续挂住",
+                points.len()
+            ),
+        ));
     }
     points.clear();
     uv_first.clear();
@@ -5273,8 +5302,15 @@ fn refine_cut_segment(
     second_period: Option<f64>,
     depth: usize,
     output: &mut Vec<(Point3, Uv, Uv)>,
+    budget: &mut usize,
+    exhausted: &mut bool,
 ) {
     const MAX_DEPTH: usize = 12;
+    if *budget == 0 {
+        *exhausted = true;
+        return;
+    }
+    *budget -= 1;
     let middle_point = lerp_point(start.0, end.0, 0.5);
     // 参数中点必须按**周期就近**取：S-S 每个采样点的周期 u 是回绕到 [0,2π)
     // 的原始值，直接算术平均会在跨接缝的段上取到对跖点（实测圆锥横切：
@@ -5341,6 +5377,8 @@ fn refine_cut_segment(
         second_period,
         depth + 1,
         output,
+        budget,
+        exhausted,
     );
     output.push(split);
     refine_cut_segment(
@@ -5354,6 +5392,8 @@ fn refine_cut_segment(
         second_period,
         depth + 1,
         output,
+        budget,
+        exhausted,
     );
 }
 
