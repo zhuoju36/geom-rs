@@ -283,6 +283,31 @@ pub fn boolean_curved(
         ));
     }
     let plans = analysis.split_faces(options)?;
+    // 区域数守卫：`split_faces` 在**病态切分**下会产出成百上千个区域，
+    // 随后 `select` 要对每个区域做两次射线奇偶分类（每次遍历另一实体的全部面），
+    // 规模爆炸等价于挂死——实测环面 xbox（seam 方向，box[-3,-3,-1]..[-1.4,3,1]）
+    // 单面就产生 813+ 个区域，100 秒仍在分类。
+    //
+    // 阈值依据（实测）：corpus 全量 200 例的最大总区域数 = 29（单面最多 9）；
+    // ybox/cone/cyl 三个探针用例分别为 12/9/13。这里留一个数量级以上余量。
+    // 超限转成显式错误，而不是让调用方等一个可能永远不结束的结果。
+    const MAX_REGIONS_PER_PLAN: usize = 256;
+    const MAX_REGIONS_TOTAL: usize = 512;
+    let total_regions: usize = plans.iter().map(|plan| plan.regions.len()).sum();
+    let worst_plan = plans
+        .iter()
+        .map(|plan| plan.regions.len())
+        .max()
+        .unwrap_or(0);
+    if worst_plan > MAX_REGIONS_PER_PLAN || total_regions > MAX_REGIONS_TOTAL {
+        return Err(AdvError::new(
+            "boolean.curved-region-count",
+            format!(
+                "面域切分产生 {total_regions} 个区域（单面最多 {worst_plan}，上限 {MAX_REGIONS_TOTAL}/{MAX_REGIONS_PER_PLAN}）：\
+                 交线在参数域里很可能存在尖角/退化段导致过度切分，已中止而不是继续分类"
+            ),
+        ));
+    }
     let kept = analysis.select(&plans, op, options)?;
     let assembled = assemble(&analysis, &plans, &kept, options)?;
 

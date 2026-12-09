@@ -996,6 +996,33 @@ fn trimmed_measure_matches_box_and_analytic_cylinder() {
     );
 }
 
+/// 环面 xbox（seam 方向）的**区域数守卫**回归。
+///
+/// `torus_solid × box[-3,-3,-1]..[-1.4,3,1]`（x ≤ −1.4，切在 u=0/π seam 方向）
+/// 实测会让面域切分产生 **6152 个区域（单面最多 3209）**——对比 corpus 全量 200 例的
+/// 最大总区域数是 29。随后 `select` 要对每个区域做两次射线奇偶分类，规模爆炸，
+/// 实测会**挂死**（给 180 秒硬超时仍无输出）。
+///
+/// 守卫把这种情况转成 `boolean.curved-region-count` 显式错误（约 10 秒返回）。
+/// 注意这**不是**修好了该用例——它仍不通过，只是不再挂住。
+/// 单次约 10 秒（面域切分本身耗时），故标 `#[ignore]`，手动运行。
+#[test]
+#[ignore = "单次约 10 秒（面域切分本身耗时）；断言 xbox seam 方向转成显式错误而非挂死"]
+fn torus_seam_direction_exceeds_region_budget_instead_of_hanging() {
+    use geom_ops::torus_solid;
+
+    let torus = torus_solid(Point3::ORIGIN, Vec3::Z, Vec3::X, 1.5, 0.5).expect("环面");
+    let box_brep = box_brep(Point3::new(-3.0, -3.0, -1.0), Point3::new(-1.4, 3.0, 1.0));
+    let error = intersection_curved(&torus, &box_brep, &CurvedBooleanOptions::default())
+        .expect_err("seam 方向的面域切分应触发区域数守卫");
+    assert_eq!(error.code, "boolean.curved-region-count");
+    assert!(
+        error.message.contains("区域"),
+        "消息要说明区域数超限，实际：{}",
+        error.message
+    );
+}
+
 /// G-2 在 adv 侧的对应项：公开质量属性入口对**拓扑非法但算得出数**的 Brep 必须拒绝。
 ///
 /// 夹具取合法解析圆柱，只把某个端盖的曲面法向翻成朝内并标 `face.reversed`
