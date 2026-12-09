@@ -1030,6 +1030,44 @@ fn torus_seam_direction_boolean_succeeds_watertight_and_matches_volume() {
         1e-4,
         "环面 seam 交+差体积守恒",
     );
+
+    let union = union_curved(&torus, &box_brep, &opts).expect("环面 seam 方向并集应成功");
+    assert_watertight(&union);
+    let box_volume = 1.6 * 6.0 * 2.0;
+    assert_relative(
+        union.report.volume,
+        box_volume + torus_volume - inter.report.volume,
+        1e-4,
+        "环面 seam 并集容斥体积",
+    );
+}
+
+/// 环面同时跨越 `u = π`（轴向接缝）与 `v = 0/2π`（内赤道接缝）的布尔回归：
+/// `x <= -0.8` 同时切穿外环与内孔，验证 `refine_cut_uv` 在 `period_v` 接缝下仍水密。
+#[test]
+fn torus_inner_equator_seam_cross_boolean_is_watertight() {
+    use geom_ops::torus_solid;
+
+    let torus = torus_solid(Point3::ORIGIN, Vec3::Z, Vec3::X, 1.5, 0.5).expect("环面");
+    let box_brep = box_brep(Point3::new(-3.0, -3.0, -1.0), Point3::new(-0.8, 3.0, 1.0));
+    let opts = CurvedBooleanOptions::default();
+
+    let inter = intersection_curved(&torus, &box_brep, &opts).expect("跨双接缝交集应成功");
+    assert_watertight(&inter);
+    assert!(
+        inter.report.regions <= 24,
+        "区域数不应爆炸，实际 {}",
+        inter.report.regions
+    );
+    let diff = difference_curved(&torus, &box_brep, &opts).expect("跨双接缝差集应成功");
+    assert_watertight(&diff);
+    let torus_volume = 2.0 * std::f64::consts::PI * std::f64::consts::PI * 1.5 * 0.25;
+    assert_relative(
+        inter.report.volume + diff.report.volume,
+        torus_volume,
+        1e-4,
+        "跨双接缝交+差体积守恒",
+    );
 }
 
 #[test]

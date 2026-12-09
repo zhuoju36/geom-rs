@@ -1102,6 +1102,8 @@ impl Analysis {
                     let covered = uv_in_face_parts(
                         period_u,
                         u_range,
+                        period_v,
+                        v_range,
                         &face_loop_index,
                         &holes_index,
                         uv,
@@ -1718,41 +1720,49 @@ impl Analysis {
         let key = SourceKey::Cut {
             index: self.cuts.len(),
         };
-        // 周期接缝事件：交线 UV 跨过 u = u_min + k·period（物理接缝）时在交线
+        // 周期接缝事件：交线 UV 跨过 u/v = min + k·period（物理接缝）时在交线
         // 上补事件，把「缠绕一整圈 / 斜跨接缝」的片段切成能落进面域的子段。
         let mut seam_events: Vec<f64> = Vec::new();
         for (side, face_index) in [first_face, second_face].into_iter().enumerate() {
             let face_ref = &self.faces[face_index];
-            let Some(period) = face_ref.period_u else {
-                continue;
-            };
-            let full_period = (face_ref.u_range[1] - face_ref.u_range[0]) >= period * (1.0 - 1e-6);
-            if !full_period || period <= 0.0 {
-                continue;
-            }
             let uvs = if side == 0 { &uv_first } else { &uv_second };
             if uvs.len() < 2 {
                 continue;
             }
-            let u_min = face_ref.u_range[0];
-            let lo = uvs.iter().map(|uv| uv[0]).fold(f64::INFINITY, f64::min);
-            let hi = uvs.iter().map(|uv| uv[0]).fold(f64::NEG_INFINITY, f64::max);
-            let first_k = ((lo - u_min) / period).ceil() as i64;
-            let last_k = ((hi - u_min) / period).floor() as i64;
-            for k in first_k..=last_k {
-                let target = u_min + k as f64 * period;
-                for index in 1..uvs.len() {
-                    let previous = uvs[index - 1][0];
-                    let current = uvs[index][0];
-                    if (previous - target) * (current - target) <= 0.0
-                        && (current - previous).abs() > 0.0
-                    {
-                        let ratio = ((target - previous) / (current - previous)).clamp(0.0, 1.0);
-                        let t_event = ((index - 1) as f64 + ratio) / (uvs.len() - 1) as f64;
-                        if t_event > 1e-9 && t_event < 1.0 - 1e-9 {
-                            seam_events.push(t_event);
+            for (axis, period, range) in [
+                (0usize, face_ref.period_u, face_ref.u_range),
+                (1usize, face_ref.period_v, face_ref.v_range),
+            ] {
+                let Some(period) = period else {
+                    continue;
+                };
+                let full_period = (range[1] - range[0]) >= period * (1.0 - 1e-6);
+                if !full_period || period <= 0.0 {
+                    continue;
+                }
+                let origin = range[0];
+                let lo = uvs.iter().map(|uv| uv[axis]).fold(f64::INFINITY, f64::min);
+                let hi = uvs
+                    .iter()
+                    .map(|uv| uv[axis])
+                    .fold(f64::NEG_INFINITY, f64::max);
+                let first_k = ((lo - origin) / period).ceil() as i64;
+                let last_k = ((hi - origin) / period).floor() as i64;
+                for k in first_k..=last_k {
+                    let target = origin + k as f64 * period;
+                    for index in 1..uvs.len() {
+                        let previous = uvs[index - 1][axis];
+                        let current = uvs[index][axis];
+                        if (previous - target) * (current - target) <= 0.0
+                            && (current - previous).abs() > 0.0
+                        {
+                            let ratio =
+                                ((target - previous) / (current - previous)).clamp(0.0, 1.0);
+                            let t_event = ((index - 1) as f64 + ratio) / (uvs.len() - 1) as f64;
+                            if t_event > 1e-9 && t_event < 1.0 - 1e-9 {
+                                seam_events.push(t_event);
+                            }
                         }
-                        break;
                     }
                 }
             }
@@ -3322,6 +3332,7 @@ struct ClassifierFace {
     /// 内环（孔）的查询索引。
     holes: Vec<PolygonIndex>,
     period_u: Option<f64>,
+    period_v: Option<f64>,
     u_range: [f64; 2],
     v_range: [f64; 2],
     uv_scale: f64,
@@ -3364,6 +3375,7 @@ impl SolidClassifier {
                 region,
                 holes,
                 period_u: face.period_u,
+                period_v: face.period_v,
                 u_range: face.u_range,
                 v_range: face.v_range,
                 uv_scale,
@@ -3520,11 +3532,24 @@ impl ClassifierFace {
             let center = 0.5 * (self.u_range[0] + self.u_range[1]);
             uv[0] = unwrap_near(uv[0], center, period);
         }
+        if let Some(period) = self.period_v {
+            let center = 0.5 * (self.v_range[0] + self.v_range[1]);
+            uv[1] = unwrap_near(uv[1], center, period);
+        }
         if uv[1] < self.v_range[0] - tolerance * 10.0 || uv[1] > self.v_range[1] + tolerance * 10.0
         {
             return Some(false);
         }
-        uv_in_face_parts(None, [0.0, 0.0], &self.region, &self.holes, uv, tolerance)
+        uv_in_face_parts(
+            None,
+            [0.0, 0.0],
+            None,
+            [0.0, 0.0],
+            &self.region,
+            &self.holes,
+            uv,
+            tolerance,
+        )
     }
 }
 
@@ -4632,24 +4657,31 @@ fn normalize_numeric_surfaces(brep: &Brep, solid: SolidId) -> AdvResult<Option<B
     Ok(Some(output))
 }
 
-/// 原曲面与 NURBS 在自然域四个角点上是否逐点一致（同一块面片的必要条件）。
+/// 原曲面与 NURBS 在自然域四角点与域中心是否逐点一致（同一块面片的必要条件）。
 fn same_at_domain_corners(
     surface: &Surface,
     nurbs: &Surface,
     domain: geom_core::brep::NaturalDomain,
 ) -> bool {
-    for u in domain.u {
-        for v in domain.v {
-            let (Ok(expected), Ok(actual)) = (
-                geom_nurbs::evaluate_surface(surface, u, v),
-                geom_nurbs::evaluate_surface(nurbs, u, v),
-            ) else {
-                return false;
-            };
-            let scale = expected.to_vec3().length().max(1.0);
-            if expected.distance_to(actual) > 1e-9 * scale {
-                return false;
-            }
+    let u_mid = 0.5 * (domain.u[0] + domain.u[1]);
+    let v_mid = 0.5 * (domain.v[0] + domain.v[1]);
+    let samples = [
+        (domain.u[0], domain.v[0]),
+        (domain.u[0], domain.v[1]),
+        (domain.u[1], domain.v[0]),
+        (domain.u[1], domain.v[1]),
+        (u_mid, v_mid),
+    ];
+    for (u, v) in samples {
+        let (Ok(expected), Ok(actual)) = (
+            geom_nurbs::evaluate_surface(surface, u, v),
+            geom_nurbs::evaluate_surface(nurbs, u, v),
+        ) else {
+            return false;
+        };
+        let scale = expected.to_vec3().length().max(1.0);
+        if expected.distance_to(actual) > 1e-9 * scale {
+            return false;
         }
     }
     true
@@ -4859,9 +4891,12 @@ fn uv_distance(a: Uv, b: Uv) -> f64 {
 ///
 /// 返回 `None` 表示点落在某个环的边界容差内（分类歧义），与
 /// [`PolygonIndex::contains`] 同口径。
+#[allow(clippy::too_many_arguments)]
 fn uv_in_face_parts(
     period_u: Option<f64>,
     u_range: [f64; 2],
+    period_v: Option<f64>,
+    v_range: [f64; 2],
     outer: &PolygonIndex,
     holes: &[PolygonIndex],
     uv: Uv,
@@ -4871,6 +4906,10 @@ fn uv_in_face_parts(
     if let Some(period) = period_u {
         let center = 0.5 * (u_range[0] + u_range[1]);
         uv[0] = unwrap_near(uv[0], center, period);
+    }
+    if let Some(period) = period_v {
+        let center = 0.5 * (v_range[0] + v_range[1]);
+        uv[1] = unwrap_near(uv[1], center, period);
     }
     match outer.contains(uv, tolerance) {
         Some(false) => Some(false),
@@ -4893,6 +4932,8 @@ fn face_contains_uv(face: &AnalysisFace, uv: Uv, tolerance: f64) -> Option<bool>
     uv_in_face_parts(
         face.period_u,
         face.u_range,
+        face.period_v,
+        face.v_range,
         &face.loop_index,
         &face.holes_index,
         uv,
@@ -5302,8 +5343,8 @@ fn refine_cut_uv_with_budget(
     // 静默跳过（实测平面×圆锥的数值交线只剩 60 点，接缝交点事件漏掉）。
     let mut first = Projector::new_with_residual(first_surface.clone(), projection_residual)?;
     let mut second = Projector::new_with_residual(second_surface.clone(), projection_residual)?;
-    let first_period = first.period_u();
-    let second_period = second.period_u();
+    let first_periods = [first.period_u(), first.period_v()];
+    let second_periods = [second.period_u(), second.period_v()];
     let mut output: Vec<(Point3, Uv, Uv)> = Vec::with_capacity(points.len() * 2);
     output.push((points[0], uv_first[0], uv_second[0]));
     // 全局细分预算：`refine_cut_segment` 单条路径有 MAX_DEPTH，但**每条切线段**
@@ -5323,8 +5364,8 @@ fn refine_cut_uv_with_budget(
             end,
             uv_target,
             chord_target,
-            first_period,
-            second_period,
+            first_periods,
+            second_periods,
             0,
             &mut output,
             &mut refine_budget,
@@ -5365,8 +5406,8 @@ fn refine_cut_segment(
     end: (Point3, Uv, Uv),
     uv_target: f64,
     chord_target: f64,
-    first_period: Option<f64>,
-    second_period: Option<f64>,
+    first_periods: [Option<f64>; 2],
+    second_periods: [Option<f64>; 2],
     depth: usize,
     output: &mut Vec<(Point3, Uv, Uv)>,
     budget: &mut usize,
@@ -5379,22 +5420,22 @@ fn refine_cut_segment(
     }
     *budget -= 1;
     let middle_point = lerp_point(start.0, end.0, 0.5);
-    // 参数中点必须按**周期就近**取：S-S 每个采样点的周期 u 是回绕到 [0,2π)
+    // 参数中点必须按**周期就近**取：S-S 每个采样点的周期 u/v 是回绕到 [0,2π)
     // 的原始值，直接算术平均会在跨接缝的段上取到对跖点（实测圆锥横切：
     // 分段插入点被放到圆对面，交线点序来回折返、折线面积≈0、面域成为
     // 退化环，装配缺面）。
-    let middle_uv_first = uv_midpoint(start.1, end.1, first_period);
-    let middle_uv_second = uv_midpoint(start.2, end.2, second_period);
+    let middle_uv_first = uv_midpoint(start.1, end.1, first_periods);
+    let middle_uv_second = uv_midpoint(start.2, end.2, second_periods);
     // 弦中点通常**不在**曲面上（差一个弦高），严格残差的投影会直接失败；
     // UV 判据只在投影成功时可用（3D 直线的交线弦中点恰在曲面上，此时成立）。
     let projected_first = first.project(middle_point, Some(middle_uv_first)).ok();
     let projected_second = second.project(middle_point, Some(middle_uv_second)).ok();
     let deviation = match (projected_first, projected_second) {
         (Some(projected_first), Some(projected_second)) => {
-            uv_deviation(projected_first, middle_uv_first, first_period).max(uv_deviation(
+            uv_deviation(projected_first, middle_uv_first, first_periods).max(uv_deviation(
                 projected_second,
                 middle_uv_second,
-                second_period,
+                second_periods,
             ))
         }
         _ => 0.0,
@@ -5440,8 +5481,8 @@ fn refine_cut_segment(
         split,
         uv_target,
         chord_target,
-        first_period,
-        second_period,
+        first_periods,
+        second_periods,
         depth + 1,
         output,
         budget,
@@ -5455,8 +5496,8 @@ fn refine_cut_segment(
         end,
         uv_target,
         chord_target,
-        first_period,
-        second_period,
+        first_periods,
+        second_periods,
         depth + 1,
         output,
         budget,
@@ -5499,41 +5540,63 @@ fn intersection_midpoint(
     None
 }
 
-/// 把参数 hint 的周期 u 回绕进曲面自然域，避免 unwrap 后的 u 落在结点域外。
+/// 把参数 hint 的周期 u/v 回绕进曲面自然域，避免 unwrap 后的参数落在结点域外。
 fn wrap_hint(projector: &Projector, hint: Uv) -> Uv {
     let mut wrapped = hint;
-    if let (Some(period), Some((u_range, _))) = (projector.period_u(), projector.domain()) {
-        if period > 0.0 && u_range[1] > u_range[0] {
-            wrapped[0] = u_range[0] + (hint[0] - u_range[0]).rem_euclid(period);
+    let Some((u_range, v_range)) = projector.domain() else {
+        return wrapped;
+    };
+    for (axis, period, range) in [
+        (0usize, projector.period_u(), u_range),
+        (1usize, projector.period_v(), v_range),
+    ] {
+        if let Some(period) = period {
+            if period > 0.0 && range[1] > range[0] {
+                wrapped[axis] = range[0] + (hint[axis] - range[0]).rem_euclid(period);
+            }
         }
     }
     wrapped
 }
 
-/// 参数中点：周期 u 按「两点间最短位移的一半」取，避免跨接缝时取到另一支。
-fn uv_midpoint(start: Uv, end: Uv, period: Option<f64>) -> Uv {
+fn periodic_axis_midpoint(start: f64, end: f64, period: Option<f64>) -> f64 {
     let delta = match period {
         Some(period) if period > 0.0 => {
-            let mut delta = (end[0] - start[0]).rem_euclid(period);
+            let mut delta = (end - start).rem_euclid(period);
             if delta > 0.5 * period {
                 delta -= period;
             }
             delta
         }
-        _ => end[0] - start[0],
+        _ => end - start,
     };
-    [start[0] + 0.5 * delta, 0.5 * (start[1] + end[1])]
+    start + 0.5 * delta
 }
 
-fn uv_deviation(projected: Uv, expected: Uv, period: Option<f64>) -> f64 {
-    let du = match period {
+fn periodic_axis_deviation(projected: f64, expected: f64, period: Option<f64>) -> f64 {
+    match period {
         Some(period) if period > 0.0 => {
-            let around = (projected[0] - expected[0]).rem_euclid(period);
+            let around = (projected - expected).rem_euclid(period);
             around.min(period - around)
         }
-        _ => (projected[0] - expected[0]).abs(),
-    };
-    du.max((projected[1] - expected[1]).abs())
+        _ => (projected - expected).abs(),
+    }
+}
+
+/// 参数中点：周期方向按「两点间最短位移的一半」取，避免跨接缝时取到另一支。
+fn uv_midpoint(start: Uv, end: Uv, periods: [Option<f64>; 2]) -> Uv {
+    [
+        periodic_axis_midpoint(start[0], end[0], periods[0]),
+        periodic_axis_midpoint(start[1], end[1], periods[1]),
+    ]
+}
+
+fn uv_deviation(projected: Uv, expected: Uv, periods: [Option<f64>; 2]) -> f64 {
+    periodic_axis_deviation(projected[0], expected[0], periods[0]).max(periodic_axis_deviation(
+        projected[1],
+        expected[1],
+        periods[1],
+    ))
 }
 
 /// 两条 3D 折线是否在同一几何上（双向 Hausdorff 距离都 ≤ `tolerance`）。
@@ -5889,24 +5952,42 @@ fn piece_inside_face(uv: &[Uv], face: &AnalysisFace, uv_tolerance: f64) -> bool 
     endpoints_ok && face_contains_uv(face, middle, uv_tolerance * 10.0).unwrap_or(false)
 }
 
-/// 把一段片段 UV 平移到面的参数区间：返回 `None` 表示该片段属于同曲面的
-/// 另一张面（周期方向只覆盖部分周期时）。
+/// 把一段片段 UV 平移到面的参数区间（u/v 周期方向各自对齐）：返回 `None`
+/// 表示该片段属于同曲面的另一张面（周期方向只覆盖部分周期时）。
 fn align_piece_uv(
     mut uv: Vec<Uv>,
     face: &AnalysisFace,
     options: &CurvedBooleanOptions,
 ) -> AdvResult<Option<Vec<Uv>>> {
-    let Some(period) = face.period_u else {
-        return Ok(Some(uv));
-    };
     if uv.is_empty() {
         return Ok(None);
     }
+    for (axis, period, range) in [
+        (0usize, face.period_u, face.u_range),
+        (1usize, face.period_v, face.v_range),
+    ] {
+        let Some(period) = period else {
+            continue;
+        };
+        if !align_piece_axis(&mut uv, axis, period, range, options)? {
+            return Ok(None);
+        }
+    }
+    Ok(Some(uv))
+}
+
+fn align_piece_axis(
+    uv: &mut [Uv],
+    axis: usize,
+    period: f64,
+    range: [f64; 2],
+    options: &CurvedBooleanOptions,
+) -> AdvResult<bool> {
     let mut min = f64::INFINITY;
     let mut max = f64::NEG_INFINITY;
-    for point in &uv {
-        min = min.min(point[0]);
-        max = max.max(point[0]);
+    for point in uv.iter() {
+        min = min.min(point[axis]);
+        max = max.max(point[axis]);
     }
     let span = max - min;
     let tolerance = options.uv_tolerance * 100.0;
@@ -5919,13 +6000,12 @@ fn align_piece_uv(
             ),
         ));
     }
-    let full_period = (face.u_range[1] - face.u_range[0]) >= period * (1.0 - 1e-6);
-    let center = 0.5 * (face.u_range[0] + face.u_range[1]);
+    let full_period = (range[1] - range[0]) >= period * (1.0 - 1e-6);
+    let center = 0.5 * (range[0] + range[1]);
     let mut best: Option<(f64, f64)> = None;
     for turns in -4..=4 {
         let shift = turns as f64 * period;
-        if min + shift >= face.u_range[0] - tolerance && max + shift <= face.u_range[1] + tolerance
-        {
+        if min + shift >= range[0] - tolerance && max + shift <= range[1] + tolerance {
             let distance = (0.5 * (min + max) + shift - center).abs();
             if best
                 .map(|(_, best_distance)| distance < best_distance)
@@ -5938,19 +6018,19 @@ fn align_piece_uv(
     match best {
         Some((shift, _)) => {
             for point in uv.iter_mut() {
-                point[0] += shift;
+                point[axis] += shift;
             }
-            Ok(Some(uv))
+            Ok(true)
         }
         None if full_period => Err(AdvError::new(
             "boolean.curved-seam",
             format!(
-                "交线片段 UV 跨度 [{min}, {max}] 无法平移进面域 u 区间 [{}, {}]；\
+                "交线片段 UV 跨度 [{min}, {max}] 无法平移进面域区间 [{}, {}]；\
                  交线可能越过周期接缝",
-                face.u_range[0], face.u_range[1]
+                range[0], range[1]
             ),
         )),
-        None => Ok(None),
+        None => Ok(false),
     }
 }
 
