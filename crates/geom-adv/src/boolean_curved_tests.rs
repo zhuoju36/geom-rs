@@ -1023,6 +1023,61 @@ fn torus_seam_direction_exceeds_region_budget_instead_of_hanging() {
     );
 }
 
+#[test]
+fn refine_cut_uv_budget_exhaustion_returns_explicit_error() {
+    use crate::boolean_curved::refine_cut_uv_with_budget_for_test;
+    use geom_core::surface::{CylinderSurface, PlaneSurface, Surface};
+
+    let cylinder = Surface::Cylinder(CylinderSurface {
+        origin: Point3::ORIGIN,
+        axis: Vec3::Z,
+        x_axis: Vec3::X,
+        radius: 1.0,
+    });
+    let plane = Surface::Plane(PlaneSurface {
+        origin: Point3::ORIGIN,
+        normal: Vec3::Z,
+        x_axis: Vec3::X,
+    });
+    let angles = [
+        0.0,
+        std::f64::consts::FRAC_PI_2,
+        std::f64::consts::PI,
+        3.0 * std::f64::consts::FRAC_PI_2,
+        std::f64::consts::TAU,
+    ];
+    let make_samples = || {
+        let points: Vec<Point3> = angles
+            .iter()
+            .map(|&a| Point3::new(a.cos(), a.sin(), 0.0))
+            .collect();
+        let uv_cyl: Vec<[f64; 2]> = angles.iter().map(|&a| [a, 0.0]).collect();
+        let uv_plane: Vec<[f64; 2]> = angles.iter().map(|&a| [a.cos(), a.sin()]).collect();
+        (points, uv_cyl, uv_plane)
+    };
+
+    // 预算不足（2 次细分，5 点 = 4 段）：必须提前中止并报 boolean.curved-refine-budget，且文案写明 4 段。
+    let (mut pts, mut uv1, mut uv2) = make_samples();
+    let err = refine_cut_uv_with_budget_for_test(
+        &cylinder, &plane, &mut pts, &mut uv1, &mut uv2, 0.1, 1e-4, 0.5, 2,
+    )
+    .expect_err("超预算应显式返回 boolean.curved-refine-budget");
+    assert_eq!(err.code, "boolean.curved-refine-budget");
+    assert!(
+        err.message.contains("交线 4 段"),
+        "错误信息应报告段数(4)而非点数(5)，实际：{}",
+        err.message
+    );
+
+    // 预算充足时应正常加密成功。
+    let (mut pts, mut uv1, mut uv2) = make_samples();
+    refine_cut_uv_with_budget_for_test(
+        &cylinder, &plane, &mut pts, &mut uv1, &mut uv2, 0.1, 1e-4, 0.5, 2000,
+    )
+    .expect("充足预算下加密应成功");
+    assert!(pts.len() > 5, "加密后点数应增加，实际 {}", pts.len());
+}
+
 /// G-2 在 adv 侧的对应项：公开质量属性入口对**拓扑非法但算得出数**的 Brep 必须拒绝。
 ///
 /// 夹具取合法解析圆柱，只把某个端盖的曲面法向翻成朝内并标 `face.reversed`

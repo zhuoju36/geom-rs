@@ -283,31 +283,6 @@ pub fn boolean_curved(
         ));
     }
     let plans = analysis.split_faces(options)?;
-    // 区域数守卫：`split_faces` 在**病态切分**下会产出成百上千个区域，
-    // 随后 `select` 要对每个区域做两次射线奇偶分类（每次遍历另一实体的全部面），
-    // 规模爆炸等价于挂死——实测环面 xbox（seam 方向，box[-3,-3,-1]..[-1.4,3,1]）
-    // 单面就产生 813+ 个区域，100 秒仍在分类。
-    //
-    // 阈值依据（实测）：corpus 全量 200 例的最大总区域数 = 29（单面最多 9）；
-    // ybox/cone/cyl 三个探针用例分别为 12/9/13。这里留一个数量级以上余量。
-    // 超限转成显式错误，而不是让调用方等一个可能永远不结束的结果。
-    const MAX_REGIONS_PER_PLAN: usize = 256;
-    const MAX_REGIONS_TOTAL: usize = 512;
-    let total_regions: usize = plans.iter().map(|plan| plan.regions.len()).sum();
-    let worst_plan = plans
-        .iter()
-        .map(|plan| plan.regions.len())
-        .max()
-        .unwrap_or(0);
-    if worst_plan > MAX_REGIONS_PER_PLAN || total_regions > MAX_REGIONS_TOTAL {
-        return Err(AdvError::new(
-            "boolean.curved-region-count",
-            format!(
-                "面域切分产生 {total_regions} 个区域（单面最多 {worst_plan}，上限 {MAX_REGIONS_TOTAL}/{MAX_REGIONS_PER_PLAN}）：\
-                 交线在参数域里很可能存在尖角/退化段导致过度切分，已中止而不是继续分类"
-            ),
-        ));
-    }
     let kept = analysis.select(&plans, op, options)?;
     let assembled = assemble(&analysis, &plans, &kept, options)?;
 
@@ -2098,8 +2073,22 @@ impl Analysis {
 
     fn split_faces(&self, options: &CurvedBooleanOptions) -> AdvResult<Vec<FacePlan>> {
         let mut plans = Vec::with_capacity(self.faces.len());
+        let mut total_regions = 0usize;
         for face_index in 0..self.faces.len() {
-            plans.push(self.split_face(face_index, options)?);
+            let plan = self.split_face(face_index, options)?;
+            let count = plan.regions.len();
+            total_regions += count;
+            if count > MAX_REGIONS_PER_PLAN || total_regions > MAX_REGIONS_TOTAL {
+                return Err(AdvError::new(
+                    "boolean.curved-region-count",
+                    format!(
+                        "面域切分累计已产生 {total_regions} 个区域（当前面 {} 产生 {count} 个，上限 {MAX_REGIONS_TOTAL}/{MAX_REGIONS_PER_PLAN}）：\
+                         交线在参数域里很可能存在尖角/退化段导致过度切分，已中止而不是继续分类",
+                        self.faces[face_index].input
+                    ),
+                ));
+            }
+            plans.push(plan);
         }
         Ok(plans)
     }
@@ -2579,6 +2568,7 @@ fn trace_regions(
         left_sample: Option<Uv>,
     }
     let mut traced: Vec<Cycle> = Vec::new();
+    let mut positive_count = 0usize;
     for cycle in &cycles {
         let polygon = cycle_polygon(&half_edges, pieces, cycle);
         if polygon.len() < 3 {
@@ -2587,6 +2577,21 @@ fn trace_regions(
         let area = signed_area(&polygon);
         if area.abs() <= 1e-14 {
             continue;
+        }
+        if area > 0.0 {
+            positive_count += 1;
+            if positive_count > MAX_REGIONS_PER_PLAN {
+                return Err(AdvError::new(
+                    "boolean.curved-region-count",
+                    format!(
+                        "面 {}（{}）面域切分区域数超过单面上限 {MAX_REGIONS_PER_PLAN}（共 {} 个候选环）：\
+                         交线在参数域里很可能存在尖角/退化段导致过度切分，已提前中止",
+                        face.input,
+                        face.surface.kind(),
+                        cycles.len()
+                    ),
+                ));
+            }
         }
         let left_sample = side_sample(&half_edges, pieces, cycle, &polygon, area > 0.0);
         traced.push(Cycle {
@@ -5231,6 +5236,15 @@ fn point_polyline_distance(point: Point3, polyline: &[Point3]) -> f64 {
 ///
 /// 细分点用**交替投影**求交线上的真实点（而不是 3D 弦中点），投影失败就按
 /// 原折线接受（不伪造点）。
+/// 单面允许的最大切分区域数与整次布尔允许的最大总区域数。
+///
+/// 阈值依据（实测）：corpus 全量 200 例的最大总区域数 = 29（单面最多 9）；
+/// ybox/cone/cyl 三个探针用例分别为 12/9/13。这里留一个数量级以上余量。
+/// 在 `trace_regions` 与 `split_faces` 中就地早退，避免病态切分在 O(N²) 环包含
+/// 判定或下游 `select` 射线分类上空耗/挂死。
+const MAX_REGIONS_PER_PLAN: usize = 256;
+const MAX_REGIONS_TOTAL: usize = 512;
+
 /// 数值交线加密的总细分调用上限（跨全部切线段累计）。
 ///
 /// 取值依据（实测）：环面 ybox 的每条交线用到 7687 / 7777 / 7596 次细分；
@@ -5252,6 +5266,31 @@ fn refine_cut_uv(
     chord_target: f64,
     projection_residual: f64,
 ) -> AdvResult<()> {
+    refine_cut_uv_with_budget(
+        first_surface,
+        second_surface,
+        points,
+        uv_first,
+        uv_second,
+        uv_target,
+        chord_target,
+        projection_residual,
+        REFINE_CALL_BUDGET,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn refine_cut_uv_with_budget(
+    first_surface: &Surface,
+    second_surface: &Surface,
+    points: &mut Vec<Point3>,
+    uv_first: &mut Vec<Uv>,
+    uv_second: &mut Vec<Uv>,
+    uv_target: f64,
+    chord_target: f64,
+    projection_residual: f64,
+    call_budget: usize,
+) -> AdvResult<()> {
     if points.len() < 2 || !uv_target.is_finite() || uv_target <= 0.0 {
         return Ok(());
     }
@@ -5272,7 +5311,7 @@ fn refine_cut_uv(
     // （例如环面被平面切、seam 方向）时判据长期不满足，实测会挂死（CTO 复验：
     // 给 180 秒硬超时仍无输出）。预算耗尽转成**显式错误**，而不是挂住或静默
     // 交出错误几何。
-    let mut refine_budget = REFINE_CALL_BUDGET;
+    let mut refine_budget = call_budget;
     let mut refine_exhausted = false;
     for index in 1..points.len() {
         let start = (points[index - 1], uv_first[index - 1], uv_second[index - 1]);
@@ -5291,15 +5330,18 @@ fn refine_cut_uv(
             &mut refine_budget,
             &mut refine_exhausted,
         );
+        if refine_exhausted {
+            break;
+        }
         output.push(end);
     }
     if refine_exhausted {
         return Err(AdvError::new(
             "boolean.curved-refine-budget",
             format!(
-                "数值交线加密超出预算（{REFINE_CALL_BUDGET} 次细分，交线 {} 段）：\
+                "数值交线加密超出预算（{call_budget} 次细分，交线 {} 段）：\
                  交线在参数域很可能存在尖角/退化段，已中止而不是继续挂住",
-                points.len()
+                points.len().saturating_sub(1)
             ),
         ));
     }
@@ -7069,4 +7111,31 @@ pub(crate) fn segment_closest_for_test(
     b1: Point3,
 ) -> (f64, f64, Point3, f64) {
     segment_closest(a0, a1, b0, b1)
+}
+
+/// `refine_cut_uv_with_budget` 的测试入口（验证预算耗尽时早退并返回显式错误）。
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn refine_cut_uv_with_budget_for_test(
+    first_surface: &Surface,
+    second_surface: &Surface,
+    points: &mut Vec<Point3>,
+    uv_first: &mut Vec<Uv>,
+    uv_second: &mut Vec<Uv>,
+    uv_target: f64,
+    chord_target: f64,
+    projection_residual: f64,
+    call_budget: usize,
+) -> AdvResult<()> {
+    refine_cut_uv_with_budget(
+        first_surface,
+        second_surface,
+        points,
+        uv_first,
+        uv_second,
+        uv_target,
+        chord_target,
+        projection_residual,
+        call_budget,
+    )
 }
