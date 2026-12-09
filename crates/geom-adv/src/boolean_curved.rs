@@ -1602,6 +1602,9 @@ impl Analysis {
                 &mut uv_first,
                 &mut uv_second,
                 self.options.uv_tolerance * 0.1,
+                // 3D 弦高目标：交线折线直接决定面域边界（圆锥横切的圆盘面积
+                // 误差 ~ 弦高），取 chord_tolerance/4 使圆盘面积相对误差 ~3e-6。
+                self.options.chord_tolerance * 0.25,
             )?;
         }
         let mut closed = curve.closed;
@@ -4794,9 +4797,18 @@ fn point_polyline_distance(point: Point3, polyline: &[Point3]) -> f64 {
     best
 }
 
-/// 数值交线的 **UV 自适应加密**：把每段 3D 中点分别投到两张面上，若参数中点
-/// 偏离两端参数均值超过 `target`，二分该段；投影失败（中点离曲面超过严格
-/// 残差）就放弃细分、按原折线接受（不伪造点）。
+/// 数值交线的**自适应加密**：同时控制两个误差源。
+///
+/// 1. **UV 参数中点偏差**（`uv_target`）：交线在 3D 里是直线、在某面参数域里
+///    强弯曲时（平面 × 环带面），UV 折线会把面域切掉一块。
+/// 2. **3D 弦高**（`chord_target`）：数值 marching 的步长按转角自适应，与
+///    `chord_tolerance` 无关——实测圆锥（已转 NURBS）× 水平面得到半径 0.5
+///    的圆只有 62 段，弦高 1.05e-3。这既让交线离周期 seam 边 1e-3（折线求交
+///    找不到交点 → 面域 T 型节点 → 装配不闭合），也让圆盘面积少 0.19%
+///    （圆锥横切交集体积直接差 1e-3 量级）。
+///
+/// 细分点用**交替投影**求交线上的真实点（而不是 3D 弦中点），投影失败就按
+/// 原折线接受（不伪造点）。
 #[allow(clippy::too_many_arguments)]
 fn refine_cut_uv(
     first_surface: &Surface,
@@ -4804,9 +4816,13 @@ fn refine_cut_uv(
     points: &mut Vec<Point3>,
     uv_first: &mut Vec<Uv>,
     uv_second: &mut Vec<Uv>,
-    target: f64,
+    uv_target: f64,
+    chord_target: f64,
 ) -> AdvResult<()> {
-    if points.len() < 2 || !target.is_finite() || target <= 0.0 {
+    if points.len() < 2 || !uv_target.is_finite() || uv_target <= 0.0 {
+        return Ok(());
+    }
+    if !chord_target.is_finite() || chord_target <= 0.0 {
         return Ok(());
     }
     let mut first = Projector::new(first_surface.clone())?;
@@ -4823,7 +4839,8 @@ fn refine_cut_uv(
             &mut second,
             start,
             end,
-            target,
+            uv_target,
+            chord_target,
             first_period,
             second_period,
             0,
@@ -4849,52 +4866,152 @@ fn refine_cut_segment(
     second: &mut Projector,
     start: (Point3, Uv, Uv),
     end: (Point3, Uv, Uv),
-    target: f64,
+    uv_target: f64,
+    chord_target: f64,
     first_period: Option<f64>,
     second_period: Option<f64>,
     depth: usize,
     output: &mut Vec<(Point3, Uv, Uv)>,
 ) {
-    const MAX_DEPTH: usize = 8;
+    const MAX_DEPTH: usize = 12;
     let middle_point = lerp_point(start.0, end.0, 0.5);
-    let middle_uv_first = [0.5 * (start.1[0] + end.1[0]), 0.5 * (start.1[1] + end.1[1])];
-    let middle_uv_second = [0.5 * (start.2[0] + end.2[0]), 0.5 * (start.2[1] + end.2[1])];
-    let projected_first = first.project(middle_point, Some(middle_uv_first));
-    let projected_second = second.project(middle_point, Some(middle_uv_second));
-    let (Ok(projected_first), Ok(projected_second)) = (projected_first, projected_second) else {
-        return;
+    // 参数中点必须按**周期就近**取：S-S 每个采样点的周期 u 是回绕到 [0,2π)
+    // 的原始值，直接算术平均会在跨接缝的段上取到对跖点（实测圆锥横切：
+    // 分段插入点被放到圆对面，交线点序来回折返、折线面积≈0、面域成为
+    // 退化环，装配缺面）。
+    let middle_uv_first = uv_midpoint(start.1, end.1, first_period);
+    let middle_uv_second = uv_midpoint(start.2, end.2, second_period);
+    // 弦中点通常**不在**曲面上（差一个弦高），严格残差的投影会直接失败；
+    // UV 判据只在投影成功时可用（3D 直线的交线弦中点恰在曲面上，此时成立）。
+    let projected_first = first.project(middle_point, Some(middle_uv_first)).ok();
+    let projected_second = second.project(middle_point, Some(middle_uv_second)).ok();
+    let deviation = match (projected_first, projected_second) {
+        (Some(projected_first), Some(projected_second)) => {
+            uv_deviation(projected_first, middle_uv_first, first_period).max(uv_deviation(
+                projected_second,
+                middle_uv_second,
+                second_period,
+            ))
+        }
+        _ => 0.0,
     };
-    let deviation = uv_deviation(projected_first, middle_uv_first, first_period).max(uv_deviation(
-        projected_second,
+    // 交线上的真实中点：从 A 的参数中点（严格在 A 上）出发交替投影。数值
+    // marching 的步长与弦高无关，只有把真实点找出来才能判断 3D 弦高、并用它
+    // 当细分点。
+    let on_curve = intersection_midpoint(
+        first,
+        second,
+        middle_uv_first,
         middle_uv_second,
-        second_period,
-    ));
-    if !deviation.is_finite() || deviation <= target || depth >= MAX_DEPTH {
+        chord_target,
+    );
+    let sag = on_curve
+        .map(|(point, _, _)| (point - middle_point).length())
+        .unwrap_or(0.0);
+    let needs_uv = deviation.is_finite() && deviation > uv_target;
+    let needs_chord = sag.is_finite() && sag > chord_target;
+    if !(needs_uv || needs_chord) || depth >= MAX_DEPTH {
+        return;
+    }
+    let split = match on_curve {
+        Some(point) => point,
+        None => match (projected_first, projected_second) {
+            (Some(projected_first), Some(projected_second)) => {
+                (middle_point, projected_first, projected_second)
+            }
+            _ => return,
+        },
+    };
+    // 细分点贴到端点上就停（避免无限递归）。
+    if (split.0 - start.0).length() <= 1e-12 || (split.0 - end.0).length() <= 1e-12 {
         return;
     }
     refine_cut_segment(
         first,
         second,
         start,
-        (middle_point, projected_first, projected_second),
-        target,
+        split,
+        uv_target,
+        chord_target,
         first_period,
         second_period,
         depth + 1,
         output,
     );
-    output.push((middle_point, projected_first, projected_second));
+    output.push(split);
     refine_cut_segment(
         first,
         second,
-        (middle_point, projected_first, projected_second),
+        split,
         end,
-        target,
+        uv_target,
+        chord_target,
         first_period,
         second_period,
         depth + 1,
         output,
     );
+}
+
+/// 交线上弦中点附近的**真实点**：交替投影到两张曲面，直到两曲面的间隙收敛。
+///
+/// 收敛判据用 `residual`（远小于弦高目标即可定位真实点），最多 16 轮；两张
+/// 曲面在该点附近相切/不收敛时返回 `None`，调用方退回弦中点（不伪造点）。
+fn intersection_midpoint(
+    first: &mut Projector,
+    second: &mut Projector,
+    hint_first: Uv,
+    hint_second: Uv,
+    residual: f64,
+) -> Option<(Point3, Uv, Uv)> {
+    let limit = (residual * 0.25).max(1e-12);
+    // 从 A 的参数中点出发：这个点**严格在 A 上**，到 B 的距离是交线弯曲的
+    // 一小部分，后续投影残差始终很小；直接从弦中点起步会因残差超限失败
+    // （弦中点离曲面一个弦高，严格残差的投影直接 Err）。
+    let mut uv_first = wrap_hint(first, hint_first);
+    let mut uv_second = hint_second;
+    let mut on_first = first.eval(uv_first).ok()?;
+    for _ in 0..16 {
+        let projected_second = second.project(on_first, Some(uv_second)).ok()?;
+        let on_second = second.eval(projected_second).ok()?;
+        let projected_first = first.project(on_second, Some(uv_first)).ok()?;
+        let next_first = first.eval(projected_first).ok()?;
+        uv_first = projected_first;
+        uv_second = projected_second;
+        let gap = (next_first - on_second).length();
+        let step = (next_first - on_first).length();
+        on_first = next_first;
+        if gap <= limit || step <= 1e-13 {
+            return Some((on_first, uv_first, uv_second));
+        }
+    }
+    None
+}
+
+/// 把参数 hint 的周期 u 回绕进曲面自然域，避免 unwrap 后的 u 落在结点域外。
+fn wrap_hint(projector: &Projector, hint: Uv) -> Uv {
+    let mut wrapped = hint;
+    if let (Some(period), Some((u_range, _))) = (projector.period_u(), projector.domain()) {
+        if period > 0.0 && u_range[1] > u_range[0] {
+            wrapped[0] = u_range[0] + (hint[0] - u_range[0]).rem_euclid(period);
+        }
+    }
+    wrapped
+}
+
+/// 参数中点：周期 u 按「两点间最短位移的一半」取，避免跨接缝时取到另一支。
+fn uv_midpoint(start: Uv, end: Uv, period: Option<f64>) -> Uv {
+    let delta = match period {
+        Some(period) if period > 0.0 => {
+            let mut delta = (end[0] - start[0]).rem_euclid(period);
+            if delta > 0.5 * period {
+                delta -= period;
+            }
+            delta
+        }
+        _ => end[0] - start[0],
+    };
+    [start[0] + 0.5 * delta, 0.5 * (start[1] + end[1])]
 }
 
 fn uv_deviation(projected: Uv, expected: Uv, period: Option<f64>) -> f64 {
@@ -5751,16 +5868,102 @@ fn triangulate_region(polygon: &[Uv]) -> Vec<[Uv; 3]> {
         }
     }
 
-    if polygon.len() > 200 {
-        // 大环（密度来自折线近似）：耳切 O(n³) 会卡死。做均匀抽稀到 <= 200 点
-        // 再耳切；抽稀损失由调用方按弦高控制（测量容差内）。
-        let step = (polygon.len() / 200).max(1);
-        let reduced: Vec<Uv> = polygon.iter().copied().step_by(step).collect();
-        if reduced.len() >= 3 {
-            return triangulate(&reduced, 1e-12);
+    decompose_trapezoids(polygon, signed)
+}
+
+/// 按 u 坐标做梯形分解，返回覆盖精确、方向与输入环一致的三角形。
+///
+/// 质心扇形只对「关于质心星形」的多边形精确。环面补区域（矩形减孔、弦切
+/// 缺口）不是星形的：扇形校验会失败，旧实现于是把环均匀抽稀到 200 点再耳切
+/// ——抽稀会切掉缺口/弦切边界，耳切在近共线残环上还会提前 break，实测三角
+/// 覆盖只剩原面积的 28%~72%，体积系统性偏低 1%~3%（G-3d 目标 A 的根因）。
+///
+/// 梯形分解只依赖「相邻两条竖向分界线之间、多边形边界条带内不相交」这一
+/// 简单多边形基本性质：取所有顶点的 u 作分界线，条带内用偶奇规则把上/下
+/// 边界配对，每个梯形拆成两个三角形。覆盖精确，方向与输入环一致（调用方
+/// 的带符号体积依赖方向）。
+fn decompose_trapezoids(polygon: &[Uv], signed: f64) -> Vec<[Uv; 3]> {
+    let count = polygon.len();
+    if count < 3 || signed.abs() <= 1e-18 {
+        return Vec::new();
+    }
+    let mut lines: Vec<f64> = polygon.iter().map(|point| point[0]).collect();
+    lines.sort_by(|left, right| left.total_cmp(right));
+    let span = lines.last().copied().unwrap_or(0.0) - lines.first().copied().unwrap_or(0.0);
+    if !span.is_finite() || span <= 0.0 {
+        return Vec::new();
+    }
+    // 投影回来的顶点坐标带 1e-16 量级噪声：近乎重合的 u 分界线必须并成一条，
+    // 否则会切出零宽条带、在中点处把端点当跨越边，交点数为奇数。
+    let thin = span * 1e-12;
+    lines.dedup_by(|left, right| (*left - *right).abs() <= thin);
+    if lines.len() < 2 {
+        return Vec::new();
+    }
+    // 竖直边不跨条带；水平边在条带内 v 为常数，由偶奇配对自然处理。
+    let mut edges: Vec<(Uv, Uv)> = Vec::with_capacity(count);
+    for index in 0..count {
+        let start = polygon[index];
+        let end = polygon[(index + 1) % count];
+        if start[0] != end[0] {
+            edges.push((start, end));
         }
     }
-    triangulate(polygon, 1e-12)
+    let value_at = |edge: &(Uv, Uv), u: f64| -> f64 {
+        let (start, end) = *edge;
+        start[1] + (end[1] - start[1]) * ((u - start[0]) / (end[0] - start[0]))
+    };
+    let mut triangles: Vec<[Uv; 3]> = Vec::new();
+    for window in lines.windows(2) {
+        let (u0, u1) = (window[0], window[1]);
+        if u1 - u0 <= thin {
+            continue;
+        }
+        let middle = 0.5 * (u0 + u1);
+        // 条带中点处按偶奇规则求交：跨中点的边按 v 排序后两两配对。
+        let mut crossings: Vec<(f64, usize)> = Vec::new();
+        for (index, edge) in edges.iter().enumerate() {
+            let low = edge.0[0].min(edge.1[0]);
+            let high = edge.0[0].max(edge.1[0]);
+            if low < middle && middle < high {
+                crossings.push((value_at(edge, middle), index));
+            }
+        }
+        if crossings.len() < 2 || crossings.len() % 2 != 0 {
+            // 简单多边形的中点必被偶数条边跨过；数值退化退回耳切（旧兜底），
+            // 不静默丢面积。
+            return triangulate(polygon, 1e-12);
+        }
+        crossings.sort_by(|left, right| left.0.total_cmp(&right.0));
+        for pair in crossings.chunks(2) {
+            let low_edge = &edges[pair[0].1];
+            let high_edge = &edges[pair[1].1];
+            let (low0, high0) = (value_at(low_edge, u0), value_at(high_edge, u0));
+            let (low1, high1) = (value_at(low_edge, u1), value_at(high_edge, u1));
+            for triangle in [
+                [[u0, low0], [u0, high0], [u1, high1]],
+                [[u0, low0], [u1, high1], [u1, low1]],
+            ] {
+                let area = signed_area(&triangle);
+                if area.abs() <= 1e-18 {
+                    continue;
+                }
+                // 方向与输入环一致：带符号体积的符号依赖它。
+                if area * signed < 0.0 {
+                    triangles.push([triangle[0], triangle[2], triangle[1]]);
+                } else {
+                    triangles.push(triangle);
+                }
+            }
+        }
+    }
+    // 覆盖度不变量：梯形分解必须精确覆盖（简单多边形恒成立）。极端数值
+    // 退化时退回耳切（方向按 CCW 归一化，与旧兜底同口径）。
+    let produced: f64 = triangles.iter().map(|t| signed_area(t).abs()).sum();
+    if (produced - signed.abs()).abs() > signed.abs() * 1e-9 + 1e-18 {
+        return triangulate(polygon, 1e-12);
+    }
+    triangles
 }
 
 /// 曲面在参数域内的 C0/C1 断线（NURBS 内部结点、解析曲面的脊线）。
@@ -6037,12 +6240,16 @@ fn measure_loop_polygon(
         .loops
         .get(loop_index)
         .ok_or_else(|| AdvError::new("measure.loop", format!("loops[{loop_index}] 越界")))?;
-    let use_pcurve = prefer_pcurve
-        && loop_.trims.iter().all(|trim_index| {
-            brep.trims
-                .get(*trim_index)
-                .is_some_and(|trim| trim.curve_2d.is_some())
-        });
+    let pcurves_available = loop_.trims.iter().all(|trim_index| {
+        brep.trims
+            .get(*trim_index)
+            .is_some_and(|trim| trim.curve_2d.is_some())
+    });
+    if prefer_pcurve && pcurves_available {
+        if let Some(polygon) = pcurve_loop_polygon(brep, loop_index, pcurve_chord)? {
+            return Ok(polygon);
+        }
+    }
     let mut polygon: Vec<Uv> = Vec::new();
     let mut previous_end: Option<Uv> = None;
     // 周期面同一 seam edge 在环里用两次时，两次必须落在自然域 u 的两端（与
@@ -6077,32 +6284,6 @@ fn measure_loop_polygon(
             }
             _ => None,
         };
-        if use_pcurve {
-            let curve_index = trim
-                .curve_2d
-                .ok_or_else(|| AdvError::new("measure.trim", "pcurve 快路缺少 curve2d"))?;
-            let curve = brep.curves.get(curve_index).ok_or_else(|| {
-                AdvError::new(
-                    "measure.trim",
-                    format!("trim {trim_index} 的 curve2d 索引 {curve_index} 越界"),
-                )
-            })?;
-            let mut chain = geom_ops::sample_pcurve(curve, pcurve_chord)?;
-            // 2D pcurve 的 `reversed` 是环使用方向（ON_Brep 的 m_c2 已按环方向
-            // 存储）；`trim.reversed` 只描述 3D 边方向，这里不重复使用——与
-            // `geom_ops::surface_edit::trim_uv_points` 同口径。
-            if curve.reversed() {
-                chain.reverse();
-            }
-            if let (Some(last), Some(first)) = (polygon.last().copied(), chain.first().copied()) {
-                if uv_distance(last, first) <= brep.tolerance * 10.0 {
-                    chain.remove(0);
-                }
-            }
-            previous_end = chain.last().copied();
-            polygon.extend(chain);
-            continue;
-        }
         let curve = trim
             .curve_3d
             .and_then(|index| brep.curves.get(index))
@@ -6188,7 +6369,76 @@ fn measure_loop_polygon(
             polygon.pop();
         }
     }
+    // 周期面兜底：3D 重投影的环在 u 上跨过超过 1.5 个周期，说明跨接缝的
+    // 分支选错（多边形会自我缠绕，signed_area 失去几何意义）。此时改用
+    // Brep 记录的精确 pcurve（构造时的 UV），不再依赖重投影猜分支。
+    if pcurves_available && !polygon.is_empty() {
+        if let Some(period) = projector.period_u() {
+            let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+            for uv in &polygon {
+                low = low.min(uv[0]);
+                high = high.max(uv[0]);
+            }
+            if period > 0.0 && high - low > period * 1.5 {
+                if let Some(pcurve) = pcurve_loop_polygon(brep, loop_index, pcurve_chord)? {
+                    if pcurve.len() >= 3 {
+                        return Ok(pcurve);
+                    }
+                }
+            }
+        }
+    }
     Ok(polygon)
+}
+
+/// 按 Brep 记录的 2D trim（pcurve）构造面环的 UV 多边形。
+///
+/// pcurve 是构造时的精确 UV 映射，不受 3D 折线重投影的周期分支影响；
+/// 缺 pcurve / 采样失败时返回 `None`，调用方退回 3D 重投影。
+fn pcurve_loop_polygon(
+    brep: &Brep,
+    loop_index: usize,
+    pcurve_chord: f64,
+) -> AdvResult<Option<Vec<Uv>>> {
+    let Some(loop_) = brep.loops.get(loop_index) else {
+        return Ok(None);
+    };
+    let mut polygon: Vec<Uv> = Vec::new();
+    for trim_index in &loop_.trims {
+        let Some(trim) = brep.trims.get(*trim_index) else {
+            return Ok(None);
+        };
+        let Some(curve_index) = trim.curve_2d else {
+            return Ok(None);
+        };
+        let Some(curve) = brep.curves.get(curve_index) else {
+            return Ok(None);
+        };
+        let Ok(mut chain) = geom_ops::sample_pcurve(curve, pcurve_chord) else {
+            // pcurve 采样失败：退回 3D 重投影（不因兜底路径失败而整体报错）。
+            return Ok(None);
+        };
+        // 2D pcurve 的 `reversed` 是环使用方向（ON_Brep 的 m_c2 已按环方向
+        // 存储）；`trim.reversed` 只描述 3D 边方向，这里不重复使用——与
+        // `geom_ops::surface_edit::trim_uv_points` 同口径。
+        if curve.reversed() {
+            chain.reverse();
+        }
+        if let (Some(last), Some(first)) = (polygon.last().copied(), chain.first().copied()) {
+            if uv_distance(last, first) <= brep.tolerance * 10.0 {
+                chain.remove(0);
+            }
+        }
+        polygon.extend(chain);
+    }
+    if polygon.len() >= 2 {
+        let first = polygon[0];
+        let last = *polygon.last().unwrap();
+        if uv_distance(first, last) <= brep.tolerance * 10.0 {
+            polygon.pop();
+        }
+    }
+    Ok(Some(polygon))
 }
 
 fn integrate_uv_polygon(
