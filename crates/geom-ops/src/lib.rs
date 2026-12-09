@@ -15,9 +15,10 @@ pub mod uv;
 pub mod uv_project;
 
 pub use construct::{
-    cone_solid, cylinder_solid, edge_trim_counts, extrude_solid, extrude_surface, loft_solid,
-    loft_solid_with_options, loft_surface, loft_surface_with_options, naked_edges, revolve_solid,
-    revolve_surface, solid_area, solid_volume, torus_solid, LoftOptions, CONSTRUCT_TOLERANCE,
+    box_solid, brep_bounds, cone_solid, cylinder_solid, edge_trim_counts, extrude_solid,
+    extrude_surface, loft_solid, loft_solid_with_options, loft_surface, loft_surface_with_options,
+    naked_edges, revolve_solid, revolve_surface, solid_area, solid_centroid, solid_volume,
+    torus_solid, transform_solid, Bounds, LoftOptions, CONSTRUCT_TOLERANCE,
 };
 pub use curve::{
     curve_domain, curve_evaluate, curve_is_closed, curve_is_periodic, curve_tangent, extend_curve,

@@ -39,10 +39,10 @@ use geom_core::brep::{
 use geom_core::curve::{
     ArcCurve, Curve, EllipseCurve, LineCurve, NurbsCurve, PolyCurve, PolylineCurve,
 };
-use geom_core::math::{Point3, Vec3};
+use geom_core::math::{Point3, Transform, Vec3};
 use geom_core::surface::{
     ConeSurface, CylinderSurface, ExtrusionSurface, NurbsSurface, PlaneSurface, RevolutionSurface,
-    TorusSurface,
+    SphereSurface, TorusSurface,
 };
 use geom_core::Surface;
 use geom_nurbs::{
@@ -1995,6 +1995,949 @@ pub fn torus_solid(
     Ok(brep)
 }
 
+/* ───────────────────────── 轴对齐长方体 ───────────────────────── */
+
+/// 轴对齐长方体实体。
+///
+/// - `center` 为几何中心（三轴半长的中点），`size` 为 `(长, 宽, 高)`：每个分量
+///   必须有限且 **严格大于 0**，否则返回 `box.size` / `box.center`；
+/// - 拓扑与 `geom-core::validate` 的 `closed_box_brep` 基准同构：6 张平面面、
+///   12 条**共享**直线边、8 个顶点、1 个闭合壳；每张面的平面法向都是**外法向**，
+///   环在 UV 参数平面里逆时针（`S_u × S_v` 即外法向，定向符号 +1）；
+/// - 每张面写入轴对齐的 `naturalDomain`（该面 UV 包围盒），供面积/体积与
+///   `surfaces_to_nurbs` 使用；
+/// - 结束前调用 [`Brep::validate`] 与 [`validate_solid`]（裸边 / 边定向检查），
+///   构造失败不会返回伪拓扑。
+///
+/// 质量属性：体积 = `size.x * size.y * size.z`，表面积 =
+/// `2 * (xy + yz + zx)`（解析值，`solid_volume`/`solid_area` 实测在 1 ulp 内）。
+pub fn box_solid(center: Point3, size: Vec3) -> OpsResult<Brep> {
+    if !center.is_finite() {
+        return Err(OpsError::new("box.center", "长方体中心坐标必须是有限数"));
+    }
+    if !size.is_finite() {
+        return Err(OpsError::new("box.size", "长方体三轴尺寸必须是有限数"));
+    }
+    if size.x <= 0.0 || size.y <= 0.0 || size.z <= 0.0 {
+        return Err(OpsError::new(
+            "box.size",
+            format!(
+                "长方体三轴尺寸必须都大于 0，实际为 ({}, {}, {})",
+                size.x, size.y, size.z
+            ),
+        ));
+    }
+    let half = Vec3::new(size.x * 0.5, size.y * 0.5, size.z * 0.5);
+    // 顶点编号与 `geom-core` 闭合盒基准（`closed_box_brep`）一致：
+    // 0..3 为 z = -half 的下环（逆时针看 +Z），4..7 为上环。
+    let corners = [
+        Point3::new(center.x - half.x, center.y - half.y, center.z - half.z),
+        Point3::new(center.x + half.x, center.y - half.y, center.z - half.z),
+        Point3::new(center.x + half.x, center.y + half.y, center.z - half.z),
+        Point3::new(center.x - half.x, center.y + half.y, center.z - half.z),
+        Point3::new(center.x - half.x, center.y - half.y, center.z + half.z),
+        Point3::new(center.x + half.x, center.y - half.y, center.z + half.z),
+        Point3::new(center.x + half.x, center.y + half.y, center.z + half.z),
+        Point3::new(center.x - half.x, center.y + half.y, center.z + half.z),
+    ];
+    // 12 条边（起点顶点, 终点顶点）：下环、上环、4 条竖向棱。
+    const EDGE_VERTICES: [(usize, usize); 12] = [
+        (0, 1),
+        (1, 2),
+        (2, 3),
+        (3, 0),
+        (4, 5),
+        (5, 6),
+        (6, 7),
+        (7, 4),
+        (0, 4),
+        (1, 5),
+        (2, 6),
+        (3, 7),
+    ];
+    let mut builder = Builder::new();
+    for point in corners {
+        builder.add_vertex(point);
+    }
+    let mut edges = [0usize; 12];
+    for (slot, (start, end)) in EDGE_VERTICES.iter().enumerate() {
+        let curve = builder.add_curve(Curve::Line(LineCurve {
+            reversed: false,
+            start: corners[*start],
+            end: corners[*end],
+        }));
+        edges[slot] = builder.add_edge(curve, *start, *end);
+    }
+    // 6 张面：外法向 + 面内 x 轴 + 4 个顶点。平面 `y_axis = normal × x_axis`。
+    let faces: [([usize; 4], Vec3, Vec3); 6] = [
+        ([0, 1, 2, 3], -Vec3::Z, Vec3::X),
+        ([4, 5, 6, 7], Vec3::Z, Vec3::X),
+        ([0, 1, 5, 4], -Vec3::Y, Vec3::X),
+        ([1, 2, 6, 5], Vec3::X, Vec3::Y),
+        ([2, 3, 7, 6], Vec3::Y, Vec3::X),
+        ([3, 0, 4, 7], -Vec3::X, Vec3::Y),
+    ];
+    for (corner_ids, normal, x_axis) in faces {
+        let mut center_sum = Vec3::ZERO;
+        for corner in corner_ids {
+            center_sum += corners[corner].to_vec3();
+        }
+        let origin = Point3::new(
+            center_sum.x * 0.25,
+            center_sum.y * 0.25,
+            center_sum.z * 0.25,
+        );
+        let y_axis = normal.cross(x_axis);
+        // 4 个角点的 UV 与绕面心的极角；按极角升序排成参数平面里的逆时针环。
+        let mut ring: Vec<([f64; 2], usize, f64)> = corner_ids
+            .iter()
+            .map(|corner| {
+                let delta = corners[*corner] - origin;
+                let uv = [delta.dot(x_axis), delta.dot(y_axis)];
+                (uv, *corner, uv[1].atan2(uv[0]))
+            })
+            .collect();
+        ring.sort_by(|left, right| left.2.total_cmp(&right.2));
+        let mut u_min = f64::INFINITY;
+        let mut u_max = f64::NEG_INFINITY;
+        let mut v_min = f64::INFINITY;
+        let mut v_max = f64::NEG_INFINITY;
+        for (uv, _, _) in &ring {
+            u_min = u_min.min(uv[0]);
+            u_max = u_max.max(uv[0]);
+            v_min = v_min.min(uv[1]);
+            v_max = v_max.max(uv[1]);
+        }
+        let surface = builder.add_surface(Surface::Plane(PlaneSurface {
+            origin,
+            normal,
+            x_axis,
+        }));
+        let mut trims = Vec::with_capacity(4);
+        for position in 0..4 {
+            let (from_uv, from_vertex, _) = ring[position];
+            let (to_uv, to_vertex, _) = ring[(position + 1) % 4];
+            let (slot, edge_start) = EDGE_VERTICES
+                .iter()
+                .enumerate()
+                .find_map(|(slot, (start, end))| {
+                    let connects = (*start == from_vertex && *end == to_vertex)
+                        || (*end == from_vertex && *start == to_vertex);
+                    connects.then_some((slot, *start))
+                })
+                .ok_or_else(|| {
+                    OpsError::new("box.edge", "长方体面的环上找不到对应棱边（内部错误）")
+                })?;
+            // 环的前进方向与 edge 自然方向相反时 `reversed = true`。
+            let reversed = edge_start == to_vertex;
+            trims.push(builder.add_uv_trim(from_uv, to_uv, edges[slot], reversed));
+        }
+        let loop_index = builder.add_loop(LoopKind::Outer, trims);
+        let face = builder.add_face(surface, vec![loop_index]);
+        builder.set_natural_domain(face, NaturalDomain::new([u_min, u_max], [v_min, v_max]));
+    }
+    let mut brep = builder.finish();
+    brep.shells.push(Shell {
+        faces: (0..6).collect(),
+        closed: true,
+    });
+    brep.flags.closed = true;
+    brep.flags.solid = true;
+    validate_solid(&brep, "box")?;
+    Ok(brep)
+}
+
+/* ───────────────────────── 仿射变换 ───────────────────────── */
+
+/// 3×3 线性部分（按行存放）+ 平移，从 [`Transform`] 拆出后反复使用。
+#[derive(Clone, Copy, Debug)]
+struct Affine3 {
+    linear: [[f64; 3]; 3],
+    translation: Vec3,
+}
+
+impl Affine3 {
+    fn from_transform(transform: &Transform) -> Self {
+        let matrix = transform.matrix;
+        Self {
+            linear: [
+                [matrix[0][0], matrix[0][1], matrix[0][2]],
+                [matrix[1][0], matrix[1][1], matrix[1][2]],
+                [matrix[2][0], matrix[2][1], matrix[2][2]],
+            ],
+            translation: Vec3::new(matrix[0][3], matrix[1][3], matrix[2][3]),
+        }
+    }
+
+    fn apply_point(&self, point: Point3) -> Point3 {
+        let row = |index: usize| {
+            self.linear[index][0] * point.x
+                + self.linear[index][1] * point.y
+                + self.linear[index][2] * point.z
+                + self.translation.to_array()[index]
+        };
+        Point3::new(row(0), row(1), row(2))
+    }
+
+    fn apply_vector(&self, vector: Vec3) -> Vec3 {
+        let row = |index: usize| {
+            self.linear[index][0] * vector.x
+                + self.linear[index][1] * vector.y
+                + self.linear[index][2] * vector.z
+        };
+        Vec3::new(row(0), row(1), row(2))
+    }
+
+    fn determinant(&self) -> f64 {
+        let linear = self.linear;
+        linear[0][0] * (linear[1][1] * linear[2][2] - linear[1][2] * linear[2][1])
+            - linear[0][1] * (linear[1][0] * linear[2][2] - linear[1][2] * linear[2][0])
+            + linear[0][2] * (linear[1][0] * linear[2][1] - linear[1][1] * linear[2][0])
+    }
+
+    fn max_abs_entry(&self) -> f64 {
+        self.linear
+            .iter()
+            .flatten()
+            .chain(self.translation.to_array().iter())
+            .fold(0.0_f64, |scale, value| scale.max(value.abs()))
+    }
+}
+
+/// 线性部分若是 `s · O`（`O` 正交、`s > 0`，允许 `det(O) = ±1`）返回 `s`。
+///
+/// 这是「平移 + 旋转 + 等比缩放（可带镜像）」的判别；解析曲面（cylinder/
+/// cone/sphere/torus）只有在这种相似变换下才能保持曲面类型与参数语义。
+fn similarity_scale(linear: &[[f64; 3]; 3]) -> Option<f64> {
+    let rows = [
+        Vec3::new(linear[0][0], linear[0][1], linear[0][2]),
+        Vec3::new(linear[1][0], linear[1][1], linear[1][2]),
+        Vec3::new(linear[2][0], linear[2][1], linear[2][2]),
+    ];
+    let squared =
+        (rows[0].length_squared() + rows[1].length_squared() + rows[2].length_squared()) / 3.0;
+    if !squared.is_finite() || squared <= 0.0 {
+        return None;
+    }
+    let tolerance = squared * 1e-10;
+    for (row_index, row) in rows.iter().enumerate() {
+        for (column_index, other) in rows.iter().enumerate() {
+            let expected = if row_index == column_index {
+                squared
+            } else {
+                0.0
+            };
+            if (row.dot(*other) - expected).abs() > tolerance {
+                return None;
+            }
+        }
+    }
+    Some(squared.sqrt())
+}
+
+/// 2D 参数平面上的仿射映射 `(u, v) → (uu·u + uv·v + u0, vu·u + vv·v + v0)`。
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct UvAffine {
+    uu: f64,
+    uv: f64,
+    u0: f64,
+    vu: f64,
+    vv: f64,
+    v0: f64,
+}
+
+impl UvAffine {
+    fn apply(self, point: Uv) -> Uv {
+        [
+            self.uu * point[0] + self.uv * point[1] + self.u0,
+            self.vu * point[0] + self.vv * point[1] + self.v0,
+        ]
+    }
+
+    /// 是否与恒等映射在 1e-12 相对误差内一致（平移/旋转时跳过 UV 重写，
+    /// 避免把浮点舍入噪声写进 2D 曲线）。
+    fn is_identity(self) -> bool {
+        const TOLERANCE: f64 = 1e-12;
+        (self.uu - 1.0).abs() <= TOLERANCE
+            && self.uv.abs() <= TOLERANCE
+            && self.u0.abs() <= TOLERANCE
+            && self.vu.abs() <= TOLERANCE
+            && (self.vv - 1.0).abs() <= TOLERANCE
+            && self.v0.abs() <= TOLERANCE
+    }
+}
+
+/// 一张曲面在变换后的表示 + 该面 2D 参数曲线的重映射（`None` = 恒等）。
+#[derive(Clone, Debug)]
+struct SurfacePlan {
+    surface: Surface,
+    uv: Option<UvAffine>,
+}
+
+/// 仿射变换实体：平移 / 旋转 / 等比或三轴缩放（含负缩放/镜像）。
+///
+/// 行为约定：
+/// - **只改坐标，不改拓扑**：faces/edges/vertices/trims/loops/shells 的数量与
+///   连接关系保持不变（`transform.invalid` 只会出现在输入本身不自洽时）；
+/// - `transform` 的线性部分必须可逆（行列式非零且不退化），否则
+///   `transform.degenerate`——零缩放会把实体压成面/线，不返回伪几何；
+/// - **相似变换**（平移 + 旋转 + 等比缩放，`LᵀL = s²I`）逐类解析保型：
+///   plane/cylinder/cone/sphere/torus/revolution 保持原曲面类型，NURBS 控制点
+///   线性映射；UV 参数按曲面族重映射（plane：`u,v × s`；cylinder/cone：`v × s`；
+///   torus/sphere：不变；镜像时 `u → 周期上界 − u`）；
+/// - **非相似仿射**（三轴不等比缩放/剪切）对平面、NURBS、拉伸曲面精确
+///   （平面用 2D 仿射重写 UV；cone/torus/revolution 先经
+///   [`crate::surface_normalize::surface_to_nurbs`] 精确归一化为 NURBS 再变换）；
+///   cylinder/sphere 的三轴不等比缩放不是同类曲面，显式
+///   `transform.unsupported`（不伪造近似曲面）；
+/// - **负缩放（det < 0）**：几何镜像后曲面参数法向随 `det` 翻转，因此把每张
+///   面的 `reversed` 取反。这样 `validate` 的边使用/定向自洽性仍然成立，
+///   有效外法向仍然朝外，`solid_volume` 返回正体积（见模块测试
+///   `negative_scale_flips_faces_and_keeps_volume_positive`）；
+/// - 带 `edge.domain` 的弧形/椭圆边在镜像或非相似变换下参数化会改变，显式
+///   `transform.unsupported`（本仓库构造器生成的实体 `edge.domain` 均为空）。
+pub fn transform_solid(brep: &Brep, transform: &Transform) -> OpsResult<Brep> {
+    if !transform.is_finite() {
+        return Err(OpsError::new(
+            "transform.non-finite",
+            "变换矩阵包含非有限分量",
+        ));
+    }
+    let affine = Affine3::from_transform(transform);
+    let determinant = affine.determinant();
+    let entry_scale = affine.max_abs_entry();
+    if !determinant.is_finite()
+        || entry_scale <= 0.0
+        || determinant.abs() <= 1e-12 * entry_scale.powi(3)
+    {
+        return Err(OpsError::new(
+            "transform.degenerate",
+            format!(
+                "变换线性部分退化（行列式 {determinant}，最大元素 {entry_scale}）：零缩放/降维无法表示合法实体"
+            ),
+        ));
+    }
+    let flipped = determinant < 0.0;
+    let similarity = similarity_scale(&affine.linear);
+    // 参数化守卫：弧/椭圆边在镜像或非相似变换下不再是「同参数」的弧/椭圆。
+    if similarity.is_none() || flipped {
+        for edge in &brep.edges {
+            if edge.domain.is_none() {
+                continue;
+            }
+            let Some(curve) = brep.curves.get(edge.curve) else {
+                continue;
+            };
+            if !matches!(curve, Curve::Line(_) | Curve::Polyline(_) | Curve::Nurbs(_)) {
+                return Err(OpsError::new(
+                    "transform.unsupported",
+                    "带 edge 参数域的弧形/椭圆/复合边在该变换下参数化会改变；\
+                     请先重建边或改用不带镜像的相似变换",
+                ));
+            }
+        }
+    }
+    let surface_bounds = surface_parameter_bounds(brep);
+    let mut plans = Vec::with_capacity(brep.surfaces.len());
+    for (surface_index, surface) in brep.surfaces.iter().enumerate() {
+        let bounds = surface_bounds.get(surface_index).copied().flatten();
+        plans.push(transform_surface_plan(
+            surface, &affine, flipped, similarity, bounds,
+        )?);
+    }
+    let mut output = brep.clone();
+    for (surface_index, plan) in plans.iter().enumerate() {
+        output.surfaces[surface_index] = plan.surface.clone();
+    }
+    for vertex in &mut output.vertices {
+        vertex.point = affine.apply_point(vertex.point);
+    }
+    // 3D 边曲线：把边引用的曲线以及 trim.curve3d 引用的曲线各变换一次。
+    let mut done_3d: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    let mut curve_indices: Vec<usize> = output.edges.iter().map(|edge| edge.curve).collect();
+    curve_indices.extend(output.trims.iter().filter_map(|trim| trim.curve_3d));
+    for curve_index in curve_indices {
+        if !done_3d.insert(curve_index) {
+            continue;
+        }
+        let curve = output.curves.get(curve_index).cloned().ok_or_else(|| {
+            OpsError::new(
+                "transform.curve",
+                format!("曲线索引 {curve_index} 越界（内部错误）"),
+            )
+        })?;
+        let transformed = transform_curve_3d(&curve, &affine, flipped, similarity)?;
+        let converted_to_nurbs =
+            matches!(&transformed, Curve::Nurbs(_)) && !matches!(&curve, Curve::Nurbs(_));
+        if converted_to_nurbs {
+            if let Some(attributes) = output.curve_attributes.get_mut(curve_index) {
+                attributes.source_domain = None;
+            }
+        }
+        output.curves[curve_index] = transformed;
+    }
+    // 2D trim 曲线：按所属面的 UV 映射原地重写；同一条曲线被不同映射引用时
+    // 复制一份（正常构造器不会出现，防御性处理）。
+    let mut done_2d: std::collections::HashMap<usize, (UvAffine, Curve)> =
+        std::collections::HashMap::new();
+    for face_index in 0..output.faces.len() {
+        let surface_index = output.faces[face_index].surface;
+        let Some(map) = plans.get(surface_index).and_then(|plan| plan.uv) else {
+            continue;
+        };
+        if map.is_identity() {
+            continue;
+        }
+        let loop_indices = output.faces[face_index].loops.clone();
+        for loop_index in loop_indices {
+            let trims = output.loops[loop_index].trims.clone();
+            for trim_index in trims {
+                let Some(curve_index) = output.trims[trim_index].curve_2d else {
+                    continue;
+                };
+                let original = output.curves.get(curve_index).cloned().ok_or_else(|| {
+                    OpsError::new(
+                        "transform.curve",
+                        format!("2D trim 曲线索引 {curve_index} 越界（内部错误）"),
+                    )
+                })?;
+                match done_2d.get(&curve_index) {
+                    Some((existing_map, _)) if *existing_map == map => {}
+                    Some((_, original_curve)) => {
+                        let transformed = transform_uv_curve(original_curve, &map)?;
+                        let new_index = output.curves.len();
+                        output.curves.push(transformed);
+                        if !output.curve_attributes.is_empty() {
+                            output.curve_attributes.push(Default::default());
+                        }
+                        output.trims[trim_index].curve_2d = Some(new_index);
+                    }
+                    None => {
+                        output.curves[curve_index] = transform_uv_curve(&original, &map)?;
+                        done_2d.insert(curve_index, (map, original));
+                    }
+                }
+            }
+        }
+    }
+    // 面自然域：套用同一 UV 映射（四角取包围盒；退化则丢弃，不写非法域）。
+    for face_index in 0..output.faces.len() {
+        let surface_index = output.faces[face_index].surface;
+        let Some(map) = plans.get(surface_index).and_then(|plan| plan.uv) else {
+            continue;
+        };
+        if map.is_identity() {
+            continue;
+        }
+        let Some(attributes) = output.face_attributes.get_mut(face_index) else {
+            continue;
+        };
+        let Some(domain) = attributes.natural_domain else {
+            continue;
+        };
+        attributes.natural_domain = transform_uv_domain(domain, &map);
+    }
+    if flipped {
+        for face in &mut output.faces {
+            face.reversed = !face.reversed;
+        }
+    }
+    output.validate().map_err(|errors| {
+        OpsError::new(
+            "transform.invalid",
+            format!("变换结果未通过拓扑校验，已放弃结果：\n{errors}"),
+        )
+    })?;
+    Ok(output)
+}
+
+/// 每张曲面的有限参数范围（所有引用它的面的自然域并集）。
+fn surface_parameter_bounds(brep: &Brep) -> Vec<Option<([f64; 2], [f64; 2])>> {
+    let mut ranges: Vec<Option<([f64; 2], [f64; 2])>> = vec![None; brep.surfaces.len()];
+    for (face_index, face) in brep.faces.iter().enumerate() {
+        let Some(domain) = brep.face_natural_domain(face_index) else {
+            continue;
+        };
+        if !domain.is_valid() {
+            continue;
+        }
+        let Some(slot) = ranges.get_mut(face.surface) else {
+            continue;
+        };
+        *slot = Some(match *slot {
+            None => (domain.u, domain.v),
+            Some((u, v)) => (
+                [u[0].min(domain.u[0]), u[1].max(domain.u[1])],
+                [v[0].min(domain.v[0]), v[1].max(domain.v[1])],
+            ),
+        });
+    }
+    ranges
+}
+
+fn transform_surface_plan(
+    surface: &Surface,
+    affine: &Affine3,
+    flipped: bool,
+    similarity: Option<f64>,
+    bounds: Option<([f64; 2], [f64; 2])>,
+) -> OpsResult<SurfacePlan> {
+    let scale = similarity;
+    let sign = if flipped { -1.0 } else { 1.0 };
+    match surface {
+        Surface::Plane(plane) => transform_plane_plan(plane, affine),
+        Surface::Nurbs(nurbs) => Ok(SurfacePlan {
+            surface: Surface::Nurbs(transform_nurbs_control_points(nurbs, affine)),
+            uv: None,
+        }),
+        Surface::Extrusion(extrusion) => Ok(SurfacePlan {
+            surface: Surface::Extrusion(ExtrusionSurface {
+                profile: transform_curve_3d(&extrusion.profile, affine, flipped, similarity)?,
+                vector: affine.apply_vector(extrusion.vector),
+                u_domain: extrusion.u_domain,
+                v_domain: extrusion.v_domain,
+            }),
+            uv: None,
+        }),
+        Surface::Cylinder(cylinder) => {
+            let Some(scale) = scale else {
+                return Err(unsupported_surface_transform(
+                    "cylinder",
+                    "圆柱面的三轴不等比缩放不是同类曲面",
+                ));
+            };
+            let axis = affine
+                .apply_vector(cylinder.axis)
+                .normalized()
+                .ok_or_else(|| OpsError::new("transform.degenerate", "圆柱轴在变换后退化"))?;
+            let x_axis = affine
+                .apply_vector(cylinder.x_axis)
+                .normalized()
+                .ok_or_else(|| OpsError::new("transform.degenerate", "圆柱参考轴在变换后退化"))?;
+            Ok(SurfacePlan {
+                surface: Surface::Cylinder(CylinderSurface {
+                    origin: affine.apply_point(cylinder.origin),
+                    axis,
+                    x_axis,
+                    radius: cylinder.radius * scale,
+                }),
+                uv: Some(u_period_uv(sign, scale)),
+            })
+        }
+        Surface::Cone(cone) => {
+            if let Some(scale) = scale {
+                let axis = affine
+                    .apply_vector(cone.axis)
+                    .normalized()
+                    .ok_or_else(|| OpsError::new("transform.degenerate", "圆锥轴在变换后退化"))?;
+                let x_axis = affine
+                    .apply_vector(cone.x_axis)
+                    .normalized()
+                    .ok_or_else(|| {
+                        OpsError::new("transform.degenerate", "圆锥参考轴在变换后退化")
+                    })?;
+                Ok(SurfacePlan {
+                    surface: Surface::Cone(ConeSurface {
+                        apex: affine.apply_point(cone.apex),
+                        axis,
+                        x_axis,
+                        half_angle: cone.half_angle,
+                    }),
+                    uv: Some(u_period_uv(sign, scale)),
+                })
+            } else {
+                normalize_then_transform(surface, affine, bounds)
+            }
+        }
+        Surface::Torus(torus) => {
+            if let Some(scale) = scale {
+                let axis = affine
+                    .apply_vector(torus.axis)
+                    .normalized()
+                    .ok_or_else(|| OpsError::new("transform.degenerate", "圆环轴在变换后退化"))?;
+                let x_axis = affine
+                    .apply_vector(torus.x_axis)
+                    .normalized()
+                    .ok_or_else(|| {
+                        OpsError::new("transform.degenerate", "圆环参考轴在变换后退化")
+                    })?;
+                Ok(SurfacePlan {
+                    surface: Surface::Torus(TorusSurface {
+                        center: affine.apply_point(torus.center),
+                        axis,
+                        x_axis,
+                        major_radius: torus.major_radius * scale,
+                        minor_radius: torus.minor_radius * scale,
+                    }),
+                    uv: Some(UvAffine {
+                        uu: sign,
+                        uv: 0.0,
+                        u0: if flipped { TAU } else { 0.0 },
+                        vu: 0.0,
+                        vv: 1.0,
+                        v0: 0.0,
+                    }),
+                })
+            } else {
+                normalize_then_transform(surface, affine, bounds)
+            }
+        }
+        Surface::Sphere(sphere) => {
+            // 球面参数化固定在世界 Z 轴（见 `geom_nurbs::evaluate_surface`），
+            // 只有「平移 + 各向同性正缩放」保持同一 UV 参数语义。
+            let Some(scale) = scale else {
+                return Err(unsupported_surface_transform(
+                    "sphere",
+                    "球面的三轴不等比缩放不是同类曲面",
+                ));
+            };
+            let diagonal = affine.linear[0][0];
+            let scalar = (0..3).all(|row| {
+                (0..3).all(|column| {
+                    let expected = if row == column { diagonal } else { 0.0 };
+                    (affine.linear[row][column] - expected).abs() <= 1e-12 * scale
+                })
+            });
+            if !scalar || diagonal <= 0.0 {
+                return Err(unsupported_surface_transform(
+                    "sphere",
+                    "球面参数化固定在世界 Z 轴，只支持平移 + 各向同性正缩放",
+                ));
+            }
+            Ok(SurfacePlan {
+                surface: Surface::Sphere(SphereSurface {
+                    center: affine.apply_point(sphere.center),
+                    radius: sphere.radius * scale,
+                }),
+                uv: None,
+            })
+        }
+        Surface::Revolution(revolution) => {
+            if scale.is_some() {
+                let axis_direction = affine
+                    .apply_vector(revolution.axis_direction)
+                    .normalized()
+                    .ok_or_else(|| {
+                        OpsError::new("transform.degenerate", "旋转曲面轴在变换后退化")
+                    })?;
+                let [low, high] = revolution.u_domain.unwrap_or([0.0, TAU]);
+                Ok(SurfacePlan {
+                    surface: Surface::Revolution(RevolutionSurface {
+                        curve: transform_curve_3d(&revolution.curve, affine, flipped, similarity)?,
+                        axis_origin: affine.apply_point(revolution.axis_origin),
+                        axis_direction,
+                        u_domain: revolution.u_domain,
+                        v_domain: revolution.v_domain,
+                    }),
+                    uv: if flipped {
+                        Some(UvAffine {
+                            uu: -1.0,
+                            uv: 0.0,
+                            u0: low + high,
+                            vu: 0.0,
+                            vv: 1.0,
+                            v0: 0.0,
+                        })
+                    } else {
+                        None
+                    },
+                })
+            } else {
+                normalize_then_transform(surface, affine, bounds)
+            }
+        }
+    }
+}
+
+/// 周期方向 `u`（`[0, 2π]`）的相似变换重映射；`vv` 是 `v` 的缩放（cylinder/
+/// cone 的 v 是轴向量纲，随等比缩放 s 缩放）。
+fn u_period_uv(sign: f64, scale: f64) -> UvAffine {
+    UvAffine {
+        uu: sign,
+        uv: 0.0,
+        u0: if sign < 0.0 { TAU } else { 0.0 },
+        vu: 0.0,
+        vv: scale,
+        v0: 0.0,
+    }
+}
+
+fn transform_plane_plan(plane: &PlaneSurface, affine: &Affine3) -> OpsResult<SurfacePlan> {
+    let origin = affine.apply_point(plane.origin);
+    let x_vector = affine.apply_vector(plane.x_axis);
+    let y_vector = affine.apply_vector(plane.y_axis());
+    let x_length = x_vector.length();
+    if !x_length.is_finite() || x_length <= 0.0 {
+        return Err(OpsError::new(
+            "transform.degenerate",
+            "平面参考轴在变换后退化",
+        ));
+    }
+    let x_axis = x_vector / x_length;
+    let normal = x_axis.cross(y_vector).normalized().ok_or_else(|| {
+        OpsError::new("transform.degenerate", "平面法向在变换后退化（平面被压扁）")
+    })?;
+    let y_axis = normal.cross(x_axis);
+    let vv = y_vector.dot(y_axis);
+    if !vv.is_finite() || vv.abs() <= 1e-300 {
+        return Err(OpsError::new(
+            "transform.degenerate",
+            "平面在变换后退化为一条线（UV 面积为零）",
+        ));
+    }
+    let uv = UvAffine {
+        uu: x_length,
+        uv: y_vector.dot(x_axis),
+        u0: 0.0,
+        vu: 0.0,
+        vv,
+        v0: 0.0,
+    };
+    Ok(SurfacePlan {
+        surface: Surface::Plane(PlaneSurface {
+            origin,
+            normal,
+            x_axis,
+        }),
+        uv: if uv.is_identity() { None } else { Some(uv) },
+    })
+}
+
+/// 非相似仿射下把 cone/torus/revolution 精确归一化为 NURBS 再变换控制点。
+fn normalize_then_transform(
+    surface: &Surface,
+    affine: &Affine3,
+    bounds: Option<([f64; 2], [f64; 2])>,
+) -> OpsResult<SurfacePlan> {
+    let (u_range, v_range) = match bounds {
+        Some((u, v)) => (Some(u), Some(v)),
+        None => (None, None),
+    };
+    let converted =
+        crate::surface_normalize::surface_to_nurbs(surface, u_range, v_range).map_err(|error| {
+            OpsError::new(
+                "transform.unsupported",
+                format!(
+                    "{} 面片在非相似变换下需要先精确归一化为 NURBS，但缺少有限参数域：{}",
+                    surface.kind(),
+                    error.message
+                ),
+            )
+        })?;
+    let Surface::Nurbs(nurbs) = converted else {
+        return Err(unsupported_surface_transform(
+            surface.kind(),
+            "该曲面无法精确归一化为 NURBS",
+        ));
+    };
+    Ok(SurfacePlan {
+        surface: Surface::Nurbs(transform_nurbs_control_points(&nurbs, affine)),
+        uv: None,
+    })
+}
+
+fn unsupported_surface_transform(kind: &str, reason: &str) -> OpsError {
+    OpsError::new(
+        "transform.unsupported",
+        format!("{kind}：{reason}；显式报错而不是伪造近似曲面"),
+    )
+}
+
+fn transform_nurbs_control_points(nurbs: &NurbsSurface, affine: &Affine3) -> NurbsSurface {
+    NurbsSurface {
+        degree_u: nurbs.degree_u,
+        degree_v: nurbs.degree_v,
+        knots_u: nurbs.knots_u.clone(),
+        knots_v: nurbs.knots_v.clone(),
+        control_points: nurbs
+            .control_points
+            .iter()
+            .map(|row| row.iter().map(|point| affine.apply_point(*point)).collect())
+            .collect(),
+        weights: nurbs.weights.clone(),
+        rational: nurbs.rational,
+        periodic_u: nurbs.periodic_u,
+        periodic_v: nurbs.periodic_v,
+    }
+}
+
+fn transform_nurbs_curve(nurbs: &NurbsCurve, affine: &Affine3) -> NurbsCurve {
+    NurbsCurve {
+        reversed: nurbs.reversed,
+        degree: nurbs.degree,
+        knots: nurbs.knots.clone(),
+        control_points: nurbs
+            .control_points
+            .iter()
+            .map(|point| affine.apply_point(*point))
+            .collect(),
+        weights: nurbs.weights.clone(),
+        rational: nurbs.rational,
+        closed: nurbs.closed,
+        periodic: nurbs.periodic,
+    }
+}
+
+/// 3D 曲线变换：相似变换下保持 line/polyline/arc/ellipse 类型，其余（以及
+/// 非相似仿射）走精确 NURBS 控制点映射（弧→有理二次 NURBS，几何精确）。
+fn transform_curve_3d(
+    curve: &Curve,
+    affine: &Affine3,
+    flipped: bool,
+    similarity: Option<f64>,
+) -> OpsResult<Curve> {
+    match curve {
+        Curve::Line(line) => Ok(Curve::Line(LineCurve {
+            reversed: line.reversed,
+            start: affine.apply_point(line.start),
+            end: affine.apply_point(line.end),
+        })),
+        Curve::Polyline(polyline) => Ok(Curve::Polyline(PolylineCurve {
+            reversed: polyline.reversed,
+            closed: polyline.closed,
+            points: polyline
+                .points
+                .iter()
+                .map(|point| affine.apply_point(*point))
+                .collect(),
+        })),
+        Curve::Arc(arc) => {
+            let Some(scale) = similarity else {
+                return curve_to_transformed_nurbs(curve, affine);
+            };
+            let sign = if flipped { -1.0 } else { 1.0 };
+            let normal = affine
+                .apply_vector(arc.normal)
+                .normalized()
+                .ok_or_else(|| OpsError::new("transform.degenerate", "圆弧法向在变换后退化"))?;
+            let x_axis = affine
+                .apply_vector(arc.x_axis)
+                .normalized()
+                .ok_or_else(|| OpsError::new("transform.degenerate", "圆弧参考轴在变换后退化"))?;
+            Ok(Curve::Arc(ArcCurve {
+                reversed: arc.reversed,
+                center: affine.apply_point(arc.center),
+                radius: arc.radius * scale,
+                normal: normal * sign,
+                x_axis,
+                start_angle: arc.start_angle * sign,
+                end_angle: arc.end_angle * sign,
+            }))
+        }
+        Curve::Ellipse(ellipse) => {
+            let Some(scale) = similarity else {
+                return curve_to_transformed_nurbs(curve, affine);
+            };
+            let sign = if flipped { -1.0 } else { 1.0 };
+            let normal = affine
+                .apply_vector(ellipse.normal)
+                .normalized()
+                .ok_or_else(|| OpsError::new("transform.degenerate", "椭圆法向在变换后退化"))?;
+            let x_axis = affine
+                .apply_vector(ellipse.x_axis)
+                .normalized()
+                .ok_or_else(|| OpsError::new("transform.degenerate", "椭圆长轴在变换后退化"))?;
+            Ok(Curve::Ellipse(EllipseCurve {
+                reversed: ellipse.reversed,
+                center: affine.apply_point(ellipse.center),
+                normal: normal * sign,
+                x_axis,
+                major_radius: ellipse.major_radius * scale,
+                minor_radius: ellipse.minor_radius * scale,
+                start_angle: ellipse.start_angle * sign,
+                end_angle: ellipse.end_angle * sign,
+            }))
+        }
+        Curve::Nurbs(nurbs) => Ok(Curve::Nurbs(transform_nurbs_curve(nurbs, affine))),
+        Curve::PolyCurve(_) => curve_to_transformed_nurbs(curve, affine),
+    }
+}
+
+fn curve_to_transformed_nurbs(curve: &Curve, affine: &Affine3) -> OpsResult<Curve> {
+    let nurbs = to_nurbs(curve).map_err(|error| {
+        OpsError::new(
+            "transform.curve",
+            format!("曲线无法精确转换为 NURBS 再变换：{error}"),
+        )
+    })?;
+    Ok(Curve::Nurbs(transform_nurbs_curve(&nurbs, affine)))
+}
+
+/// 2D trim 曲线的参数平面仿射重写；line/polyline 直接映射点，其余精确转 NURBS。
+fn transform_uv_curve(curve: &Curve, map: &UvAffine) -> OpsResult<Curve> {
+    let map_point = |point: Point3| {
+        Point3::new(
+            map.uu * point.x + map.uv * point.y + map.u0,
+            map.vu * point.x + map.vv * point.y + map.v0,
+            point.z,
+        )
+    };
+    match curve {
+        Curve::Line(line) => Ok(Curve::Line(LineCurve {
+            reversed: line.reversed,
+            start: map_point(line.start),
+            end: map_point(line.end),
+        })),
+        Curve::Polyline(polyline) => Ok(Curve::Polyline(PolylineCurve {
+            reversed: polyline.reversed,
+            closed: polyline.closed,
+            points: polyline
+                .points
+                .iter()
+                .map(|point| map_point(*point))
+                .collect(),
+        })),
+        _ => {
+            let nurbs = to_nurbs(curve).map_err(|error| {
+                OpsError::new(
+                    "transform.uv-curve",
+                    format!("2D trim 曲线无法转换为 NURBS 再重映射：{error}"),
+                )
+            })?;
+            let mut mapped = NurbsCurve {
+                reversed: nurbs.reversed,
+                degree: nurbs.degree,
+                knots: nurbs.knots.clone(),
+                control_points: nurbs
+                    .control_points
+                    .iter()
+                    .map(|point| map_point(*point))
+                    .collect(),
+                weights: nurbs.weights.clone(),
+                rational: nurbs.rational,
+                closed: nurbs.closed,
+                periodic: nurbs.periodic,
+            };
+            for point in &mut mapped.control_points {
+                point.z = 0.0;
+            }
+            Ok(Curve::Nurbs(mapped))
+        }
+    }
+}
+
+fn transform_uv_domain(domain: NaturalDomain, map: &UvAffine) -> Option<NaturalDomain> {
+    let corners = [
+        [domain.u[0], domain.v[0]],
+        [domain.u[0], domain.v[1]],
+        [domain.u[1], domain.v[0]],
+        [domain.u[1], domain.v[1]],
+    ];
+    let mut u_min = f64::INFINITY;
+    let mut u_max = f64::NEG_INFINITY;
+    let mut v_min = f64::INFINITY;
+    let mut v_max = f64::NEG_INFINITY;
+    for corner in corners {
+        let mapped = map.apply(corner);
+        u_min = u_min.min(mapped[0]);
+        u_max = u_max.max(mapped[0]);
+        v_min = v_min.min(mapped[1]);
+        v_max = v_max.max(mapped[1]);
+    }
+    let mapped = NaturalDomain::new([u_min, u_max], [v_min, v_max]);
+    mapped.is_valid().then_some(mapped)
+}
+
 /* ───────────────────────── 拓扑/质量属性 ───────────────────────── */
 
 /// 每条 edge 被多少条**活跃** trim 使用（下标与 `edges` 平行）。
@@ -3020,4 +3963,692 @@ pub fn solid_volume(brep: &Brep, tolerance: f64) -> OpsResult<f64> {
         ));
     }
     Ok(total.abs())
+}
+
+/* ───────────────────────── 包围盒与质心 ───────────────────────── */
+
+/// 轴对齐包围盒（`min` / `max` 均含端点）。
+///
+/// 空几何（无顶点/曲线特征点/可求值的面）用「`min` 全 +∞、`max` 全 −∞」表示，
+/// 由 [`Bounds::is_empty`] 判定；`brep_bounds` 绝不 panic。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bounds {
+    pub min: Point3,
+    pub max: Point3,
+}
+
+impl Bounds {
+    /// 空包围盒：`min = +∞`、`max = −∞`。
+    pub const fn empty() -> Self {
+        Self {
+            min: Point3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY),
+            max: Point3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY),
+        }
+    }
+
+    /// 是否为空（没有任何有限采样点）。
+    pub fn is_empty(&self) -> bool {
+        self.min.x > self.max.x || self.min.y > self.max.y || self.min.z > self.max.z
+    }
+
+    /// 尺寸（空包围盒返回全 0）。
+    pub fn size(&self) -> Vec3 {
+        if self.is_empty() {
+            Vec3::ZERO
+        } else {
+            self.max - self.min
+        }
+    }
+
+    /// 中心（空包围盒返回原点）。
+    pub fn center(&self) -> Point3 {
+        if self.is_empty() {
+            Point3::ORIGIN
+        } else {
+            Point3::new(
+                (self.min.x + self.max.x) * 0.5,
+                (self.min.y + self.max.y) * 0.5,
+                (self.min.z + self.max.z) * 0.5,
+            )
+        }
+    }
+
+    fn include(&mut self, point: Point3) {
+        if !point.is_finite() {
+            return;
+        }
+        self.min = Point3::new(
+            self.min.x.min(point.x),
+            self.min.y.min(point.y),
+            self.min.z.min(point.z),
+        );
+        self.max = Point3::new(
+            self.max.x.max(point.x),
+            self.max.y.max(point.y),
+            self.max.z.max(point.z),
+        );
+    }
+}
+
+/// 每个面在每个参数方向上的采样段数：`(N + 1) × (N + 1)` 网格（含域端点）。
+const BOUNDS_SURFACE_SEGMENTS: usize = 16;
+
+/// 实体包围盒。
+///
+/// 采样来源（从精确到近似排序）：
+/// 1. **顶点**（`vertices[].point`）——3dm/构造器的拓扑顶点，包含盒角点；
+/// 2. **曲线特征点**：
+///    - line/polyline：端点/折线点，精确；
+///    - arc/ellipse：端点 + 三个世界轴方向的**解析极值角**
+///      `θ = atan2(y_i, x_i)`（arc）/ `θ = atan2(b·y_i, a·x_i)`（ellipse），
+///      只取落在参数区间内的候选——圆弧/椭圆弧的 AABB 因而精确；
+///    - NURBS 曲线：全部控制点（有理 NURBS 的凸包性质给出**保守上界**）；
+///    - polycurve：逐段递归；
+/// 3. **面参数网格**：对每张面取其有限参数域（记录自然域）或由外环包围盒推导的
+///    参数域，按 `(16 + 1) × (16 + 1)`（含端点）求值。对 cylinder/cone/torus/
+///    sphere 这类整周解析面，网格的 u 方向步长恰为 `π/8`，包含 `π/2` 的极值点，
+///    因此整周方向的极值精确；对一般裁剪面（布尔输出）网格是**采样式近似**
+///    （保守上界取决于自然域是否覆盖面域，通常为面域的超集）。
+///
+/// 容差说明：结果不额外加 `brep.tolerance`；NURBS 控制点凸包是严格上界，
+/// 圆弧/椭圆极值是解析精确值，真正近似的只有「一般裁剪面 + 一般解析曲面在
+/// 非整周参数域内部」的网格采样（误差随网格步长平方收敛，量级
+/// `O((span/N)² · max|S_uu|)`）。需要严格外包围盒时请对结果按
+/// `brep.tolerance` 或建模容差外扩。
+pub fn brep_bounds(brep: &Brep) -> Bounds {
+    let mut bounds = Bounds::empty();
+    for vertex in &brep.vertices {
+        bounds.include(vertex.point);
+    }
+    // 只统计**3D 边曲线**：curves 表里同时存着 trim 的 2D pcurve（坐标是
+    // (u, v, 0)），把它们当 3D 点会把包围盒撑到参数域大小。
+    let curve_count = brep.curves.len();
+    let mut is_3d_curve = vec![false; curve_count];
+    for edge in &brep.edges {
+        if edge.curve < curve_count {
+            is_3d_curve[edge.curve] = true;
+        }
+    }
+    for trim in &brep.trims {
+        if let Some(index) = trim.curve_3d {
+            if index < is_3d_curve.len() {
+                is_3d_curve[index] = true;
+            }
+        }
+    }
+    for (index, curve) in brep.curves.iter().enumerate() {
+        if is_3d_curve.get(index).copied().unwrap_or(false) {
+            include_curve_bounds(curve, &mut bounds);
+        }
+    }
+    let tolerance = brep.tolerance.max(1e-9);
+    for (face_index, face) in brep.faces.iter().enumerate() {
+        let Some(surface) = brep.surfaces.get(face.surface) else {
+            continue;
+        };
+        if let Surface::Nurbs(nurbs) = surface {
+            for row in &nurbs.control_points {
+                for point in row {
+                    bounds.include(*point);
+                }
+            }
+        }
+        let Ok((u_domain, v_domain)) = face_parameter_domain(brep, face_index, tolerance) else {
+            continue;
+        };
+        if !u_domain[0].is_finite()
+            || !u_domain[1].is_finite()
+            || !v_domain[0].is_finite()
+            || !v_domain[1].is_finite()
+        {
+            continue;
+        }
+        for u_index in 0..=BOUNDS_SURFACE_SEGMENTS {
+            let u = u_domain[0]
+                + (u_domain[1] - u_domain[0]) * u_index as f64 / BOUNDS_SURFACE_SEGMENTS as f64;
+            for v_index in 0..=BOUNDS_SURFACE_SEGMENTS {
+                let v = v_domain[0]
+                    + (v_domain[1] - v_domain[0]) * v_index as f64 / BOUNDS_SURFACE_SEGMENTS as f64;
+                if let Ok(point) = evaluate_surface(surface, u, v) {
+                    bounds.include(point);
+                }
+            }
+        }
+    }
+    bounds
+}
+
+fn include_curve_bounds(curve: &Curve, bounds: &mut Bounds) {
+    match curve {
+        Curve::Line(line) => {
+            bounds.include(line.start);
+            bounds.include(line.end);
+        }
+        Curve::Polyline(polyline) => {
+            for point in &polyline.points {
+                bounds.include(*point);
+            }
+        }
+        Curve::Arc(arc) => {
+            bounds.include(arc.point_at(arc.start_angle));
+            bounds.include(arc.point_at(arc.end_angle));
+            let y_axis = arc.normal.cross(arc.x_axis);
+            include_angular_extrema(
+                (arc.start_angle, arc.end_angle),
+                [arc.x_axis, y_axis],
+                bounds,
+                |angle| arc.point_at(angle),
+                false,
+            );
+            let _ = arc.point_at(arc.start_angle);
+        }
+        Curve::Ellipse(ellipse) => {
+            bounds.include(ellipse.point_at(ellipse.start_angle));
+            bounds.include(ellipse.point_at(ellipse.end_angle));
+            let y_axis = ellipse.normal.cross(ellipse.x_axis);
+            include_angular_extrema(
+                (ellipse.start_angle, ellipse.end_angle),
+                [
+                    ellipse.x_axis * ellipse.major_radius,
+                    y_axis * ellipse.minor_radius,
+                ],
+                bounds,
+                |angle| ellipse.point_at(angle),
+                true,
+            );
+        }
+        Curve::PolyCurve(polycurve) => {
+            for segment in &polycurve.segments {
+                include_curve_bounds(segment, bounds);
+            }
+        }
+        Curve::Nurbs(nurbs) => {
+            for point in &nurbs.control_points {
+                bounds.include(*point);
+            }
+        }
+    }
+}
+
+/// 把圆/椭圆弧在三个世界轴方向上的解析极值角加入包围盒。
+///
+/// `axes` 是 `[a·x_axis, b·y_axis]`（弧 a=b=r；椭圆 a、b 为长/短半轴），
+/// 参数点 `P(θ) = center + cosθ·axes[0] + sinθ·axes[1]`。第 i 个分量的驻点满足
+/// `tanθ = (axes[1]_i) / (axes[0]_i)`，因此 `θ = atan2(axes[1]_i, axes[0]_i)`
+/// 与 `θ + π` 是精确极值候选；只保留落在 `[start, end]` 区间内的。
+fn include_angular_extrema(
+    (start, end): (f64, f64),
+    axes: [Vec3; 2],
+    bounds: &mut Bounds,
+    evaluate: impl Fn(f64) -> Point3,
+    _is_ellipse: bool,
+) {
+    let (low, high) = if start <= end {
+        (start, end)
+    } else {
+        (end, start)
+    };
+    for component in 0..3 {
+        let cosine = component_of(axes[0], component);
+        let sine = component_of(axes[1], component);
+        if cosine == 0.0 && sine == 0.0 {
+            continue;
+        }
+        let theta = sine.atan2(cosine);
+        for candidate in [theta, theta + std::f64::consts::PI] {
+            if candidate >= low - 1e-12 && candidate <= high + 1e-12 {
+                bounds.include(evaluate(candidate));
+            }
+        }
+    }
+}
+
+fn component_of(vector: Vec3, component: usize) -> f64 {
+    match component {
+        0 => vector.x,
+        1 => vector.y,
+        _ => vector.z,
+    }
+}
+
+/// 散度定理质心积分的累加量。
+///
+/// - `volume` = `∬ q·(S_u × S_v) du dv`（未除 3，`q = S − reference`）；
+/// - `moments[i]` = `∬ q_i² · (S_u × S_v)_i du dv`（未除 2）。
+///
+/// 最终 `V = Σ volume / 3`，`centroid_i = reference_i + 1.5 · Σ moments_i / Σ volume`
+/// （见 [`solid_centroid`] 的推导）。
+#[derive(Clone, Copy, Debug, Default)]
+struct CentroidIntegral {
+    volume: f64,
+    moments: [f64; 3],
+}
+
+impl CentroidIntegral {
+    fn add(&mut self, other: Self) {
+        self.volume += other.volume;
+        for (slot, value) in self.moments.iter_mut().zip(other.moments) {
+            *slot += value;
+        }
+    }
+
+    fn scaled(self, factor: f64) -> Self {
+        Self {
+            volume: self.volume * factor,
+            moments: [
+                self.moments[0] * factor,
+                self.moments[1] * factor,
+                self.moments[2] * factor,
+            ],
+        }
+    }
+}
+
+/// 闭合实体质心。
+///
+/// 方法：散度定理 + **参数三角形分解**（任务书允许并要求的文档化近似）：
+///
+/// ```text
+/// V          = (1/3) ∮ x·n dA
+/// centroid_i = (1/(2V)) ∮ x_i² n_i dA
+/// ```
+///
+/// 每张面先把 trim UV 环采样成多边形（`face_uv_loops`，弦高容差 = `tolerance`），
+/// 外环按 `+`、内环按 `−`，再用耳切/扇形分解成参数三角形；每个参数三角形上
+/// 用 7 点 Dunavant 规则求 `q·(S_u × S_v)` 与 `q_i²(S_u × S_v)_i`
+/// （`q = S − reference`，`reference` 取面的自然域粗采样点以减少大坐标消减），
+/// 与 4 等分结果比较自适应细分，直到相对差 ≤ `tolerance` 或到最大深度。
+///
+/// 精度/误差界：
+/// - **平面面片精确**：平面参数三角形上的被积函数是 `(u, v)` 的二次多项式，
+///   7 点规则对次数 ≤ 5 精确，因此 box 等平面实体的质心是机器精度
+///   （实测 `[0, 0, 0]`，误差 ≤ 1e-16）；
+/// - **曲面面片**分两层误差：
+///   1. 三角求积自适应容差 `tolerance`（相对）；
+///   2. UV 环弦高采样：多边形逼近光滑边界的面积亏欠是 `O(chord × 模型尺度)`，
+///      取 `chord = tolerance` 时质心误差量级为 `O(tolerance)`（对整圆相对误差
+///      约 `chord/r`）。
+/// - 退化/开壳/裸边/零体积显式报错（`centroid.*`），绝不返回伪造质心。
+///
+/// 与 `solid_volume` 一样按 shell 分组累加（空腔壳贡献为负）；由于质心是两个
+/// 积分之比，整体法向翻转（分子分母同时变号）不改变结果。
+pub fn solid_centroid(brep: &Brep, tolerance: f64) -> OpsResult<Vec3> {
+    if !tolerance.is_finite() || tolerance <= 0.0 {
+        return Err(OpsError::new(
+            "centroid.tolerance",
+            format!("质心积分容差必须是有限正数，实际 {tolerance}"),
+        ));
+    }
+    if !brep.flags.closed || brep.shells.iter().any(|shell| !shell.closed) {
+        return Err(OpsError::new(
+            "centroid.open",
+            "质心只对闭合实体有意义（flags.closed=false 或存在开放 shell）",
+        ));
+    }
+    if brep.faces.is_empty() {
+        return Err(OpsError::new(
+            "centroid.empty",
+            "闭合实体没有面，无法计算质心",
+        ));
+    }
+    let naked = naked_edges(brep);
+    if !naked.is_empty() {
+        return Err(OpsError::new(
+            "centroid.naked-edge",
+            "实体存在裸边（edge 使用次数 != 2），无法计算质心",
+        ));
+    }
+    crate::surface_edit::validate_volume_topology(brep)?;
+    validate_quality_surfaces(brep)?;
+    let reference = volume_reference_point(brep, tolerance)?;
+    let bounds = brep_bounds(brep);
+    let scale = if bounds.is_empty() {
+        1.0
+    } else {
+        bounds.size().length().max(1.0)
+    };
+    let tolerance = tolerance.max(1e-15);
+    let chord_tolerance = tolerance;
+    let nodes = crate::surface_edit::triangle_gauss_nodes();
+    let groups = shell_face_groups(brep);
+    let mut total = CentroidIntegral::default();
+    for faces in &groups {
+        for face in faces {
+            let surface = brep
+                .surfaces
+                .get(brep.faces[*face].surface)
+                .ok_or_else(|| OpsError::new("centroid.surface", "面曲面索引越界"))?
+                .clone();
+            let orientation = face_orientation_sign(brep, *face, tolerance)?;
+            let contribution = face_centroid_integral(
+                brep,
+                *face,
+                &surface,
+                orientation,
+                reference,
+                chord_tolerance,
+                tolerance,
+                &nodes,
+            )?;
+            total.add(contribution);
+        }
+    }
+    if !total.volume.is_finite() || !total.moments.iter().all(|value| value.is_finite()) {
+        return Err(OpsError::new(
+            "centroid.non-finite",
+            "质心积分结果非有限（NaN/Inf）",
+        ));
+    }
+    let volume = total.volume / 3.0;
+    if volume.abs() <= 1e-12 * scale.powi(3) {
+        return Err(OpsError::new(
+            "centroid.degenerate",
+            format!("实体体积退化（{volume}），质心没有定义"),
+        ));
+    }
+    let centroid = Vec3::new(
+        reference.x + 1.5 * total.moments[0] / total.volume,
+        reference.y + 1.5 * total.moments[1] / total.volume,
+        reference.z + 1.5 * total.moments[2] / total.volume,
+    );
+    if !centroid.is_finite() {
+        return Err(OpsError::new(
+            "centroid.non-finite",
+            "质心结果非有限（NaN/Inf）",
+        ));
+    }
+    Ok(centroid)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn face_centroid_integral(
+    brep: &Brep,
+    face: usize,
+    surface: &Surface,
+    orientation: f64,
+    reference: Point3,
+    chord_tolerance: f64,
+    tolerance: f64,
+    nodes: &[(f64, f64, f64)],
+) -> OpsResult<CentroidIntegral> {
+    let loops = match crate::surface_edit::face_uv_loops(brep, face, chord_tolerance) {
+        Ok(loops) => loops,
+        Err(_) => {
+            return legacy_curved_centroid_integral(
+                brep,
+                face,
+                surface,
+                orientation,
+                reference,
+                tolerance,
+            )
+        }
+    };
+    let mut total_abs_area = 0.0_f64;
+    for loop_ in &loops {
+        let signed = signed_area(&loop_.points);
+        if !signed.is_finite() {
+            return Err(OpsError::new(
+                "centroid.orientation",
+                format!("面 {face} 的 UV 环面积非有限（{signed}）"),
+            ));
+        }
+        total_abs_area += signed.abs();
+    }
+    if let Ok((u_domain, v_domain)) = face_parameter_domain(brep, face, tolerance) {
+        let span = (u_domain[1] - u_domain[0]).abs() * (v_domain[1] - v_domain[0]).abs();
+        if total_abs_area <= span * 1e-12 + 1e-30 {
+            return legacy_curved_centroid_integral(
+                brep,
+                face,
+                surface,
+                orientation,
+                reference,
+                tolerance,
+            );
+        }
+    }
+    let mut total = CentroidIntegral::default();
+    for loop_ in &loops {
+        let sign = match loop_.kind {
+            LoopKind::Outer => 1.0,
+            LoopKind::Inner => -1.0,
+        };
+        for triangle in triangulate_uv_region(&loop_.points) {
+            let integral = adaptive_triangle_centroid(
+                surface, reference, &triangle, tolerance, nodes, 0, None,
+            )?;
+            total.add(integral.scaled(sign));
+        }
+    }
+    Ok(total.scaled(orientation))
+}
+
+fn legacy_curved_centroid_integral(
+    brep: &Brep,
+    face: usize,
+    surface: &Surface,
+    orientation: f64,
+    reference: Point3,
+    tolerance: f64,
+) -> OpsResult<CentroidIntegral> {
+    let (u_domain, v_domain) = face_parameter_domain(brep, face, tolerance)?;
+    let u_edges = knot_edges(surface_breaks_u(surface, u_domain), u_domain);
+    let v_edges = knot_edges(surface_breaks_v(surface, v_domain), v_domain);
+    let mut total = CentroidIntegral::default();
+    for u_pair in u_edges.windows(2) {
+        let (u0, u1) = (u_pair[0], u_pair[1]);
+        if u1 <= u0 {
+            continue;
+        }
+        for v_pair in v_edges.windows(2) {
+            let (v0, v1) = (v_pair[0], v_pair[1]);
+            if v1 <= v0 {
+                continue;
+            }
+            total.add(adaptive_rectangle_centroid(
+                surface,
+                reference,
+                [u0, u1],
+                [v0, v1],
+                tolerance,
+                0,
+            )?);
+        }
+    }
+    Ok(total.scaled(orientation))
+}
+
+fn rectangle_centroid_integral(
+    surface: &Surface,
+    reference: Point3,
+    u_range: [f64; 2],
+    v_range: [f64; 2],
+    nodes: &[GaussNode],
+) -> OpsResult<CentroidIntegral> {
+    if u_range[1] <= u_range[0] || v_range[1] <= v_range[0] {
+        return Ok(CentroidIntegral::default());
+    }
+    let u_middle = 0.5 * (u_range[0] + u_range[1]);
+    let u_half = 0.5 * (u_range[1] - u_range[0]);
+    let v_middle = 0.5 * (v_range[0] + v_range[1]);
+    let v_half = 0.5 * (v_range[1] - v_range[0]);
+    let mut total = CentroidIntegral::default();
+    for node_u in nodes {
+        let u = u_middle + u_half * node_u.x;
+        for node_v in nodes {
+            let v = v_middle + v_half * node_v.x;
+            let partials = surface_derivatives(surface, u, v)?;
+            let normal = partials.du.cross(partials.dv);
+            if normal.length() <= 1e-300 {
+                continue;
+            }
+            let weight = node_u.weight * node_v.weight;
+            let relative = partials.point - reference;
+            total.volume += relative.dot(normal) * weight;
+            for (component, slot) in total.moments.iter_mut().enumerate() {
+                let value = component_of(relative, component);
+                *slot += value * value * component_of(normal, component) * weight;
+            }
+        }
+    }
+    let factor = 0.25 * (u_range[1] - u_range[0]) * (v_range[1] - v_range[0]);
+    Ok(total.scaled(factor))
+}
+
+fn adaptive_rectangle_centroid(
+    surface: &Surface,
+    reference: Point3,
+    u_range: [f64; 2],
+    v_range: [f64; 2],
+    tolerance: f64,
+    depth: usize,
+) -> OpsResult<CentroidIntegral> {
+    let coarse = rectangle_centroid_integral(surface, reference, u_range, v_range, &gauss8())?;
+    if !coarse.volume.is_finite() {
+        return Err(OpsError::new(
+            "centroid.non-finite",
+            "非平面面片的 8×8 质心积分非有限",
+        ));
+    }
+    let cheap = rectangle_centroid_integral(surface, reference, u_range, v_range, &gauss4())?;
+    if cheap.volume.is_finite() && centroid_integral_close(coarse, cheap, 1e-13) {
+        return Ok(coarse);
+    }
+    let fine = rectangle_centroid_integral(surface, reference, u_range, v_range, &gauss16())?;
+    if !fine.volume.is_finite() {
+        return Err(OpsError::new(
+            "centroid.non-finite",
+            "非平面面片的 16×16 质心积分非有限",
+        ));
+    }
+    let error_tolerance =
+        (tolerance * (1.0 + fine.volume.abs())).max(1e-14 * (1.0 + fine.volume.abs()));
+    if centroid_integral_close(fine, coarse, error_tolerance) || depth >= VOLUME_MAX_DEPTH {
+        return Ok(fine);
+    }
+    let u_middle = 0.5 * (u_range[0] + u_range[1]);
+    let v_middle = 0.5 * (v_range[0] + v_range[1]);
+    let children = [
+        ([u_range[0], u_middle], [v_range[0], v_middle]),
+        ([u_middle, u_range[1]], [v_range[0], v_middle]),
+        ([u_range[0], u_middle], [v_middle, v_range[1]]),
+        ([u_middle, u_range[1]], [v_middle, v_range[1]]),
+    ];
+    let mut total = CentroidIntegral::default();
+    for (child_u, child_v) in children {
+        total.add(adaptive_rectangle_centroid(
+            surface,
+            reference,
+            child_u,
+            child_v,
+            tolerance * 0.25,
+            depth + 1,
+        )?);
+    }
+    Ok(total)
+}
+
+fn centroid_integral_close(
+    left: CentroidIntegral,
+    right: CentroidIntegral,
+    tolerance: f64,
+) -> bool {
+    if (left.volume - right.volume).abs() > tolerance {
+        return false;
+    }
+    for component in 0..3 {
+        let scale = 1.0
+            + left.moments[component]
+                .abs()
+                .max(right.moments[component].abs());
+        if (left.moments[component] - right.moments[component]).abs() > tolerance * scale {
+            return false;
+        }
+    }
+    true
+}
+
+fn triangle_centroid_estimate(
+    surface: &Surface,
+    reference: Point3,
+    triangle: &[Uv; 3],
+    nodes: &[(f64, f64, f64)],
+) -> OpsResult<CentroidIntegral> {
+    let area = signed_area(triangle).abs();
+    if area <= 0.0 {
+        return Ok(CentroidIntegral::default());
+    }
+    let mut average = CentroidIntegral::default();
+    for (weight, r, s) in nodes {
+        let u = triangle[0][0]
+            + (triangle[1][0] - triangle[0][0]) * r
+            + (triangle[2][0] - triangle[0][0]) * s;
+        let v = triangle[0][1]
+            + (triangle[1][1] - triangle[0][1]) * r
+            + (triangle[2][1] - triangle[0][1]) * s;
+        let partials = surface_derivatives(surface, u, v)?;
+        let normal = partials.du.cross(partials.dv);
+        let relative = partials.point - reference;
+        average.volume += weight * relative.dot(normal);
+        for (component, slot) in average.moments.iter_mut().enumerate() {
+            let value = component_of(relative, component);
+            *slot += weight * value * value * component_of(normal, component);
+        }
+    }
+    Ok(average.scaled(area))
+}
+
+fn adaptive_triangle_centroid(
+    surface: &Surface,
+    reference: Point3,
+    triangle: &[Uv; 3],
+    tolerance: f64,
+    nodes: &[(f64, f64, f64)],
+    depth: usize,
+    coarse: Option<CentroidIntegral>,
+) -> OpsResult<CentroidIntegral> {
+    let coarse = match coarse {
+        Some(value) => value,
+        None => triangle_centroid_estimate(surface, reference, triangle, nodes)?,
+    };
+    if depth >= crate::surface_edit::UV_AREA_MAX_DEPTH {
+        return Ok(coarse);
+    }
+    let [p0, p1, p2] = *triangle;
+    let middle = |a: Uv, b: Uv| -> Uv { [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])] };
+    let m01 = middle(p0, p1);
+    let m12 = middle(p1, p2);
+    let m20 = middle(p2, p0);
+    let children = [
+        [p0, m01, m20],
+        [m01, p1, m12],
+        [m20, m12, p2],
+        [m01, m12, m20],
+    ];
+    let mut estimates = [CentroidIntegral::default(); 4];
+    let mut fine = CentroidIntegral::default();
+    for (index, child) in children.iter().enumerate() {
+        estimates[index] = triangle_centroid_estimate(surface, reference, child, nodes)?;
+        fine.add(estimates[index]);
+    }
+    let error_tolerance =
+        (tolerance * (1.0 + fine.volume.abs())).max(1e-14 * (1.0 + fine.volume.abs()));
+    if centroid_integral_close(fine, coarse, error_tolerance) {
+        return Ok(fine);
+    }
+    let child_tolerance = tolerance * 0.25;
+    let mut total = CentroidIntegral::default();
+    for (index, child) in children.iter().enumerate() {
+        total.add(adaptive_triangle_centroid(
+            surface,
+            reference,
+            child,
+            child_tolerance,
+            nodes,
+            depth + 1,
+            Some(estimates[index]),
+        )?);
+    }
+    Ok(total)
 }

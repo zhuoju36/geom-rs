@@ -59,9 +59,11 @@ dependencies = [
 name = "geom-sidecar"
 version = "0.1.0"
 dependencies = [
+ "geom-adv",
  "geom-core",
  "geom-mesh",
  "geom-nurbs",
+ "geom-ops",
  "serde",
  "serde_json",
 ]

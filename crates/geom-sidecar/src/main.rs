@@ -1,12 +1,17 @@
-//! `geom-sidecar`：3dm Brep NDJSON → 中性 `bio-geom` v1 JSON / 三角网格。
+//! `geom-sidecar`：3dm Brep NDJSON → 中性 `bio-geom` v1 JSON / 三角网格 /
+//! 长驻建模会话。
 //!
-//! 两种模式：
+//! 三种模式：
 //! - 默认（M0 行为）：解析 → 校验 → 规范化中性 JSON，每行一个 Brep；
 //! - `--tessellate`（M2-A）：解析 → 校验 → `geom-mesh` 三角化，每行输出一个
 //!   `bio-geom-mesh` 网格；`--mesh-out <path>` 可把网格写到单独文件。
+//! - `--model`：长驻建模会话（NDJSON 请求/响应，`id → Brep` 会话表），
+//!   支持 box/cylinder/cone/torus 构造、布尔、变换、三角化与质量属性查询。
 //!
 //! 网格模式支持 `--deflection` / `--angle` / `--max-triangles` / 焊接容差，
 //! 便于 LOD 与批量基准；统计仍走 `--stats`（stderr 一行 JSON）。
+
+mod model;
 
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
@@ -30,9 +35,17 @@ geom-sidecar — 3dm Brep 中性 JSON 规范化 / 三角化（M2-A）
   geom-sidecar --tessellate [--deflection <d>] [--angle <a>]
                [--max-triangles <n>] [--mesh-out <path>] [--stats]
 
+  geom-sidecar --model [--input <path>]
+
 参数：
   --input <path>        输入 NDJSON 文件（默认 stdin）
   --tessellate          三角化模式：输出 bio-geom-mesh 网格行
+  --model               建模会话模式：stdin 每行一条 JSON 请求，stdout 每行
+                        一条 JSON 响应；进程长驻，维护 id → Brep 会话表。
+                        请求 op：status/create/boolean/transform/tessellate/
+                        query/dispose/close（详见 crate::model 文档）。
+                        rotate 的轴过世界原点，scale 也以世界原点为中心；
+                        translate/rotate/scale 可组合（先 scale 再 rotate 再 translate）
   --mesh-out <path>     网格写入文件（默认 stdout）；stdout 不再输出中性 JSON
   --deflection <f64>    弦高误差（模型单位，默认 0.01）
   --angle <f64>         法向夹角上限（弧度，默认 0.35）
@@ -53,6 +66,7 @@ struct Options {
     stats: bool,
     fail_fast: bool,
     tessellate: bool,
+    model: bool,
     mesh_out: Option<PathBuf>,
     deflection: Option<f64>,
     angle: Option<f64>,
@@ -98,6 +112,7 @@ where
             "--stats" => options.stats = true,
             "--fail-fast" => options.fail_fast = true,
             "--tessellate" => options.tessellate = true,
+            "--model" => options.model = true,
             "--input" => {
                 let value = iterator
                     .next()
@@ -191,6 +206,19 @@ where
         return Err(
             "--deflection/--angle/--max-triangles/--weld-tolerance 需要与 --tessellate 一起使用"
                 .to_string(),
+        );
+    }
+    if options.model
+        && (options.tessellate
+            || options.mesh_out.is_some()
+            || options.fail_fast
+            || options.deflection.is_some()
+            || options.angle.is_some()
+            || options.max_triangles.is_some()
+            || options.weld_tolerance.is_some())
+    {
+        return Err(
+            "--model 不能与 --tessellate/--mesh-out/--fail-fast/三角化参数一起使用".to_string(),
         );
     }
     Ok(ParsedArgs::Run(options))
@@ -322,7 +350,13 @@ fn main() -> ExitCode {
             println!("geom-sidecar {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
-        ParsedArgs::Run(options) => run(options),
+        ParsedArgs::Run(options) => {
+            if options.model {
+                model::run(options.input.as_deref())
+            } else {
+                run(options)
+            }
+        }
     }
 }
 

@@ -1,0 +1,833 @@
+//! `geom-sidecar --model`：长驻建模会话（NDJSON 逐行请求/响应）。
+//!
+//! 进程在内存里维护 `id → Brep` 的会话表；stdin 每行一条 JSON 请求，stdout
+//! 每行一条 JSON 响应（**stderr 只放诊断日志**，不污染 stdout）。一行坏请求
+//! 只回一条错误响应，绝不终止进程（除非收到 `close` 或 stdin EOF）。
+//!
+//! 支持的 op：`status` / `create` / `boolean` / `transform` / `tessellate` /
+//! `query` / `dispose` / `close`；错误码稳定为 `body-not-found`、
+//! `invalid-parameter`、`operation-failed`、`unsupported-kind`。
+//!
+//! 协议细节（与任务书一致，另做两点向后兼容）：
+//! - 布尔 op 名就是 `union` / `intersection` / `difference`；
+//!   任务书示例把请求 op 与布尔 op 都写成 `"op"`（JSON 重复键），因此这里
+//!   同时接受 `{"op":"union",...}` 与 `{"op":"boolean","booleanOp":"union",...}`；
+//! - `dispose` 对不存在的 id 幂等：`ok:true` + `freed:false`。
+//!
+//! `transform` 的语义：`translate` / `rotate` / `scale` 可单独或组合使用，组合
+//! 顺序是「先 scale，再 rotate，最后 translate」；`rotate` 的轴过**世界原点**，
+//! `scale` 也以世界原点为中心（与任务书示例一致）。
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, BufWriter, Write};
+use std::path::Path;
+use std::process::ExitCode;
+
+use geom_adv::{
+    boolean, boolean_curved, BooleanOp, BooleanOptions, CurvedBooleanOptions, PlanarSolid,
+};
+use geom_core::brep::Brep;
+use geom_core::math::{Point3, Transform, Vec3};
+use geom_core::surface::Surface;
+use geom_mesh::{tessellate, TessellationOptions};
+use geom_ops::{
+    box_solid, brep_bounds, cone_solid, cylinder_solid, solid_area, solid_centroid, solid_volume,
+    torus_solid, transform_solid,
+};
+use serde_json::{json, Map, Value};
+
+const BODY_NOT_FOUND: &str = "body-not-found";
+const INVALID_PARAMETER: &str = "invalid-parameter";
+const OPERATION_FAILED: &str = "operation-failed";
+const UNSUPPORTED_KIND: &str = "unsupported-kind";
+
+type ParamResult<T> = Result<T, String>;
+
+/// 建模会话：`id → Brep`。
+#[derive(Default)]
+struct Session {
+    bodies: HashMap<String, Brep>,
+}
+
+/// `--model` 模式入口：读取 `input`（或 stdin）直到 `close` / EOF。
+pub(crate) fn run(input: Option<&Path>) -> ExitCode {
+    let mut reader: Box<dyn BufRead> = match input {
+        Some(path) => match File::open(path) {
+            Ok(file) => Box::new(BufReader::new(file)),
+            Err(error) => {
+                eprintln!(
+                    "[geom-sidecar --model] 无法打开输入 {}：{error}",
+                    path.display()
+                );
+                return ExitCode::from(2);
+            }
+        },
+        None => Box::new(BufReader::new(io::stdin())),
+    };
+    let stdout = io::stdout();
+    let mut out = BufWriter::new(stdout.lock());
+    let mut session = Session::default();
+    let mut line = Vec::new();
+    let mut line_number: u64 = 0;
+    loop {
+        line.clear();
+        match reader.read_until(b'\n', &mut line) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(error) => {
+                eprintln!("[geom-sidecar --model] 读取 stdin 失败：{error}");
+                return ExitCode::from(2);
+            }
+        }
+        line_number += 1;
+        // 非法 UTF-8 按「坏 JSON 行」处理（继续服务），而不是像默认模式那样
+        // 直接以 IO 错误退出：长驻进程不能因为一行坏字节死掉。
+        let text = String::from_utf8_lossy(&line);
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let response = match serde_json::from_str::<Value>(trimmed) {
+            Ok(value) => session.handle(&value),
+            Err(error) => error_response(
+                "",
+                INVALID_PARAMETER,
+                format!("第 {line_number} 行不是合法 JSON：{error}"),
+            ),
+        };
+        let closing = response.get("ok") == Some(&Value::Bool(true))
+            && response.get("op").and_then(Value::as_str) == Some("close");
+        if let Err(error) = write_response(&mut out, &response) {
+            eprintln!("[geom-sidecar --model] 写 stdout 失败：{error}");
+            return ExitCode::from(2);
+        }
+        if closing {
+            return ExitCode::SUCCESS;
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn write_response(out: &mut impl Write, response: &Value) -> io::Result<()> {
+    serde_json::to_writer(&mut *out, response).map_err(io::Error::other)?;
+    out.write_all(b"\n")?;
+    out.flush()
+}
+
+fn error_response(op: &str, code: &str, message: impl Into<String>) -> Value {
+    json!({
+        "ok": false,
+        "op": op,
+        "code": code,
+        "message": message.into(),
+    })
+}
+
+impl Session {
+    fn handle(&mut self, request: &Value) -> Value {
+        let Some(object) = request.as_object() else {
+            return error_response("", INVALID_PARAMETER, "请求必须是 JSON 对象（每行一条）");
+        };
+        let Some(op) = object.get("op").and_then(Value::as_str) else {
+            return error_response("", INVALID_PARAMETER, "请求缺少字符串字段 op");
+        };
+        if matches!(op, "union" | "intersection" | "difference") {
+            return self.boolean(object, op);
+        }
+        match op {
+            "status" => json!({
+                "ok": true,
+                "op": "status",
+                "bodies": self.bodies.len(),
+                "version": env!("CARGO_PKG_VERSION"),
+            }),
+            "create" => self.create(object),
+            "boolean" => {
+                // `{"op":"boolean","op":"union"}`（重复键）在 serde_json 里最后
+                // 一个键生效，已在上面按 union 处理；这里处理显式 boolean 请求。
+                let boolean_op = ["booleanOp", "boolean", "bool", "kind"]
+                    .iter()
+                    .find_map(|name| object.get(*name).and_then(Value::as_str));
+                match boolean_op {
+                    Some(boolean_op) if is_boolean_op(boolean_op) => {
+                        self.boolean(object, boolean_op)
+                    }
+                    _ => error_response(
+                        "boolean",
+                        INVALID_PARAMETER,
+                        "boolean 请求需要 op 字段 \"union\"|\"intersection\"|\"difference\"，\
+                         或 \"booleanOp\" 取同样三个值",
+                    ),
+                }
+            }
+            "transform" => self.transform(object),
+            "tessellate" => self.tessellate(object),
+            "query" => self.query(object),
+            "dispose" => self.dispose(object),
+            "close" => json!({ "ok": true, "op": "close" }),
+            other => error_response(
+                other,
+                INVALID_PARAMETER,
+                format!(
+                    "未知 op：{other:?}（支持 status/create/boolean/transform/tessellate/query/dispose/close）"
+                ),
+            ),
+        }
+    }
+
+    fn create(&mut self, object: &Map<String, Value>) -> Value {
+        let id = match required_string(object, &["id"], "create 需要非空字符串 id") {
+            Ok(id) => id,
+            Err(message) => return error_response("create", INVALID_PARAMETER, message),
+        };
+        if self.bodies.contains_key(&id) {
+            return error_response(
+                "create",
+                INVALID_PARAMETER,
+                format!("id {id:?} 已存在；请先 dispose 再重新 create"),
+            );
+        }
+        let kind = match required_string(object, &["kind"], "create 需要字符串 kind") {
+            Ok(kind) => kind,
+            Err(message) => return error_response("create", INVALID_PARAMETER, message),
+        };
+        let params = match object.get("params") {
+            Some(Value::Object(params)) => params,
+            Some(_) => {
+                return error_response("create", INVALID_PARAMETER, "params 必须是 JSON 对象")
+            }
+            None => return error_response("create", INVALID_PARAMETER, "create 需要 params 对象"),
+        };
+        let built = match kind.as_str() {
+            "box" => create_box(params),
+            "cylinder" => create_cylinder(params),
+            "cone" => create_cone(params),
+            "torus" => create_torus(params),
+            _ => {
+                return error_response(
+                    "create",
+                    UNSUPPORTED_KIND,
+                    format!("不支持的 kind：{kind:?}（支持 box/cylinder/cone/torus）"),
+                )
+            }
+        };
+        let brep = match built {
+            Ok(brep) => brep,
+            Err(message) => return error_response("create", INVALID_PARAMETER, message),
+        };
+        if let Err(errors) = brep.validate() {
+            return error_response(
+                "create",
+                OPERATION_FAILED,
+                format!("构造结果未通过拓扑校验：{errors}"),
+            );
+        }
+        let counts = brep.counts();
+        self.bodies.insert(id.clone(), brep);
+        json!({
+            "ok": true,
+            "op": "create",
+            "id": id,
+            "faces": counts.faces,
+            "edges": counts.edges,
+            "vertices": counts.vertices,
+        })
+    }
+
+    fn boolean(&mut self, object: &Map<String, Value>, op_name: &str) -> Value {
+        let Some(operation) = boolean_operation(op_name) else {
+            return error_response(
+                "boolean",
+                INVALID_PARAMETER,
+                format!("未知布尔运算：{op_name:?}（union|intersection|difference）"),
+            );
+        };
+        let id = match required_string(object, &["id"], "boolean 需要非空字符串 id") {
+            Ok(id) => id,
+            Err(message) => return error_response("boolean", INVALID_PARAMETER, message),
+        };
+        if self.bodies.contains_key(&id) {
+            return error_response(
+                "boolean",
+                INVALID_PARAMETER,
+                format!("id {id:?} 已存在；请先 dispose 再重新布尔"),
+            );
+        }
+        let first = match self.body_by(object, &["a", "first", "left"], "boolean") {
+            Ok(body) => body,
+            Err(response) => return response,
+        };
+        let second = match self.body_by(object, &["b", "second", "right"], "boolean") {
+            Ok(body) => body,
+            Err(response) => return response,
+        };
+        let result = if all_planar(first) && all_planar(second) {
+            // 全平面输入走 `geom_adv::boolean`（`boolean_curved` 会因共面平面
+            // 面片显式拒绝 `boolean.curved-coincident`）。
+            match (
+                PlanarSolid::from_brep(first),
+                PlanarSolid::from_brep(second),
+            ) {
+                (Ok(first_solid), Ok(second_solid)) => boolean(
+                    &first_solid,
+                    &second_solid,
+                    operation,
+                    &BooleanOptions::default(),
+                )
+                .map(|result| result.brep),
+                (Err(error), _) | (_, Err(error)) => Err(error),
+            }
+        } else {
+            boolean_curved(first, second, operation, &CurvedBooleanOptions::default())
+                .map(|result| result.brep)
+        };
+        let brep = match result {
+            Ok(brep) => brep,
+            Err(error) => {
+                return error_response(
+                    "boolean",
+                    OPERATION_FAILED,
+                    format!("{}: {}", error.code, error.message),
+                )
+            }
+        };
+        if let Err(errors) = brep.validate() {
+            return error_response(
+                "boolean",
+                OPERATION_FAILED,
+                format!("布尔结果未通过拓扑校验：{errors}"),
+            );
+        }
+        let (volume, area) = match measure(&brep) {
+            Ok(measures) => measures,
+            Err(message) => return error_response("boolean", OPERATION_FAILED, message),
+        };
+        let counts = brep.counts();
+        self.bodies.insert(id.clone(), brep);
+        json!({
+            "ok": true,
+            "op": "boolean",
+            "id": id,
+            "faces": counts.faces,
+            "volume": volume,
+            "area": area,
+            "valid": true,
+        })
+    }
+
+    fn transform(&mut self, object: &Map<String, Value>) -> Value {
+        let id = match required_string(object, &["id"], "transform 需要非空字符串 id") {
+            Ok(id) => id,
+            Err(message) => return error_response("transform", INVALID_PARAMETER, message),
+        };
+        if self.bodies.contains_key(&id) {
+            return error_response(
+                "transform",
+                INVALID_PARAMETER,
+                format!("id {id:?} 已存在；请先 dispose 再变换"),
+            );
+        }
+        let source = match self.body_by(object, &["source", "body", "from"], "transform") {
+            Ok(body) => body,
+            Err(response) => return response,
+        };
+        let transform = match build_transform(object) {
+            Ok(transform) => transform,
+            Err(message) => return error_response("transform", INVALID_PARAMETER, message),
+        };
+        let target = match transform_solid(source, &transform) {
+            Ok(target) => target,
+            Err(error) => {
+                let code = if error.code == "transform.degenerate" {
+                    INVALID_PARAMETER
+                } else {
+                    OPERATION_FAILED
+                };
+                return error_response(
+                    "transform",
+                    code,
+                    format!("{}: {}", error.code, error.message),
+                );
+            }
+        };
+        if let Err(errors) = target.validate() {
+            return error_response(
+                "transform",
+                OPERATION_FAILED,
+                format!("变换结果未通过拓扑校验：{errors}"),
+            );
+        }
+        let counts = target.counts();
+        self.bodies.insert(id.clone(), target);
+        json!({
+            "ok": true,
+            "op": "transform",
+            "id": id,
+            "faces": counts.faces,
+        })
+    }
+
+    fn tessellate(&self, object: &Map<String, Value>) -> Value {
+        let id = match required_string(object, &["id"], "tessellate 需要非空字符串 id") {
+            Ok(id) => id,
+            Err(message) => return error_response("tessellate", INVALID_PARAMETER, message),
+        };
+        let Some(body) = self.bodies.get(&id) else {
+            return error_response("tessellate", BODY_NOT_FOUND, format!("{id} 不存在"));
+        };
+        let options = match tessellation_options(object) {
+            Ok(options) => options,
+            Err(message) => return error_response("tessellate", INVALID_PARAMETER, message),
+        };
+        let mut positions: Vec<Point3> = Vec::new();
+        let mut normals: Vec<Vec3> = Vec::new();
+        let mut indices: Vec<[u32; 3]> = Vec::new();
+        let mut face_of_triangle: Vec<usize> = Vec::new();
+        for (face_index, face) in body.faces.iter().enumerate() {
+            // `geom_mesh::tessellate` 不输出 faceOfTriangle；逐面三角化后拼装，
+            // 面归属精确（代价是跨面顶点不焊接，协议只要求渲染网格）。
+            let mut single = body.clone();
+            single.faces = vec![face.clone()];
+            if !body.face_attributes.is_empty() {
+                single.face_attributes = vec![body
+                    .face_attributes
+                    .get(face_index)
+                    .cloned()
+                    .unwrap_or_default()];
+            }
+            let result = tessellate(&single, options);
+            let offset = positions.len() as u32;
+            positions.extend(result.mesh.positions);
+            normals.extend(result.mesh.normals);
+            indices.extend(result.mesh.indices.iter().map(|triangle| {
+                [
+                    triangle[0].saturating_add(offset),
+                    triangle[1].saturating_add(offset),
+                    triangle[2].saturating_add(offset),
+                ]
+            }));
+            face_of_triangle.extend(std::iter::repeat(face_index).take(result.mesh.indices.len()));
+        }
+        json!({
+            "ok": true,
+            "op": "tessellate",
+            "id": id,
+            "positions": positions,
+            "indices": indices,
+            "normals": normals,
+            "faceOfTriangle": face_of_triangle,
+        })
+    }
+
+    fn query(&self, object: &Map<String, Value>) -> Value {
+        let id = match required_string(object, &["id"], "query 需要非空字符串 id") {
+            Ok(id) => id,
+            Err(message) => return error_response("query", INVALID_PARAMETER, message),
+        };
+        let Some(body) = self.bodies.get(&id) else {
+            return error_response("query", BODY_NOT_FOUND, format!("{id} 不存在"));
+        };
+        let counts = body.counts();
+        let valid = body.validate().is_ok();
+        let empty = body.faces.is_empty();
+        let (volume, area, centroid) = if empty {
+            (0.0, 0.0, Vec3::ZERO)
+        } else {
+            let tolerance = measure_tolerance(body);
+            let volume = match solid_volume(body, tolerance) {
+                Ok(volume) => volume,
+                Err(error) => {
+                    return error_response(
+                        "query",
+                        OPERATION_FAILED,
+                        format!("{}: {}", error.code, error.message),
+                    )
+                }
+            };
+            let area = match solid_area(body, tolerance) {
+                Ok(area) => area,
+                Err(error) => {
+                    return error_response(
+                        "query",
+                        OPERATION_FAILED,
+                        format!("{}: {}", error.code, error.message),
+                    )
+                }
+            };
+            let centroid = match solid_centroid(body, tolerance) {
+                Ok(centroid) => centroid,
+                Err(error) => {
+                    return error_response(
+                        "query",
+                        OPERATION_FAILED,
+                        format!("{}: {}", error.code, error.message),
+                    )
+                }
+            };
+            (volume, area, centroid)
+        };
+        let bounds = brep_bounds(body);
+        let (min, max) = if bounds.is_empty() {
+            ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0])
+        } else {
+            (bounds.min.to_array(), bounds.max.to_array())
+        };
+        json!({
+            "ok": true,
+            "op": "query",
+            "id": id,
+            "volume": volume,
+            "area": area,
+            "centroid": centroid.to_array(),
+            "bounds": { "min": min, "max": max },
+            "faces": counts.faces,
+            "edges": counts.edges,
+            "vertices": counts.vertices,
+            "valid": valid,
+        })
+    }
+
+    fn dispose(&mut self, object: &Map<String, Value>) -> Value {
+        let id = match required_string(object, &["id"], "dispose 需要非空字符串 id") {
+            Ok(id) => id,
+            Err(message) => return error_response("dispose", INVALID_PARAMETER, message),
+        };
+        let freed = self.bodies.remove(&id).is_some();
+        json!({ "ok": true, "op": "dispose", "id": id, "freed": freed })
+    }
+
+    fn body_by<'a>(
+        &'a self,
+        object: &Map<String, Value>,
+        names: &[&str],
+        op: &str,
+    ) -> Result<&'a Brep, Value> {
+        let id = match required_string(
+            object,
+            names,
+            &format!("{op} 需要非空字符串 id 字段 {names:?}"),
+        ) {
+            Ok(id) => id,
+            Err(message) => return Err(error_response(op, INVALID_PARAMETER, message)),
+        };
+        self.bodies
+            .get(&id)
+            .ok_or_else(|| error_response(op, BODY_NOT_FOUND, format!("{id} 不存在")))
+    }
+}
+
+/* ───────────────────────── 参数解析 ───────────────────────── */
+
+fn required_string(
+    object: &Map<String, Value>,
+    names: &[&str],
+    message: &str,
+) -> ParamResult<String> {
+    for name in names {
+        if let Some(value) = object.get(*name) {
+            let Some(text) = value.as_str() else {
+                return Err(format!("{name} 必须是字符串"));
+            };
+            if text.is_empty() {
+                return Err(format!("{name} 不能为空"));
+            }
+            return Ok(text.to_string());
+        }
+    }
+    Err(message.to_string())
+}
+
+fn field<'a>(object: &'a Map<String, Value>, names: &[&str]) -> Option<&'a Value> {
+    names.iter().find_map(|name| object.get(*name))
+}
+
+fn number_from(value: &Value, name: &str) -> ParamResult<f64> {
+    let Some(number) = value.as_f64() else {
+        return Err(format!("{name} 必须是数值"));
+    };
+    if !number.is_finite() {
+        return Err(format!("{name} 必须是有限数值"));
+    }
+    Ok(number)
+}
+
+fn array3_from(value: &Value, name: &str) -> ParamResult<Vec3> {
+    let Some(items) = value.as_array() else {
+        return Err(format!("{name} 必须是长度 3 的数值数组"));
+    };
+    if items.len() != 3 {
+        return Err(format!("{name} 必须是长度 3 的数值数组"));
+    }
+    let mut components = [0.0_f64; 3];
+    for (slot, item) in components.iter_mut().zip(items) {
+        *slot = number_from(item, name)?;
+    }
+    Ok(Vec3::from_array(components))
+}
+
+fn optional_array3(
+    object: &Map<String, Value>,
+    names: &[&str],
+    default: Vec3,
+) -> ParamResult<Vec3> {
+    match field(object, names) {
+        Some(value) => array3_from(value, names[0]),
+        None => Ok(default),
+    }
+}
+
+fn required_array3(object: &Map<String, Value>, names: &[&str]) -> ParamResult<Vec3> {
+    match field(object, names) {
+        Some(value) => array3_from(value, names[0]),
+        None => Err(format!("缺少参数 {}", names[0])),
+    }
+}
+
+fn required_number(object: &Map<String, Value>, names: &[&str]) -> ParamResult<f64> {
+    match field(object, names) {
+        Some(value) => number_from(value, names[0]),
+        None => Err(format!("缺少参数 {}", names[0])),
+    }
+}
+
+fn positive(value: f64, name: &str) -> ParamResult<f64> {
+    if value <= 0.0 {
+        return Err(format!("{name} 必须大于 0，实际为 {value}"));
+    }
+    Ok(value)
+}
+
+fn create_box(params: &Map<String, Value>) -> ParamResult<Brep> {
+    let center = optional_array3(params, &["center"], Point3::ORIGIN.to_vec3())?;
+    let size = required_array3(params, &["size"])?;
+    for (component, name) in [
+        (size.x, "size[0]"),
+        (size.y, "size[1]"),
+        (size.z, "size[2]"),
+    ] {
+        positive(component, name)?;
+    }
+    box_solid(Point3::from_array(center.to_array()), size)
+        .map_err(|error| format!("{}: {}", error.code, error.message))
+}
+
+fn create_cylinder(params: &Map<String, Value>) -> ParamResult<Brep> {
+    let base = optional_array3(params, &["base", "origin"], Point3::ORIGIN.to_vec3())?;
+    let axis = optional_array3(params, &["axis"], Vec3::Z)?;
+    let reference = optional_array3(params, &["ref", "xAxis", "x_axis"], Vec3::X)?;
+    let radius = positive(required_number(params, &["radius"])?, "radius")?;
+    let height = positive(required_number(params, &["height"])?, "height")?;
+    validate_axes(axis, reference)?;
+    cylinder_solid(
+        Point3::from_array(base.to_array()),
+        axis,
+        reference,
+        radius,
+        height,
+    )
+    .map_err(|error| format!("{}: {}", error.code, error.message))
+}
+
+fn create_cone(params: &Map<String, Value>) -> ParamResult<Brep> {
+    let base = optional_array3(params, &["base", "origin"], Point3::ORIGIN.to_vec3())?;
+    let axis = optional_array3(params, &["axis"], Vec3::Z)?;
+    let reference = optional_array3(params, &["ref", "xAxis", "x_axis"], Vec3::X)?;
+    let radius = positive(required_number(params, &["radius"])?, "radius")?;
+    let height = positive(required_number(params, &["height"])?, "height")?;
+    validate_axes(axis, reference)?;
+    cone_solid(
+        Point3::from_array(base.to_array()),
+        axis,
+        reference,
+        radius,
+        height,
+    )
+    .map_err(|error| format!("{}: {}", error.code, error.message))
+}
+
+fn create_torus(params: &Map<String, Value>) -> ParamResult<Brep> {
+    let center = optional_array3(params, &["center"], Point3::ORIGIN.to_vec3())?;
+    let axis = optional_array3(params, &["axis"], Vec3::Z)?;
+    let reference = optional_array3(params, &["ref", "xAxis", "x_axis"], Vec3::X)?;
+    let major = positive(
+        required_number(params, &["majorRadius", "major_radius"])?,
+        "majorRadius",
+    )?;
+    let minor = positive(
+        required_number(params, &["minorRadius", "minor_radius"])?,
+        "minorRadius",
+    )?;
+    if minor >= major {
+        return Err(format!(
+            "minorRadius 必须小于 majorRadius（实际 {minor} >= {major}）"
+        ));
+    }
+    validate_axes(axis, reference)?;
+    torus_solid(
+        Point3::from_array(center.to_array()),
+        axis,
+        reference,
+        major,
+        minor,
+    )
+    .map_err(|error| format!("{}: {}", error.code, error.message))
+}
+
+fn validate_axes(axis: Vec3, reference: Vec3) -> ParamResult<()> {
+    if axis.normalized().is_none() {
+        return Err("axis 不能是零向量".to_string());
+    }
+    if reference.normalized().is_none() {
+        return Err("ref 不能是零向量".to_string());
+    }
+    if axis.cross(reference).length() <= 0.0 {
+        return Err("axis 与 ref 不能平行".to_string());
+    }
+    Ok(())
+}
+
+fn is_boolean_op(name: &str) -> bool {
+    boolean_operation(name).is_some()
+}
+
+fn boolean_operation(name: &str) -> Option<BooleanOp> {
+    match name {
+        "union" => Some(BooleanOp::Union),
+        "intersection" => Some(BooleanOp::Intersection),
+        "difference" => Some(BooleanOp::Difference),
+        _ => None,
+    }
+}
+
+fn all_planar(brep: &Brep) -> bool {
+    brep.faces.iter().all(|face| {
+        brep.surfaces
+            .get(face.surface)
+            .is_some_and(|surface| matches!(surface, Surface::Plane(_)))
+    })
+}
+
+fn build_transform(object: &Map<String, Value>) -> ParamResult<Transform> {
+    let translate = match field(object, &["translate"]) {
+        Some(value) => Some(array3_from(value, "translate")?),
+        None => None,
+    };
+    let scale = match field(object, &["scale"]) {
+        Some(value) => Some(match value {
+            Value::Array(_) => array3_from(value, "scale")?,
+            Value::Number(_) => {
+                let factor = number_from(value, "scale")?;
+                Vec3::new(factor, factor, factor)
+            }
+            _ => return Err("scale 必须是数值或长度 3 的数值数组".to_string()),
+        }),
+        None => None,
+    };
+    let rotate = match field(object, &["rotate"]) {
+        Some(Value::Object(rotate)) => Some(rotate),
+        Some(_) => return Err("rotate 必须是对象 {axis, angleDeg}".to_string()),
+        None => None,
+    };
+    if translate.is_none() && scale.is_none() && rotate.is_none() {
+        return Err(
+            "transform 需要 translate / rotate / scale 之一（可组合，顺序：先 scale 再 rotate 再 translate）"
+                .to_string(),
+        );
+    }
+    let mut transform = Transform::identity();
+    if let Some(scale) = scale {
+        transform = transform.then(Transform::from_matrix([
+            [scale.x, 0.0, 0.0, 0.0],
+            [0.0, scale.y, 0.0, 0.0],
+            [0.0, 0.0, scale.z, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ]));
+    }
+    if let Some(rotate) = rotate {
+        let axis = required_array3(rotate, &["axis"])?;
+        let angle = match field(rotate, &["angleDeg"]) {
+            Some(value) => number_from(value, "angleDeg")?.to_radians(),
+            None => match field(rotate, &["angleRad", "angle"]) {
+                Some(value) => number_from(value, "angleRad")?,
+                None => return Err("rotate 需要 angleDeg（度）或 angleRad（弧度）".to_string()),
+            },
+        };
+        let Some(axis) = axis.normalized() else {
+            return Err("rotate.axis 不能是零向量".to_string());
+        };
+        transform = transform.then(rotation_transform(axis, angle));
+    }
+    if let Some(translate) = translate {
+        transform = transform.then(Transform::from_translation(translate));
+    }
+    Ok(transform)
+}
+
+/// 绕过原点、方向为 `axis`（单位向量）的轴旋转 `angle` 弧度（Rodrigues）。
+fn rotation_transform(axis: Vec3, angle: f64) -> Transform {
+    let (sin, cos) = angle.sin_cos();
+    let one_minus_cos = 1.0 - cos;
+    let (x, y, z) = (axis.x, axis.y, axis.z);
+    Transform::from_matrix([
+        [
+            cos + x * x * one_minus_cos,
+            x * y * one_minus_cos - z * sin,
+            x * z * one_minus_cos + y * sin,
+            0.0,
+        ],
+        [
+            y * x * one_minus_cos + z * sin,
+            cos + y * y * one_minus_cos,
+            y * z * one_minus_cos - x * sin,
+            0.0,
+        ],
+        [
+            z * x * one_minus_cos - y * sin,
+            z * y * one_minus_cos + x * sin,
+            cos + z * z * one_minus_cos,
+            0.0,
+        ],
+        [0.0, 0.0, 0.0, 1.0],
+    ])
+}
+
+fn tessellation_options(object: &Map<String, Value>) -> ParamResult<TessellationOptions> {
+    let mut options = TessellationOptions::default();
+    if let Some(value) = field(object, &["deflection"]) {
+        options.deflection = positive(number_from(value, "deflection")?, "deflection")?;
+    }
+    if let Some(value) = field(object, &["angle"]) {
+        options.angle = positive(number_from(value, "angle")?, "angle")?;
+    }
+    if let Some(value) = field(object, &["maxTriangles", "max_triangles"]) {
+        let number = number_from(value, "maxTriangles")?;
+        if number < 1.0 || number.fract() != 0.0 || number > usize::MAX as f64 {
+            return Err("maxTriangles 必须是正整数".to_string());
+        }
+        options.max_triangles = number as usize;
+    }
+    Ok(options)
+}
+
+fn measure_tolerance(brep: &Brep) -> f64 {
+    let bounds = brep_bounds(brep);
+    let scale = if bounds.is_empty() {
+        1.0
+    } else {
+        bounds.size().length().max(1.0)
+    };
+    (1e-9 * scale).max(1e-12)
+}
+
+fn measure(brep: &Brep) -> ParamResult<(f64, f64)> {
+    if brep.faces.is_empty() {
+        return Ok((0.0, 0.0));
+    }
+    let tolerance = measure_tolerance(brep);
+    let volume = solid_volume(brep, tolerance)
+        .map_err(|error| format!("{}: {}", error.code, error.message))?;
+    let area = solid_area(brep, tolerance)
+        .map_err(|error| format!("{}: {}", error.code, error.message))?;
+    Ok((volume, area))
+}
