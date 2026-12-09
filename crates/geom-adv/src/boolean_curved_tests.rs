@@ -1936,18 +1936,15 @@ fn analytic_cone_constructor_boolean_with_box_matches_analytic() {
     );
 }
 
-/// 验收 4c（**未达成**）：torus(R=1.5,r=0.5) × box[-3,-3,-1]..[3,-1.4,1]。
+/// 验收 4c：torus(R=1.5,r=0.5) × box[-3,-3,-1]..[3,-1.4,1]。
 ///
-/// 现状：单张 `Surface::Torus` 面的交线沿 v 绕满一周，`boolean_curved` 的
-/// 平面图追踪仍装配不出水密壳（`boolean.curved-non-manifold`）；详见
-/// `audit-reports/g3e-fix-log.md`。保留测试作为回归锚点，实现修复后去掉
-/// `#[ignore]`。
-///
+/// G-3f：入口归一化把单张 `Surface::Torus` 按 u 拆成 N 个「u 有界 + v 周期」
+/// 的环带面（同 `audit-reports/g3f-fix-log.md`），交线不再沿 v 绕满整张双周期
+/// 面，平面图可以正常追踪。
 /// 交集体积由柱坐标积分给出（y ≤ −1.4 的圆管部分）：
 /// `V = ∫_{1.4}^{2} ρ·(π − 2asin(1.4/ρ))·2√(r²−(ρ−R0)²) dρ = 0.884381451…`，
 /// 并 = 19.2 + 2π²Rr² − 交。
 #[test]
-#[ignore = "G-3e 未达成：boolean_curved 对单张 Surface::Torus 的 v 向绕满交线仍装配不出水密壳"]
 fn analytic_torus_constructor_boolean_with_box_matches_analytic() {
     let torus =
         geom_ops::torus_solid(Point3::ORIGIN, Vec3::Z, Vec3::X, 1.5, 0.5).expect("解析圆环");

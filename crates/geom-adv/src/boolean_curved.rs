@@ -248,6 +248,14 @@ pub fn boolean_curved(
     let closed_second = normalize_closed_revolve_solid(second, SolidId::Second)?;
     let first = closed_first.as_ref().unwrap_or(first);
     let second = closed_second.as_ref().unwrap_or(second);
+    // G-3f：单张 `Surface::Torus`（u/v 双周期、无边界）在平面图里追踪不出环带
+    // 面域（交线沿 v 绕满一周时平面图只有外矩形）。这里按 u（绕轴）拆成 N 个
+    // 「u 有界 + v 周期」的环带面（拓扑同构于圆柱侧面），几何精确、只换表示；
+    // 之后照常走既有平面图，不动平面图核心。
+    let torus_first = normalize_single_torus_solid(first, SolidId::First)?;
+    let torus_second = normalize_single_torus_solid(second, SolidId::Second)?;
+    let first = torus_first.as_ref().unwrap_or(first);
+    let second = torus_second.as_ref().unwrap_or(second);
     // G-3b：把 cone/torus/revolution/extrusion 四种曲面**精确**归一化成 NURBS
     // （`geom_ops::surface_to_nurbs`），让它们直接复用既有 NURBS 数值路径
     // （UV 反解 Newton / S-S 数值交线 / 射线分类）。归一化只换参数化、不改
@@ -4214,6 +4222,291 @@ fn reverse_face_loops(brep: &mut Brep, face_index: usize) -> AdvResult<()> {
     Ok(())
 }
 
+/* ───────────────────── 单张环面拆面归一化（G-3f） ───────────────────── */
+
+/// 单张环面按 `u`（绕轴）拆成的环带面数（任务书要求 `N ≥ 2`）。
+const TORUS_U_SEGMENTS: usize = 2;
+
+/// 把「单张 `Surface::Torus`（u/v 双周期、无边界）」实体重建为 **N 个
+/// 「u 有界 + v 周期」的环带面**（每面拓扑同构于圆柱侧面/环形带）。
+///
+/// 触发条件（其余情况返回 `Ok(None)`，保持原行为、让原错误照常报出）：
+/// - 实体只有一张面、曲面是 `Surface::Torus`、面只有一个外环；
+/// - 面记录自然域覆盖完整的 u/v 周期（有裁剪的环面片不猜几何）；
+/// - 环面参数有效（有限正半径、`r < R`、参考轴与轴正交）。
+///
+/// 重建几何（**不手拼封闭拓扑**，用 `revolve_surface` + `sew_faces` 现成路径）：
+/// - 沿环面的 `u`（绕轴）在 `u = 2πk/N` 处切成 N 段，`u ∈ [0, 2π/N]`（每段
+///   用自己的局部 u，几何上对应 `[2πk/N, 2π(k+1)/N]`）；
+/// - `v`（绕管）仍是整圈周期；每段的母线取「从内赤道起算的整圆」，使 v 接缝
+///   落在**内赤道**而不是外赤道——这样通常位置的平面切割（例如本任务的
+///   y=-1.4）不会跨 v 接缝，避免走 M5.1 尚未覆盖的「交线跨 v 接缝」路径；
+/// - 相邻段在共享的整圈管圆（外法向边界）处由 `sew_faces` 缝成真实共享边；
+/// - 每段的 v 接缝是同一条内赤道弧正反各用一次（`analytic_cylinder_brep`
+///   的 seam 约定）。
+///
+/// 曲面归一化：`revolve_surface` 给的是 `Surface::Revolution`，逐面
+/// `geom_ops::surface_to_nurbs` 精确换成 NURBS（参数化不变），并把 **v 方向
+/// 标成周期**（母线是闭合整圆；`revolution_to_nurbs` 一律标 `periodic_v=false`，
+/// 不显式标出来布尔的 v 接缝展开不会生效）。U 方向有界、v 方向周期，正好是
+/// `Analysis` 里既有的「u 有界 + v 周期」支持。
+///
+/// 安全性：`sew_faces` 已保证水密 + `validate`；再按**有符号体积**统一朝外，
+/// 并与原实体对拍 `geom_ops::solid_volume/solid_area`（rel ≤ 1e-9）与
+/// `trimmed_solid_volume/area`（vs ops ≤ 1e-6）。对不上显式报错，不返回
+/// 「看起来成功」的替身。
+fn normalize_single_torus_solid(brep: &Brep, solid: SolidId) -> AdvResult<Option<Brep>> {
+    use std::f64::consts::TAU;
+
+    if brep.faces.len() != 1 {
+        return Ok(None);
+    }
+    let face = &brep.faces[0];
+    let Some(surface) = brep.surfaces.get(face.surface) else {
+        return Ok(None);
+    };
+    let Surface::Torus(torus) = surface else {
+        return Ok(None);
+    };
+    if face.loops.len() != 1 {
+        return Ok(None);
+    }
+    let Some(domain) = brep
+        .face_natural_domain(0)
+        .filter(|domain| domain.is_valid())
+    else {
+        return Ok(None);
+    };
+    if (domain.u_span() - TAU).abs() > 1e-6 || (domain.v_span() - TAU).abs() > 1e-6 {
+        // 裁剪过的环面片：拆面边界不唯一，不猜几何（保留原错误）。
+        return Ok(None);
+    }
+    let Some(axis) = torus.axis.normalized() else {
+        return Ok(None);
+    };
+    let Some(x_axis) = torus.x_axis.normalized() else {
+        return Ok(None);
+    };
+    // 与 `geom_nurbs` 的环面求值一致：y = axis × x，radial = x cos u + y sin u。
+    // 参考轴与轴不正交时环面参数化退化，不猜几何。
+    if x_axis.dot(axis).abs() > 1e-9 {
+        return Ok(None);
+    }
+    let y_axis = axis.cross(x_axis);
+    if (y_axis.length() - 1.0).abs() > 1e-9 {
+        return Ok(None);
+    }
+    let major = torus.major_radius;
+    let minor = torus.minor_radius;
+    if !major.is_finite() || !minor.is_finite() || major <= 0.0 || minor <= 0.0 || minor >= major {
+        return Ok(None);
+    }
+
+    let tolerance = brep.tolerance.max(1e-9);
+    let step = TAU / TORUS_U_SEGMENTS as f64;
+    // 相邻段共用同一个径向向量：u=2πk/N 处的管圆在两面之间逐位相同。
+    let mut radials: Vec<Vec3> = (0..TORUS_U_SEGMENTS)
+        .map(|segment| {
+            let angle = step * segment as f64;
+            x_axis * angle.cos() + y_axis * angle.sin()
+        })
+        .collect();
+    // 闭合回绕：最后一条边界（u=2π）就是 u=0 的那条，避免 2π 的三角函数误差。
+    radials.push(radials[0]);
+    let mut bands = Vec::with_capacity(TORUS_U_SEGMENTS);
+    for (segment, pair) in radials.windows(2).enumerate() {
+        let radial = pair[0];
+        // 母线：圆心在 `center + R·radial`、半径 r 的整圆。x_axis 取 **-radial**
+        // （v=0 在内赤道），normal = x_axis × axis，使 v 增大方向为 +axis。
+        let profile = Curve::Arc(geom_core::curve::ArcCurve {
+            reversed: false,
+            center: torus.center + radial * major,
+            radius: minor,
+            normal: (-radial).cross(axis),
+            x_axis: -radial,
+            start_angle: 0.0,
+            end_angle: TAU,
+        });
+        let band = geom_ops::construct::revolve_surface(&profile, torus.center, axis, step)
+            .map_err(|error| {
+                AdvError::new(
+                    "boolean.curved-torus",
+                    format!(
+                        "{} 的单张环面拆面（第 {segment} 段）旋转曲面构造失败：{}",
+                        solid_name(solid),
+                        error
+                    ),
+                )
+            })?;
+        bands.push(band);
+    }
+    let mut rebuilt = geom_ops::sew_faces(&bands, tolerance).map_err(|error| {
+        AdvError::new(
+            "boolean.curved-torus",
+            format!("{} 的单张环面拆面后缝合失败：{}", solid_name(solid), error),
+        )
+    })?;
+    if !geom_ops::naked_edges(&rebuilt).is_empty() {
+        return Err(AdvError::new(
+            "boolean.curved-torus",
+            format!(
+                "{} 的单张环面拆面后仍有 {} 条裸边；拒绝用不水密的替身做布尔",
+                solid_name(solid),
+                geom_ops::naked_edges(&rebuilt).len()
+            ),
+        ));
+    }
+    // 环序由构造器给出，未必与曲面法向一致：按有符号体积统一朝外。
+    let signed = measure_brep(&rebuilt, 1e-7)?.volume;
+    if signed < 0.0 {
+        for face_index in 0..rebuilt.faces.len() {
+            reverse_face_loops(&mut rebuilt, face_index)?;
+        }
+    }
+    rebuilt.validate().map_err(|error| {
+        AdvError::new(
+            "boolean.curved-torus",
+            format!(
+                "{} 的单张环面拆面结果未通过 validate：{}",
+                solid_name(solid),
+                error
+            ),
+        )
+    })?;
+    // 逐面把 Revolution 精确归一化成 NURBS（参数化不变），并显式标出 v 周期：
+    // 母线是闭合整圆，v 方向几何闭合；`revolution_to_nurbs` 恒标
+    // `periodic_v=false`，不标出来布尔的 v 接缝展开不生效。
+    let mut converted: Vec<Surface> = Vec::new();
+    for face_index in 0..rebuilt.faces.len() {
+        let face_surface = rebuilt.surfaces[rebuilt.faces[face_index].surface].clone();
+        let Surface::Revolution(_) = face_surface else {
+            return Err(AdvError::new(
+                "boolean.curved-torus",
+                format!(
+                    "{} 的单张环面拆面后 faces[{face_index}] 不是 Revolution 曲面（{}）",
+                    solid_name(solid),
+                    face_surface.kind()
+                ),
+            ));
+        };
+        let Some(face_domain) = rebuilt
+            .face_natural_domain(face_index)
+            .filter(|domain| domain.is_valid())
+        else {
+            return Err(AdvError::new(
+                "boolean.curved-torus",
+                format!(
+                    "{} 的单张环面拆面后 faces[{face_index}] 没有有限自然域",
+                    solid_name(solid)
+                ),
+            ));
+        };
+        let nurbs = match geom_ops::surface_to_nurbs(
+            &face_surface,
+            Some(face_domain.u),
+            Some(face_domain.v),
+        )
+        .map_err(to_adv)?
+        {
+            Surface::Nurbs(mut nurbs) => {
+                if !same_at_domain_corners(
+                    &face_surface,
+                    &Surface::Nurbs(nurbs.clone()),
+                    face_domain,
+                ) {
+                    return Err(AdvError::new(
+                        "boolean.curved-torus",
+                        format!(
+                            "{} 的单张环面拆面后 faces[{face_index}] 的 NURBS 归一化在域角点上\
+                             与原曲面不一致；拒绝用不等价的替身做布尔",
+                            solid_name(solid)
+                        ),
+                    ));
+                }
+                // 闭合母线 ⇒ v 方向几何周期（面自然域 v 跨度就是整周期）。
+                nurbs.periodic_v = true;
+                nurbs
+            }
+            other => {
+                return Err(AdvError::new(
+                    "boolean.curved-torus",
+                    format!(
+                        "{} 的单张环面拆面后 faces[{face_index}] 归一化得到 {} 曲面",
+                        solid_name(solid),
+                        other.kind()
+                    ),
+                ));
+            }
+        };
+        let new_index = rebuilt.surfaces.len() + converted.len();
+        rebuilt.faces[face_index].surface = new_index;
+        converted.push(Surface::Nurbs(nurbs));
+    }
+    rebuilt.surfaces.extend(converted);
+    rebuilt.validate().map_err(|error| {
+        AdvError::new(
+            "boolean.curved-torus",
+            format!(
+                "{} 的单张环面拆面（NURBS 归一化后）未通过 validate：{}",
+                solid_name(solid),
+                error
+            ),
+        )
+    })?;
+    // 与几何精确的原实体对拍（拆面只换表示，几何/质量属性不得变）。
+    let original_volume = geom_ops::solid_volume(brep, 1e-9).map_err(to_adv)?;
+    let original_area = geom_ops::solid_area(brep, 1e-9).map_err(to_adv)?;
+    let replacement = measure_brep(&rebuilt, 1e-9)?;
+    if replacement.volume <= 0.0 {
+        return Err(AdvError::new(
+            "boolean.curved-torus",
+            format!(
+                "{} 的单张环面拆面后仍是内翻壳（带符号体积 {:.6e}）",
+                solid_name(solid),
+                replacement.volume
+            ),
+        ));
+    }
+    let relative =
+        |left: f64, right: f64| (left - right).abs() / left.abs().max(right.abs()).max(1e-12);
+    if relative(original_volume.abs(), replacement.volume) > 1e-9
+        || relative(original_area, replacement.area) > 1e-9
+    {
+        return Err(AdvError::new(
+            "boolean.curved-torus",
+            format!(
+                "{} 的单张环面拆面后质量属性不一致（体积 {} vs {}，面积 {} vs {}）；\
+                 拒绝用不等价的替身做布尔",
+                solid_name(solid),
+                original_volume,
+                replacement.volume,
+                original_area,
+                replacement.area
+            ),
+        ));
+    }
+    // adv 的 trimmed 质量属性（走 pcurve）与 geom_ops 一致（≤1e-6）才算可进布尔。
+    let ops_volume = geom_ops::solid_volume(&rebuilt, 1e-9).map_err(to_adv)?;
+    let ops_area = geom_ops::solid_area(&rebuilt, 1e-9).map_err(to_adv)?;
+    let trimmed_volume = trimmed_solid_volume(&rebuilt, 1e-9)?;
+    let trimmed_area = trimmed_solid_area(&rebuilt, 1e-9)?;
+    if relative(trimmed_volume, ops_volume) > 1e-6 || relative(trimmed_area, ops_area) > 1e-6 {
+        return Err(AdvError::new(
+            "boolean.curved-torus",
+            format!(
+                "{} 的单张环面拆面后 trimmed 质量属性与 geom_ops 不一致\
+                 （trimmed {} vs ops {} 体积，trimmed {} vs ops {} 面积）",
+                solid_name(solid),
+                trimmed_volume,
+                ops_volume,
+                trimmed_area,
+                ops_area
+            ),
+        ));
+    }
+    Ok(Some(rebuilt))
+}
+
 /* ───────────────────────── 曲面归一化 ───────────────────────── */
 
 /// 把 cone/torus/revolution/extrusion 曲面精确归一化成 NURBS（逐面），并
@@ -5006,13 +5299,16 @@ fn refine_cut_segment(
     // 交线上的真实中点：从 A 的参数中点（严格在 A 上）出发交替投影。数值
     // marching 的步长与弦高无关，只有把真实点找出来才能判断 3D 弦高、并用它
     // 当细分点。
-    let on_curve = intersection_midpoint(
-        first,
-        second,
-        middle_uv_first,
-        middle_uv_second,
-        chord_target,
-    );
+    // 交替投影的种子优先取**弦中点各自投影到曲面的参数**：UV 算术中点
+    // 在交线 UV 曲率大处（例如圆环面被平面切出的「尖角」附近）离真实中点
+    // 很远，从它出发的交替投影可能收敛到另一侧的点，插入后折线在 UV 里
+    // 来回折返、自交，面积/体积积分被这种折返污染。弦中点本身离真实交线
+    // 不超过一个弦高，它的两曲面投影是可靠得多的种子。
+    let (seed_first, seed_second) = match (projected_first, projected_second) {
+        (Some(projected_first), Some(projected_second)) => (projected_first, projected_second),
+        _ => (middle_uv_first, middle_uv_second),
+    };
+    let on_curve = intersection_midpoint(first, second, seed_first, seed_second, chord_target);
     let sag = on_curve
         .map(|(point, _, _)| (point - middle_point).length())
         .unwrap_or(0.0);
@@ -6488,6 +6784,41 @@ fn measure_loop_polygon(
             polygon.pop();
         }
     }
+    // 周期 v 的环整体平移到曲面自然域内：v 的连续 unwrap 从首点出发可能把
+    // 整个环带到自然域之外（例如 [0, 2π] 的矩形环被展开成 [−2π, 0]）。曲面
+    // 求值对域外参数是**夹取**而非周期外推，积分值会因此偏小；按曲面 C0
+    // 结点切分时也找不到对应的断线。周期平移不改变几何（被积函数以 2π 为
+    // 周期），只把参数移回自然域。
+    if let (Some(period), Some((_, v_domain))) = (period_v, projector.domain()) {
+        if period.is_finite() && period > 0.0 {
+            let minimum = polygon
+                .iter()
+                .map(|point| point[1])
+                .fold(f64::INFINITY, f64::min);
+            if minimum.is_finite() {
+                // 用 rem_euclid 而不是 ceil(k)：minimum 恰好落在周期端点时，
+                // 浮点除法会得到 k+1（实测 −2π → 4π 平移后又跑到域外）。
+                let maximum = polygon
+                    .iter()
+                    .map(|point| point[1])
+                    .fold(f64::NEG_INFINITY, f64::max);
+                let span = maximum - minimum;
+                // 整周期的环没有「域内位置」可言：把起点对齐到自然域起点。
+                // 实测 minimum 恰好是 −period 时 rem_euclid 返回 ≈period，
+                // 平移后环又落到 [period, 2·period] 的域外。
+                let shift = if span >= period * (1.0 - 1e-9) {
+                    v_domain[0] - minimum
+                } else {
+                    v_domain[0] + (minimum - v_domain[0]).rem_euclid(period) - minimum
+                };
+                if shift.is_finite() && shift != 0.0 {
+                    for point in polygon.iter_mut() {
+                        point[1] += shift;
+                    }
+                }
+            }
+        }
+    }
     // 周期面兜底：3D 重投影的环在 u 上跨过超过 1.5 个周期，说明跨接缝的
     // 分支选错（多边形会自我缠绕，signed_area 失去几何意义）。此时改用
     // Brep 记录的精确 pcurve（构造时的 UV），不再依赖重投影猜分支。
@@ -6569,7 +6900,8 @@ fn integrate_uv_polygon(
     if polygon.len() < 3 {
         return Ok(0.0);
     }
-    integrate_uv_polygon_recursive(projector, polygon, integrand, reference)
+    let total = integrate_uv_polygon_recursive(projector, polygon, integrand, reference)?;
+    Ok(total)
 }
 
 fn brep_reference(brep: &Brep) -> Point3 {
