@@ -110,6 +110,7 @@ pub mod polycurve;
 pub mod reparam;
 pub mod sampling;
 pub mod surface;
+pub mod surface_patch;
 pub mod surface_surface;
 
 mod ss_numeric;
@@ -147,6 +148,7 @@ pub use sampling::sample_curve_by_chord;
 pub use surface::{
     area, evaluate_surface, surface_derivatives, surface_domain, surface_normal, SurfacePartials,
 };
+pub use surface_patch::{SurfaceBounds, SurfacePatch, SurfacePatchSet};
 pub use surface_surface::{
     intersect_surface_surface, supports_surface_surface, IntersectionCurve, SsAnalytic,
     SsCurveKind, SsOptions, SsResult, SsSample,

@@ -8,6 +8,7 @@ pub mod face;
 pub mod offset;
 pub mod patch;
 pub mod pipe;
+pub mod ray_surface;
 pub mod raycast;
 pub mod sew;
 pub mod snapshot;
@@ -42,6 +43,9 @@ pub use offset::{
 };
 pub use patch::{patch_surface, PatchError, PatchResult};
 pub use pipe::{pipe_curve, pipe_curve_mitered, ClosedMode, PipeOptions};
+pub use ray_surface::{
+    ray_surface, ray_surface_all, RaySurfaceError, RaySurfaceHit, RaySurfaceOptions,
+};
 pub use raycast::{
     raycast_brep, raycast_brep_with_options, RayHit, RaycastError, RaycastOptions, RaycastScene,
 };

@@ -545,6 +545,71 @@ impl Bvh {
             }
         }
     }
+
+    /// 射线-包围盒 BVH 查询：把叶子索引追加到 `out`（顺序不确定，可能重复仅
+    /// 当同一叶子被多个分支命中——本实现每个叶子只归属一个父分支，不会重复）。
+    ///
+    /// `direction` 应为**单位向量**；`max_distance` 为 `None` 时视为无穷远。
+    pub(crate) fn query_ray(
+        &self,
+        origin: Point3,
+        direction: Vec3,
+        max_distance: Option<f64>,
+        out: &mut Vec<usize>,
+    ) {
+        let Some(root) = self.root else {
+            return;
+        };
+        let tmax = max_distance
+            .filter(|value| value.is_finite() && *value >= 0.0)
+            .unwrap_or(f64::INFINITY);
+        let mut stack = vec![root];
+        while let Some(index) = stack.pop() {
+            let node = &self.nodes[index];
+            if !ray_hits_aabb(node.bbox(), origin, direction, tmax) {
+                continue;
+            }
+            match node {
+                BvhNode::Leaf { start, end, .. } => {
+                    out.extend_from_slice(&self.order[*start..*end]);
+                }
+                BvhNode::Branch { left, right, .. } => {
+                    stack.push(*left);
+                    stack.push(*right);
+                }
+            }
+        }
+    }
+}
+
+/// 射线（`t ∈ [0, tmax]`）是否与 AABB 相交（slab 法）。
+pub(crate) fn ray_hits_aabb(bounds: Aabb, origin: Point3, direction: Vec3, tmax: f64) -> bool {
+    let mut near = 0.0f64;
+    let mut far = tmax;
+    let origins = origin.to_array();
+    let directions = direction.to_array();
+    for axis in 0..3 {
+        let o = origins[axis];
+        let d = directions[axis];
+        if d.abs() <= 1e-300 {
+            if o < bounds.min[axis] || o > bounds.max[axis] {
+                return false;
+            }
+            continue;
+        }
+        let inverse = 1.0 / d;
+        let mut first = (bounds.min[axis] - o) * inverse;
+        let mut second = (bounds.max[axis] - o) * inverse;
+        if first > second {
+            std::mem::swap(&mut first, &mut second);
+        }
+        near = near.max(first);
+        far = far.min(second);
+        if near > far {
+            return false;
+        }
+    }
+    true
 }
 
 /* ───────────────────────────── 曲面网格 ───────────────────────────── */

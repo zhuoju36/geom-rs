@@ -105,13 +105,13 @@ pub(crate) struct NumericResult {
 /// 边界”；marching 撞到这种边界时给 `unbounded` warning，否则给
 /// `truncated`（真实参数域边界）。
 #[derive(Clone, Copy, Debug)]
-struct ParamDomain {
-    u: [f64; 2],
-    v: [f64; 2],
-    periodic_u: bool,
-    periodic_v: bool,
-    artificial_u: bool,
-    artificial_v: bool,
+pub(crate) struct ParamDomain {
+    pub(crate) u: [f64; 2],
+    pub(crate) v: [f64; 2],
+    pub(crate) periodic_u: bool,
+    pub(crate) periodic_v: bool,
+    pub(crate) artificial_u: bool,
+    pub(crate) artificial_v: bool,
 }
 
 impl ParamDomain {
@@ -409,7 +409,7 @@ pub(crate) fn intersect_numeric(
 ///
 /// 平面无有限范围（`None`）；圆柱/圆锥/拉伸的轴向无界方向用 `v = 0` 处的
 /// 横截面估计；NURBS 用控制点凸包（保守）；其余采样自然域。
-fn reference_box(surface: &Surface) -> Option<Aabb> {
+pub(crate) fn reference_box(surface: &Surface) -> Option<Aabb> {
     match surface {
         Surface::Plane(_) => None,
         Surface::Sphere(sphere) => Some(Aabb::from_point(sphere.center).expand(sphere.radius)),
@@ -495,7 +495,11 @@ fn has_unbounded_direction(surface: &Surface) -> bool {
     }
 }
 
-fn domain_for(surface: &Surface, hint: Aabb, options: &SsOptions) -> Result<ParamDomain, String> {
+pub(crate) fn domain_for(
+    surface: &Surface,
+    hint: Aabb,
+    options: &SsOptions,
+) -> Result<ParamDomain, String> {
     let (periodic_u, periodic_v) = is_periodic(surface);
     let hint_scale = hint_diagonal(hint).max(1e-9);
     let margin = hint_scale * 0.05 + options.tolerance * 100.0;
@@ -705,7 +709,7 @@ fn expand_range(range: [f64; 2], margin: f64) -> [f64; 2] {
     [range[0] - margin, range[1] + margin]
 }
 
-fn aabb_corners(bounds: Aabb) -> [Point3; 8] {
+pub(crate) fn aabb_corners(bounds: Aabb) -> [Point3; 8] {
     let xs = [bounds.min[0], bounds.max[0]];
     let ys = [bounds.min[1], bounds.max[1]];
     let zs = [bounds.min[2], bounds.max[2]];
@@ -722,7 +726,7 @@ fn aabb_corners(bounds: Aabb) -> [Point3; 8] {
     corners
 }
 
-fn hint_diagonal(bounds: Aabb) -> f64 {
+pub(crate) fn hint_diagonal(bounds: Aabb) -> f64 {
     let extents = [
         bounds.max[0] - bounds.min[0],
         bounds.max[1] - bounds.min[1],
@@ -735,12 +739,12 @@ fn hint_diagonal(bounds: Aabb) -> f64 {
 
 /// 曲面参数矩形 patch（AABB 保守包围 + 中心点用于投影初值）。
 #[derive(Clone, Copy, Debug)]
-struct Patch {
-    u: [f64; 2],
-    v: [f64; 2],
-    bbox: Aabb,
-    center_params: (f64, f64),
-    degenerate: bool,
+pub(crate) struct Patch {
+    pub(crate) u: [f64; 2],
+    pub(crate) v: [f64; 2],
+    pub(crate) bbox: Aabb,
+    pub(crate) center_params: (f64, f64),
+    pub(crate) degenerate: bool,
 }
 
 impl Patch {
@@ -749,7 +753,7 @@ impl Patch {
     }
 }
 
-fn build_patches(
+pub(crate) fn build_patches(
     surface: &Surface,
     domain: &ParamDomain,
     options: &SsOptions,
@@ -794,6 +798,37 @@ fn build_patches(
         }
     }
     Ok(patches)
+}
+
+/// 为射线/求交粗筛建立参数 patch：NURBS 优先精确 Bezier 分解，解析曲面/旋转/
+/// 拉伸按工作参数域切网格。
+///
+/// `hint` 是调用方给的参考包围盒（例如射线搜索段），与曲面自身的有限参考盒
+/// 合并后用于给无界方向（拉伸 u、圆柱/圆锥 v）反推有限窗口。**这是内部粗筛
+/// 接口**：patch 的 AABB 只保证保守，不承诺是最紧包围盒。
+pub(crate) fn patches_with_hint(
+    surface: &Surface,
+    hint: Option<Aabb>,
+    max_patches: usize,
+) -> Option<Vec<Patch>> {
+    let own = reference_box(surface);
+    let hint = match (own, hint) {
+        (Some(own), Some(hint)) => own.union(hint),
+        (Some(own), None) => own,
+        (None, Some(hint)) => hint,
+        (None, None) => return None,
+    };
+    if !hint.is_finite() {
+        return None;
+    }
+    let scale = hint_diagonal(hint).max(1e-9);
+    let hint = hint.expand(scale * 1e-3 + 1e-12);
+    let options = SsOptions {
+        max_patches: max_patches.max(1),
+        ..SsOptions::default()
+    };
+    let domain = domain_for(surface, hint, &options).ok()?;
+    build_patches(surface, &domain, &options).ok()
 }
 
 fn patch_is_collapsed(bbox: Aabb) -> bool {

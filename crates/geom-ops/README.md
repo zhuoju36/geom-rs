@@ -29,6 +29,31 @@ assert!((solid_volume(&solid, 1e-6).unwrap() - 24.0).abs() < 1e-6);
 assert!((solid_area(&solid, 1e-6).unwrap() - 52.0).abs() < 1e-6);
 ```
 
+## P4 状态：射线 × 曲面（已实现）
+
+不依赖 B-Rep，直接对 [`geom_core::Surface`] 求交：
+
+| API | 行为 |
+|---|---|
+| `ray_surface(surface, origin, direction, &RaySurfaceOptions)` | 最近命中；无交 `Ok(None)`，零/非有限方向 `Err(RaySurfaceError::DegenerateRay)` |
+| `ray_surface_all(...)` | 全部命中，按 `distance` 升序（同距离去重） |
+| `RaySurfaceHit` | `point / distance / u / v / normal / analytic`；`distance` 沿**归一化方向**、`>= 0`（起点在曲面上时为 0） |
+| `RaySurfaceOptions` | `max_distance: Option<f64>`（解析面无界，靠它截断）、`deflection`（数值路径弦高，默认 `1e-3`） |
+
+**路径与 `analytic` 判定**：
+
+- `plane / cylinder / cone / sphere / torus` → 解析闭式，`analytic = true`；
+  torus 用隐式四次多项式（实根隔离 + 二分 + Newton 抛光），目标精度 `≤ 1e-9`；
+- `nurbs / revolution / extrusion` → patch AABB BVH 粗筛 + 按 `deflection` 自适应
+  三角化给初值 + 3×3 Newton 精化，`analytic = false`；NURBS 的 patch 来自
+  `geom-nurbs` 的精确 Bezier 分解（控制点凸包 AABB），旋转/拉伸按自然参数域
+  切网格。Newton 失败（相切/奇异）时保留三角形兜底命中，误差上界为 `deflection`；
+- 有限参数域按自然域裁剪；无界解析面只受 `max_distance` 限制；无界拉伸面的
+  数值搜索窗口由“曲面参考盒 ∪ 射线搜索段”反推，窗口外远处命中不枚举。
+
+详细的精度/限制与实测数字见 `crates/geom-ops/tests/ray_surface.rs`（19 个测试）。
+主入口 `raycast_brep` 的既有 B-Rep 语义不变（仍优先只对 `Surface::Plane` 走解析）。
+
 ## M6.1 状态：一般曲面编辑（已实现）
 
 | API | 行为 |
