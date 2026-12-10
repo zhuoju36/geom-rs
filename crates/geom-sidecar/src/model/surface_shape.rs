@@ -64,27 +64,27 @@ pub(crate) struct ShapeEntry {
 
 /* ───────────────────────── 错误 ───────────────────────── */
 
-struct SpecError {
-    code: &'static str,
-    message: String,
+pub(crate) struct SpecError {
+    pub(crate) code: &'static str,
+    pub(crate) message: String,
 }
 
 impl SpecError {
-    fn invalid(message: impl Into<String>) -> Self {
+    pub(crate) fn invalid(message: impl Into<String>) -> Self {
         Self {
             code: INVALID_PARAMETER,
             message: message.into(),
         }
     }
 
-    fn unsupported(message: impl Into<String>) -> Self {
+    pub(crate) fn unsupported(message: impl Into<String>) -> Self {
         Self {
             code: UNSUPPORTED_KIND,
             message: message.into(),
         }
     }
 
-    fn from_ops(error: OpsError) -> Self {
+    pub(crate) fn from_ops(error: OpsError) -> Self {
         // `profile.*` / `polygon.*` / `loft.*` 等是「输入几何本身不合法」；
         // 其余（拓扑校验、质量属性重建失败）才是 operation-failed。
         let code = match error.code.split('.').next().unwrap_or_default() {
@@ -101,7 +101,7 @@ impl SpecError {
     /// `PatchError` 的码族分开映射：`patch.boundaries` / `patch.points` /
     /// `patch.closed` 是输入参数问题；`patch.degenerate` / `patch.topology`
     /// 是几何退化或建环/校验失败（计算结论）。
-    fn from_patch(error: PatchError) -> Self {
+    pub(crate) fn from_patch(error: PatchError) -> Self {
         let code = match error.code {
             "patch.boundaries" | "patch.points" | "patch.closed" => INVALID_PARAMETER,
             _ => OPERATION_FAILED,
@@ -385,14 +385,14 @@ impl Session {
 
 /* ───────────────────────── 曲面构造 ───────────────────────── */
 
-struct BuiltSurface {
-    kind: String,
-    brep: Brep,
-    bounds: Bounds,
-    face_count: usize,
+pub(crate) struct BuiltSurface {
+    pub(crate) kind: String,
+    pub(crate) brep: Brep,
+    pub(crate) bounds: Bounds,
+    pub(crate) face_count: usize,
 }
 
-fn build_surface(spec: &Map<String, Value>) -> SpecResult<BuiltSurface> {
+pub(crate) fn build_surface(spec: &Map<String, Value>) -> SpecResult<BuiltSurface> {
     let kind = spec
         .get("kind")
         .and_then(Value::as_str)
@@ -654,7 +654,7 @@ fn shape_info(op: &str, id: &str, entry: &ShapeEntry) -> Value {
     value
 }
 
-fn bounds_json(bounds: &Bounds) -> Value {
+pub(crate) fn bounds_json(bounds: &Bounds) -> Value {
     if bounds.is_empty() {
         json!({ "min": [0.0, 0.0, 0.0], "max": [0.0, 0.0, 0.0] })
     } else {
@@ -667,15 +667,15 @@ fn bounds_json(bounds: &Bounds) -> Value {
 
 /* ───────────────────────── 网格 ───────────────────────── */
 
-struct MeshParts {
-    positions: Vec<Point3>,
-    normals: Vec<Vec3>,
-    indices: Vec<[u32; 3]>,
-    face_of_triangle: Vec<usize>,
+pub(crate) struct MeshParts {
+    pub(crate) positions: Vec<Point3>,
+    pub(crate) normals: Vec<Vec3>,
+    pub(crate) indices: Vec<[u32; 3]>,
+    pub(crate) face_of_triangle: Vec<usize>,
 }
 
 /// 逐面三角化并拼装（与实体 `tessellate` 同口径的 `faceOfTriangle`）。
-fn tessellate_faces(brep: &Brep, options: TessellationOptions) -> MeshParts {
+pub(crate) fn tessellate_faces(brep: &Brep, options: TessellationOptions) -> MeshParts {
     let mut parts = MeshParts {
         positions: Vec::new(),
         normals: Vec::new(),
@@ -712,7 +712,7 @@ fn tessellate_faces(brep: &Brep, options: TessellationOptions) -> MeshParts {
     parts
 }
 
-fn edges_json(brep: &Brep, chord: f64) -> Result<Vec<Value>, String> {
+pub(crate) fn edges_json(brep: &Brep, chord: f64) -> Result<Vec<Value>, String> {
     let mut edges = Vec::with_capacity(brep.edges.len());
     for edge in 0..brep.edges.len() {
         let points = edge_polyline(brep, edge, chord)
@@ -730,12 +730,12 @@ fn edges_json(brep: &Brep, chord: f64) -> Result<Vec<Value>, String> {
 
 /* ───────────────────────── 参数解析 ───────────────────────── */
 
-struct MeshOptions {
-    mesh: TessellationOptions,
-    chord: f64,
+pub(crate) struct MeshOptions {
+    pub(crate) mesh: TessellationOptions,
+    pub(crate) chord: f64,
 }
 
-fn mesh_options(object: &Map<String, Value>) -> Result<MeshOptions, String> {
+pub(crate) fn mesh_options(object: &Map<String, Value>) -> Result<MeshOptions, String> {
     let mut mesh = TessellationOptions::default();
     if let Some(value) = field(object, &["options"]) {
         let Some(options) = value.as_object() else {
@@ -1062,7 +1062,7 @@ fn open_surface(mut brep: Brep) -> Brep {
     brep
 }
 
-fn surface_area(brep: &Brep) -> Result<f64, OpsError> {
+pub(crate) fn surface_area(brep: &Brep) -> Result<f64, OpsError> {
     let bounds = brep_bounds(brep);
     let scale = if bounds.is_empty() {
         1.0

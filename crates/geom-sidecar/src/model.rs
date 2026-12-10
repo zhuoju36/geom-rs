@@ -12,8 +12,10 @@
 //! - 形状：`shape.create` / `shape.update` / `shape.tessellate` / `shape.dispose`，
 //!   以及 `shape.raycast`（协议 §9）；
 //! - BREP 快照（协议 §10）：`brep.capture` / `brep.capture_faces` /
-//!   `brep.restore`，还原结果进独立的 `brep-N` 表（与 `body-N` 并列；后续 P2
-//!   复用），`status` 报 `breps` 计数。
+//!   `brep.restore`，还原结果进独立的 `brep-N` 表（与 `body-N` 并列）；
+//! - B-rep 编辑（协议 §11）：`brep.sew` / `brep.trim` / `brep.trim_by_curves` /
+//!   `brep.apply` / `brep.chain` / `brep.tessellate` / `brep.dispose`
+//!   （实现见 [`brep_ops`]），`status` 报 `breps` 计数。
 //!
 //! 射线 op 按 id 缓存 [`geom_ops::RaycastScene`]，在实体 `create` / `boolean` /
 //! `transform` / `dispose` 与形状 `shape.create` / `shape.update` /
@@ -25,7 +27,7 @@
 //! `body-not-found` / `invalid-parameter`。
 //!
 //! 错误码稳定为 `body-not-found` / `curve-not-found` / `surface-not-found` /
-//! `shape-not-found` / `invalid-parameter` / `operation-failed` /
+//! `shape-not-found` / `brep-not-found` / `invalid-parameter` / `operation-failed` /
 //! `unsupported-kind` / `unsupported-codec` / `invalid-payload`。
 //!
 //! 协议细节（与任务书一致，另做两点向后兼容）：
@@ -61,19 +63,21 @@ use serde_json::{json, Map, Value};
 pub(crate) const BODY_NOT_FOUND: &str = "body-not-found";
 pub(crate) const SURFACE_NOT_FOUND: &str = "surface-not-found";
 pub(crate) const SHAPE_NOT_FOUND: &str = "shape-not-found";
+pub(crate) const BREP_NOT_FOUND: &str = "brep-not-found";
 pub(crate) const INVALID_PARAMETER: &str = "invalid-parameter";
 pub(crate) const OPERATION_FAILED: &str = "operation-failed";
 pub(crate) const UNSUPPORTED_KIND: &str = "unsupported-kind";
 
 type ParamResult<T> = Result<T, String>;
 
+mod brep_ops;
 mod raycast_ops;
 mod surface_shape;
 
 use raycast_ops::RaycastCache;
 use surface_shape::{ShapeEntry, SurfaceEntry};
 
-/// 建模会话：实体 / 曲线 / 曲面 / 形状 / 快照五张独立 id 表。
+/// 建模会话：实体 / 曲线 / 曲面 / 形状 / BREP 五张独立 id 表。
 #[derive(Default)]
 pub(crate) struct Session {
     bodies: HashMap<String, Brep>,
@@ -553,21 +557,6 @@ impl Session {
     }
 
     /* ───────────────────────── BREP 快照（协议 §10） ───────────────────────── */
-
-    fn brep_op(&mut self, op: &str, object: &Map<String, Value>) -> Value {
-        match op {
-            "brep.capture" => self.brep_capture(object),
-            "brep.capture_faces" => self.brep_capture_faces(object),
-            "brep.restore" => self.brep_restore(object),
-            other => error_response(
-                other,
-                INVALID_PARAMETER,
-                format!(
-                    "未知 op：{other:?}（支持 brep.capture / brep.capture_faces / brep.restore）"
-                ),
-            ),
-        }
-    }
 
     /// `brep.capture`：把一个已存在的 `body-N` 写成 `geom-brep@1` 快照。
     fn brep_capture(&self, object: &Map<String, Value>) -> Value {
