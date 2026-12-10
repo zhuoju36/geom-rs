@@ -7,13 +7,13 @@
 //! 支持的 op：
 //! - 实体：`status` / `create` / `boolean` / `transform` / `tessellate` /
 //!   `query` / `dispose` / `close`；
+//! - 曲线：`curve.*`（14 个 op，会话表 `curve-N`，见 `crate::curve_ops`）；
 //! - 曲面：`surface.create` / `surface.tessellate` / `surface.dispose`；
 //! - 形状：`shape.create` / `shape.update` / `shape.tessellate` / `shape.dispose`。
 //!
 //! 错误码稳定为 `body-not-found` / `curve-not-found` / `surface-not-found` /
 //! `shape-not-found` / `invalid-parameter` / `operation-failed` /
-//! `unsupported-kind`。曲线 op 族（`curve.*`）不在本分支范围；`status.curves`
-//! 字段为协议 §6 预留（当前恒为 0）。
+//! `unsupported-kind`。
 //!
 //! 协议细节（与任务书一致，另做两点向后兼容）：
 //! - 布尔 op 名就是 `union` / `intersection` / `difference`；
@@ -44,12 +44,12 @@ use geom_ops::{
 };
 use serde_json::{json, Map, Value};
 
-const BODY_NOT_FOUND: &str = "body-not-found";
-const SURFACE_NOT_FOUND: &str = "surface-not-found";
-const SHAPE_NOT_FOUND: &str = "shape-not-found";
-const INVALID_PARAMETER: &str = "invalid-parameter";
-const OPERATION_FAILED: &str = "operation-failed";
-const UNSUPPORTED_KIND: &str = "unsupported-kind";
+pub(crate) const BODY_NOT_FOUND: &str = "body-not-found";
+pub(crate) const SURFACE_NOT_FOUND: &str = "surface-not-found";
+pub(crate) const SHAPE_NOT_FOUND: &str = "shape-not-found";
+pub(crate) const INVALID_PARAMETER: &str = "invalid-parameter";
+pub(crate) const OPERATION_FAILED: &str = "operation-failed";
+pub(crate) const UNSUPPORTED_KIND: &str = "unsupported-kind";
 
 type ParamResult<T> = Result<T, String>;
 
@@ -57,16 +57,13 @@ mod surface_shape;
 
 use surface_shape::{ShapeEntry, SurfaceEntry};
 
-/// 建模会话：实体 / 曲面 / 形状三张独立 id 表。
-///
-/// 曲线 op 族不在本分支范围，`curves` 只作为 `status.curves` 的计数占位
-/// （协议 §6 要求该字段存在）；等曲线 op 族落地后换成真正的会话表即可。
+/// 建模会话：实体 / 曲线 / 曲面 / 形状四张独立 id 表。
 #[derive(Default)]
-struct Session {
+pub(crate) struct Session {
     bodies: HashMap<String, Brep>,
     surfaces: HashMap<String, SurfaceEntry>,
     shapes: HashMap<String, ShapeEntry>,
-    curves: usize,
+    curves: crate::curve_ops::CurveTable,
     /// `surface-N` / `shape-N` 的单调递增计数器（dispose 后不回收 id）。
     surface_next: u64,
     shape_next: u64,
@@ -137,7 +134,7 @@ fn write_response(out: &mut impl Write, response: &Value) -> io::Result<()> {
     out.flush()
 }
 
-fn error_response(op: &str, code: &str, message: impl Into<String>) -> Value {
+pub(crate) fn error_response(op: &str, code: &str, message: impl Into<String>) -> Value {
     json!({
         "ok": false,
         "op": op,
@@ -147,7 +144,7 @@ fn error_response(op: &str, code: &str, message: impl Into<String>) -> Value {
 }
 
 impl Session {
-    fn handle(&mut self, request: &Value) -> Value {
+    pub(crate) fn handle(&mut self, request: &Value) -> Value {
         let Some(object) = request.as_object() else {
             return error_response("", INVALID_PARAMETER, "请求必须是 JSON 对象（每行一条）");
         };
@@ -163,12 +160,16 @@ impl Session {
         if op.starts_with("shape.") {
             return self.shape_op(op, object);
         }
+        // 曲线 op 族（契约 §3）：`curve-N` 会话表在 `curve_ops` 里。
+        if op.starts_with("curve.") {
+            return crate::curve_ops::dispatch(&mut self.curves, op, object);
+        }
         match op {
             "status" => json!({
                 "ok": true,
                 "op": "status",
                 "bodies": self.bodies.len(),
-                "curves": self.curves,
+                "curves": self.curves.len(),
                 "surfaces": self.surfaces.len(),
                 "shapes": self.shapes.len(),
                 "version": env!("CARGO_PKG_VERSION"),
@@ -202,7 +203,7 @@ impl Session {
                 INVALID_PARAMETER,
                 format!(
                     "未知 op：{other:?}（支持 status/create/boolean/transform/tessellate/\
-                     query/dispose/close 与 surface.*/shape.*）"
+                     query/dispose/close 与 curve.*、surface.*、shape.*）"
                 ),
             ),
         }
@@ -551,7 +552,7 @@ impl Session {
 
 /* ───────────────────────── 参数解析 ───────────────────────── */
 
-fn required_string(
+pub(crate) fn required_string(
     object: &Map<String, Value>,
     names: &[&str],
     message: &str,
@@ -570,11 +571,11 @@ fn required_string(
     Err(message.to_string())
 }
 
-fn field<'a>(object: &'a Map<String, Value>, names: &[&str]) -> Option<&'a Value> {
+pub(crate) fn field<'a>(object: &'a Map<String, Value>, names: &[&str]) -> Option<&'a Value> {
     names.iter().find_map(|name| object.get(*name))
 }
 
-fn number_from(value: &Value, name: &str) -> ParamResult<f64> {
+pub(crate) fn number_from(value: &Value, name: &str) -> ParamResult<f64> {
     let Some(number) = value.as_f64() else {
         return Err(format!("{name} 必须是数值"));
     };
@@ -584,7 +585,7 @@ fn number_from(value: &Value, name: &str) -> ParamResult<f64> {
     Ok(number)
 }
 
-fn array3_from(value: &Value, name: &str) -> ParamResult<Vec3> {
+pub(crate) fn array3_from(value: &Value, name: &str) -> ParamResult<Vec3> {
     let Some(items) = value.as_array() else {
         return Err(format!("{name} 必须是长度 3 的数值数组"));
     };
@@ -598,7 +599,7 @@ fn array3_from(value: &Value, name: &str) -> ParamResult<Vec3> {
     Ok(Vec3::from_array(components))
 }
 
-fn optional_array3(
+pub(crate) fn optional_array3(
     object: &Map<String, Value>,
     names: &[&str],
     default: Vec3,
@@ -609,21 +610,21 @@ fn optional_array3(
     }
 }
 
-fn required_array3(object: &Map<String, Value>, names: &[&str]) -> ParamResult<Vec3> {
+pub(crate) fn required_array3(object: &Map<String, Value>, names: &[&str]) -> ParamResult<Vec3> {
     match field(object, names) {
         Some(value) => array3_from(value, names[0]),
         None => Err(format!("缺少参数 {}", names[0])),
     }
 }
 
-fn required_number(object: &Map<String, Value>, names: &[&str]) -> ParamResult<f64> {
+pub(crate) fn required_number(object: &Map<String, Value>, names: &[&str]) -> ParamResult<f64> {
     match field(object, names) {
         Some(value) => number_from(value, names[0]),
         None => Err(format!("缺少参数 {}", names[0])),
     }
 }
 
-fn positive(value: f64, name: &str) -> ParamResult<f64> {
+pub(crate) fn positive(value: f64, name: &str) -> ParamResult<f64> {
     if value <= 0.0 {
         return Err(format!("{name} 必须大于 0，实际为 {value}"));
     }

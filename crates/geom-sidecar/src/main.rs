@@ -11,6 +11,7 @@
 //! 网格模式支持 `--deflection` / `--angle` / `--max-triangles` / 焊接容差，
 //! 便于 LOD 与批量基准；统计仍走 `--stats`（stderr 一行 JSON）。
 
+mod curve_ops;
 mod model;
 
 use std::fs::File;
@@ -41,9 +42,14 @@ geom-sidecar — 3dm Brep 中性 JSON 规范化 / 三角化（M2-A）
   --input <path>        输入 NDJSON 文件（默认 stdin）
   --tessellate          三角化模式：输出 bio-geom-mesh 网格行
   --model               建模会话模式：stdin 每行一条 JSON 请求，stdout 每行
-                        一条 JSON 响应；进程长驻，维护 id → Brep 会话表。
+                        一条 JSON 响应；进程长驻，维护 id → Brep / id → 曲线
+                        会话表。
                         请求 op：status/create/boolean/transform/tessellate/
-                        query/dispose/close（详见 crate::model 文档）。
+                        query/dispose/close（详见 crate::model 文档），
+                        以及 curve.create/nurbs_create/control_points/set_poles/
+                        set_weights/insert_knot/dispose/tessellate/project/
+                        intersect/divide/split/trim/offset（详见
+                        crate::curve_ops 文档与 docs/curve-ops-protocol 报告）。
                         rotate 的轴过世界原点，scale 也以世界原点为中心；
                         translate/rotate/scale 可组合（先 scale 再 rotate 再 translate）
   --mesh-out <path>     网格写入文件（默认 stdout）；stdout 不再输出中性 JSON
