@@ -26,6 +26,9 @@
 //!   Newton/LM 投影（3 方程 4 未知 + 最小范数步）→ 拼接/闭环/去重；支持
 //!   NURBS/NURBS、NURBS/解析、旋转/拉伸组合，残差 ≤ `tolerance`（默认 1e-8，
 //!   实测 ~1e-13），相切/重合/退化只给 warning、不伪造曲线。
+//! - P0：**统一求交出口**（[`intersect_types::IntersectionReport`] + 三个
+//!   `*_report` 适配器）把上述三种求交的异构输出收敛到同一组类型；只做类型
+//!   适配，不改数值，旧函数保持原样、语义不变。
 //! - 曲线公开 API（R8）：过点**精确**插值（弦长参数化，周期 B 样条）、三点
 //!   圆弧、曲线**紧**包围盒（Line/Polyline 精确、Arc/Ellipse 解析极值角、
 //!   NURBS 采样 + 导数零点细化、PolyCurve 逐段并集；不用控制点凸包）、按
@@ -101,6 +104,7 @@ pub mod ellipse;
 pub mod error;
 pub mod gauss;
 pub mod intersect;
+pub mod intersect_types;
 pub mod knot;
 pub mod polycurve;
 pub mod reparam;
@@ -125,6 +129,14 @@ pub use curve_surface::{
 pub use divide::{divide_curve_by_count, divide_curve_by_distance};
 pub use error::{NurbsError, NurbsResult};
 pub use intersect::{intersect_curves, CurveCurveHit, IntersectionOptions};
+pub use intersect_types::{
+    curve_curve_report, curve_surface_report, surface_surface_report, IntersectionPoint,
+    IntersectionReport,
+};
+// 统一交线类型在 crate 根以 `UnifiedIntersectionCurve` 导出：`IntersectionCurve`
+// 这个名字已被 `surface_surface` 的旧类型占用（旧 API 语义必须保持不变）；
+// 完整路径仍为 `intersect_types::IntersectionCurve`。
+pub use intersect_types::IntersectionCurve as UnifiedIntersectionCurve;
 pub use knot::{insert_knot, insert_knot_times, remove_knot, split};
 pub use reparam::{
     domain_is_natural, normalize_domain, normalize_surface_domain, reparameterize_curve,
