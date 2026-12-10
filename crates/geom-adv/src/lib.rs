@@ -52,6 +52,7 @@ pub mod error;
 pub mod fillet;
 pub mod fillet_corner;
 pub mod fillet_variable;
+pub mod intersect_solid;
 #[cfg(test)]
 mod m5_occt_compare_tests;
 #[cfg(test)]
@@ -82,6 +83,7 @@ pub use error::{AdvError, AdvResult};
 pub use fillet::{fillet_edges, fillet_edges_concave};
 pub use fillet_corner::fillet_edges_corner;
 pub use fillet_variable::{fillet_edges_variable, VariableFilletOptions};
+pub use intersect_solid::{curve_solid_report, surface_solid_report, SolidIntersectOptions};
 pub use planar::{PlanarFace, PlanarSolid, PLANAR_TOLERANCE};
 pub use shell::shell_solid;
 pub use solid_ops::{offset_solid, section, thicken, OffsetError, SectionError, ThickenError};
