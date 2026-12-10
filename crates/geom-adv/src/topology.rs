@@ -9,6 +9,7 @@
 //! 圆角（[`crate::fillet`]）、倒角（[`crate::chamfer`]）和抽壳（[`crate::shell`]）
 //! 共享；失败一律返回可读错误，不猜测拓扑。
 
+use geom_core::codes;
 use std::collections::BTreeSet;
 
 use geom_core::brep::{Brep, LoopKind};
@@ -108,7 +109,7 @@ impl PlanarInput {
             })?;
             let Surface::Plane(plane) = surface else {
                 return Err(AdvError::new(
-                    "blend.unsupported",
+                    codes::BLEND_UNSUPPORTED,
                     format!(
                         "faces[{face_index}] 是 {} 曲面；圆角/倒角/抽壳 MVP 只接受平面面片（一般曲面留 M5）",
                         surface.kind()
@@ -117,7 +118,7 @@ impl PlanarInput {
             };
             if face.loops.len() != 1 {
                 return Err(AdvError::new(
-                    "blend.unsupported",
+                    codes::BLEND_UNSUPPORTED,
                     format!(
                         "faces[{face_index}] 有 {} 个环；带内环的面（孔）留给 M5",
                         face.loops.len()
@@ -133,7 +134,7 @@ impl PlanarInput {
             })?;
             if loop_object.kind != LoopKind::Outer {
                 return Err(AdvError::new(
-                    "blend.unsupported",
+                    codes::BLEND_UNSUPPORTED,
                     format!("faces[{face_index}] 的第一个环不是 outer 环"),
                 ));
             }
@@ -172,7 +173,7 @@ impl PlanarInput {
                 })?;
                 let edge_index = trim.edge.ok_or_else(|| {
                     AdvError::new(
-                        "blend.unsupported",
+                        codes::BLEND_UNSUPPORTED,
                         format!(
                             "trims[{trim_index}] 没有 edge 引用；圆角/倒角要求完整拓扑（edges）"
                         ),
@@ -192,7 +193,7 @@ impl PlanarInput {
                 })?;
                 if !is_straight(curve) {
                     return Err(AdvError::new(
-                        "blend.unsupported",
+                        codes::BLEND_UNSUPPORTED,
                         format!(
                             "edges[{edge_index}] 不是直线（{}）；圆角/倒角 MVP 只支持平面-平面直边",
                             curve.kind()
@@ -369,7 +370,7 @@ impl PlanarInput {
                 let offset = (*point - face.plane.origin).dot(face.plane.normal);
                 if offset > tolerance {
                     return Err(AdvError::new(
-                        "blend.unsupported",
+                        codes::BLEND_UNSUPPORTED,
                         format!(
                             "输入不是凸多面体：顶点 {vertex_index} 在 faces[{face_index}] 外侧 {offset}；圆角/倒角/抽壳 MVP 只支持凸平面体（M5）"
                         ),
@@ -556,17 +557,26 @@ mod tests {
             x_axis: Vec3::X,
             radius: 1.0,
         });
-        assert_eq!(error_code(PlanarInput::extract(&brep)), "blend.unsupported");
+        assert_eq!(
+            error_code(PlanarInput::extract(&brep)),
+            codes::BLEND_UNSUPPORTED
+        );
 
         let mut brep = unit_box_brep();
         let loop_index = brep.faces[0].loops[0];
         brep.faces[0].loops.push(loop_index);
-        assert_eq!(error_code(PlanarInput::extract(&brep)), "blend.unsupported");
+        assert_eq!(
+            error_code(PlanarInput::extract(&brep)),
+            codes::BLEND_UNSUPPORTED
+        );
 
         let mut brep = unit_box_brep();
         let loop_index = face_loop(&brep, 0);
         brep.loops[loop_index].kind = LoopKind::Inner;
-        assert_eq!(error_code(PlanarInput::extract(&brep)), "blend.unsupported");
+        assert_eq!(
+            error_code(PlanarInput::extract(&brep)),
+            codes::BLEND_UNSUPPORTED
+        );
     }
 
     #[test]
@@ -629,7 +639,10 @@ mod tests {
         let mut brep = unit_box_brep();
         let trim = face_trim(&brep, 0, 0);
         brep.trims[trim].edge = None;
-        assert_eq!(error_code(PlanarInput::extract(&brep)), "blend.unsupported");
+        assert_eq!(
+            error_code(PlanarInput::extract(&brep)),
+            codes::BLEND_UNSUPPORTED
+        );
 
         let mut brep = unit_box_brep();
         let trim = face_trim(&brep, 0, 0);
@@ -655,7 +668,10 @@ mod tests {
             end_angle: std::f64::consts::FRAC_PI_2,
         }));
         brep.edges[0].curve = arc_index;
-        assert_eq!(error_code(PlanarInput::extract(&brep)), "blend.unsupported");
+        assert_eq!(
+            error_code(PlanarInput::extract(&brep)),
+            codes::BLEND_UNSUPPORTED
+        );
     }
 
     #[test]
@@ -811,7 +827,7 @@ mod tests {
         let error = input
             .require_convex()
             .expect_err("凹多面体必须被 convexity 检查拒绝");
-        assert_eq!(error.code, "blend.unsupported", "{error}");
+        assert_eq!(error.code, codes::BLEND_UNSUPPORTED, "{error}");
         assert!(error.message.contains("凸多面体"), "{error}");
     }
 }

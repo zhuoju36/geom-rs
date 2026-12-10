@@ -18,6 +18,7 @@
 //! M5）；退化/自交/厚度过大一律报错，不输出伪造拓扑。
 
 use geom_core::brep::Brep;
+use geom_core::codes;
 use geom_core::math::Point3;
 use geom_core::surface::PlaneSurface;
 use geom_core::Surface;
@@ -37,7 +38,7 @@ pub fn shell_solid(brep: &Brep, thickness: f64, open_faces: &[usize]) -> AdvResu
     }
     if !thickness.is_finite() || thickness == 0.0 {
         return Err(AdvError::new(
-            "shell.thickness",
+            codes::SHELL_THICKNESS,
             format!("抽壳厚度必须是非零有限数，实际 {thickness}"),
         ));
     }
@@ -71,7 +72,7 @@ pub fn shell_solid(brep: &Brep, thickness: f64, open_faces: &[usize]) -> AdvResu
     }
     if thickness.abs() >= input.scale {
         return Err(AdvError::new(
-            "shell.thickness",
+            codes::SHELL_THICKNESS,
             format!(
                 "厚度 {} 不小于模型尺度 {}，偏移必然自交",
                 thickness.abs(),
@@ -86,7 +87,7 @@ pub fn shell_solid(brep: &Brep, thickness: f64, open_faces: &[usize]) -> AdvResu
         let faces = input.vertex_faces(vertex_index);
         if faces.len() < 3 {
             return Err(AdvError::new(
-                "shell.unsupported",
+                codes::SHELL_UNSUPPORTED,
                 format!(
                     "顶点 {vertex_index} 只关联 {} 个面（偏移平面无法唯一确定）",
                     faces.len()
@@ -110,7 +111,7 @@ pub fn shell_solid(brep: &Brep, thickness: f64, open_faces: &[usize]) -> AdvResu
         }
         let solution = solve3(matrix, rhs).ok_or_else(|| {
             AdvError::new(
-                "shell.unsupported",
+                codes::SHELL_UNSUPPORTED,
                 format!("顶点 {vertex_index} 的偏移平面线性相关，无法求交"),
             )
         })?;
@@ -127,7 +128,7 @@ pub fn shell_solid(brep: &Brep, thickness: f64, open_faces: &[usize]) -> AdvResu
         let residual_tolerance = tolerance.max(input.scale * 1e-7);
         if max_residual > residual_tolerance {
             return Err(AdvError::new(
-                "shell.unsupported",
+                codes::SHELL_UNSUPPORTED,
                 format!(
                     "顶点 {vertex_index} 关联 {} 个面，偏移平面不共点（残差 {max_residual} 超过 {residual_tolerance}）；M4.4 只支持顶点处 3 个面相交的凸平面体",
                     faces.len()
@@ -147,7 +148,7 @@ pub fn shell_solid(brep: &Brep, thickness: f64, open_faces: &[usize]) -> AdvResu
             let offset = (solution_point - origin).dot(normal);
             if offset > -thickness + offset_tolerance {
                 return Err(AdvError::new(
-                    "shell.thickness",
+                    codes::SHELL_THICKNESS,
                     format!(
                         "厚度 {thickness} 过大：顶点 {vertex_index} 的偏移点不在面 {face} 的偏移半空间内（偏移 {offset} > {}）",
                         -thickness
@@ -194,7 +195,7 @@ pub fn shell_solid(brep: &Brep, thickness: f64, open_faces: &[usize]) -> AdvResu
         let degenerate_area_tolerance = (tolerance * tolerance).max(1e-24);
         if offset_area <= degenerate_area_tolerance {
             return Err(AdvError::new(
-                "shell.thickness",
+                codes::SHELL_THICKNESS,
                 format!(
                     "厚度 {thickness} 使面 {face_index} 的偏移边界退化（面积 {offset_area} ≤ {degenerate_area_tolerance}）；请减小厚度"
                 ),
@@ -224,7 +225,7 @@ pub fn shell_solid(brep: &Brep, thickness: f64, open_faces: &[usize]) -> AdvResu
         let b2 = offset_points[edge.end_vertex];
         if a1.distance_to(b1) <= tolerance || a2.distance_to(b2) <= tolerance {
             return Err(AdvError::new(
-                "shell.thickness",
+                codes::SHELL_THICKNESS,
                 format!(
                     "边 ({}, {}) 的偏移点与外边界重合（厚度退化为 0）",
                     edge.start_vertex, edge.end_vertex
@@ -247,7 +248,7 @@ pub fn shell_solid(brep: &Brep, thickness: f64, open_faces: &[usize]) -> AdvResu
         };
         if !valid {
             return Err(AdvError::new(
-                "shell.thickness",
+                codes::SHELL_THICKNESS,
                 format!(
                     "厚度 {thickness} 使内/外壳体积非法：原体积 {volume_original}，偏移体积 {volume_offset}（厚度过大导致内腔反转）"
                 ),
@@ -260,7 +261,7 @@ pub fn shell_solid(brep: &Brep, thickness: f64, open_faces: &[usize]) -> AdvResu
     let material_volume = solid.volume();
     if material_volume <= 0.0 || !material_volume.is_finite() {
         return Err(AdvError::new(
-            "shell.thickness",
+            codes::SHELL_THICKNESS,
             format!("抽壳结果体积 {material_volume} 非正，厚度/开口非法"),
         ));
     }
@@ -401,11 +402,17 @@ mod tests {
         for thickness in [0.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             assert_eq!(
                 error_code(shell_solid(&brep, thickness, &[])),
-                "shell.thickness"
+                codes::SHELL_THICKNESS
             );
         }
-        assert_eq!(error_code(shell_solid(&brep, 2.0, &[])), "shell.thickness");
-        assert_eq!(error_code(shell_solid(&brep, -2.0, &[])), "shell.thickness");
+        assert_eq!(
+            error_code(shell_solid(&brep, 2.0, &[])),
+            codes::SHELL_THICKNESS
+        );
+        assert_eq!(
+            error_code(shell_solid(&brep, -2.0, &[])),
+            codes::SHELL_THICKNESS
+        );
         let all: Vec<usize> = (0..brep.faces.len()).collect();
         assert_eq!(error_code(shell_solid(&brep, 0.1, &all)), "shell.open-face");
         assert_eq!(
@@ -433,13 +440,13 @@ mod tests {
         let extruded = geom_ops::extrude_solid(&profile, Vec3::Z).expect("拉伸实体");
         assert_eq!(
             error_code(shell_solid(&extruded, 0.1, &[])),
-            "blend.unsupported"
+            codes::BLEND_UNSUPPORTED
         );
 
         let concave = l_prism_brep();
         assert_eq!(
             error_code(shell_solid(&concave, 0.1, &[])),
-            "blend.unsupported"
+            codes::BLEND_UNSUPPORTED
         );
     }
 
@@ -448,7 +455,7 @@ mod tests {
         // 四棱锥顶点处 4 个面相交：偏移平面一般不共点。
         let pyramid = pyramid_brep();
         let error = shell_solid(&pyramid, 0.1, &[]).unwrap_err();
-        assert_eq!(error.code, "shell.unsupported", "{error}");
+        assert_eq!(error.code, codes::SHELL_UNSUPPORTED, "{error}");
         assert!(error.message.contains("残差"), "{error}");
     }
 
@@ -495,11 +502,20 @@ mod tests {
 
         // 0.5：偏移面退化（内腔面收缩成一点/线）。这属于厚度越界，错误码
         // 必须落在 `shell.thickness` 族，而不是平面环拓扑错误 `planar.loop`。
-        assert_eq!(error_code(shell_solid(&brep, 0.5, &[])), "shell.thickness");
+        assert_eq!(
+            error_code(shell_solid(&brep, 0.5, &[])),
+            codes::SHELL_THICKNESS
+        );
         // 开口抽壳同样在偏移面退化时优先报 `shell.thickness`。
-        assert_eq!(error_code(shell_solid(&brep, 0.5, &[0])), "shell.thickness");
+        assert_eq!(
+            error_code(shell_solid(&brep, 0.5, &[0])),
+            codes::SHELL_THICKNESS
+        );
         // 0.51：内腔反转，由厚度检查拒绝。
-        assert_eq!(error_code(shell_solid(&brep, 0.51, &[])), "shell.thickness");
+        assert_eq!(
+            error_code(shell_solid(&brep, 0.51, &[])),
+            codes::SHELL_THICKNESS
+        );
     }
 
     #[test]
@@ -513,7 +529,10 @@ mod tests {
         let area = geom_ops::solid_area(&result, 1e-9).expect("面积");
         assert_close(area, 6.0 + 6.0 * 1.2_f64.powi(2), 1e-9, "向外抽壳面积");
         // 向外偏到模型尺度以外：厚度检查拒绝。
-        assert_eq!(error_code(shell_solid(&brep, -2.0, &[])), "shell.thickness");
+        assert_eq!(
+            error_code(shell_solid(&brep, -2.0, &[])),
+            codes::SHELL_THICKNESS
+        );
     }
 
     #[test]

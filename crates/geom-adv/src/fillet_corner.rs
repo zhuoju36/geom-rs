@@ -19,6 +19,7 @@
 //! `A = 6 − (2−π/2)·r·ΣL_i − (π/4)·r²`。测试见 `tests/m52_advanced.rs`。
 
 use geom_core::brep::Brep;
+use geom_core::codes;
 use geom_core::math::{Point3, Vec3};
 use geom_core::surface::{CylinderSurface, SphereSurface};
 use geom_core::Surface;
@@ -33,7 +34,7 @@ use crate::topology::PlanarInput;
 pub fn fillet_edges_corner(brep: &Brep, edges: &[usize], radius: f64) -> AdvResult<Brep> {
     if !radius.is_finite() || radius <= 0.0 {
         return Err(AdvError::new(
-            "fillet.radius",
+            codes::FILLET_RADIUS,
             format!("角部圆角半径必须是有限正数，实际 {radius}"),
         ));
     }
@@ -186,7 +187,7 @@ pub fn fillet_edges_corner(brep: &Brep, edges: &[usize], radius: f64) -> AdvResu
         };
         if 2.0 * radius >= length {
             return Err(AdvError::new(
-                "fillet.radius",
+                codes::FILLET_RADIUS,
                 format!("半径 {radius} 过大：棱长 {length}，需要 r < L"),
             ));
         }
@@ -222,7 +223,7 @@ pub fn fillet_edges_corner(brep: &Brep, edges: &[usize], radius: f64) -> AdvResu
                 far_segment.end,
                 tangent,
                 tolerance,
-                "fillet.radius",
+                codes::FILLET_RADIUS,
             )?;
         }
         far_vertices.push(far_vertex);
@@ -522,11 +523,11 @@ mod tests {
         );
         assert_eq!(
             error_code(fillet_edges_corner(&brep, &edges, 0.0)),
-            "fillet.radius"
+            codes::FILLET_RADIUS
         );
         assert_eq!(
             error_code(fillet_edges_corner(&brep, &edges, 1.2)),
-            "fillet.radius"
+            codes::FILLET_RADIUS
         );
         // 两条对边（不共享顶点）不能走角部入口。
         let opposite = vec![

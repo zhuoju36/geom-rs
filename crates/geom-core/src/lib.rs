@@ -24,6 +24,7 @@
 #![forbid(unsafe_code)]
 
 pub mod brep;
+pub mod codes;
 pub mod curve;
 pub mod document;
 pub mod error;

@@ -400,14 +400,14 @@ mod tests {
         let extruded = geom_ops::extrude_solid(&profile, Vec3::Z).expect("拉伸实体");
         assert_eq!(
             error_code(chamfer_edges(&extruded, &[0], 0.1)),
-            "blend.unsupported"
+            geom_core::codes::BLEND_UNSUPPORTED
         );
 
         let concave = l_prism_brep();
         let edge = find_edge(&concave, point(1.0, 1.0, 0.0), point(1.0, 1.0, 1.0));
         assert_eq!(
             error_code(chamfer_edges(&concave, &[edge], 0.1)),
-            "blend.unsupported"
+            geom_core::codes::BLEND_UNSUPPORTED
         );
     }
 

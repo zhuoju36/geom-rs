@@ -43,6 +43,7 @@
 //! 由解析积分核对。任何一步失败都返回稳定错误码，不返回开放壳、薄片或自交
 //! 实体冒充成功。
 
+use geom_core::codes;
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -142,7 +143,7 @@ impl std::error::Error for OffsetError {}
 
 fn thicken_error(error: AdvError) -> ThickenError {
     let code = match error.code {
-        "solid.thickness" | "shell.thickness" => "thicken.thickness",
+        "solid.thickness" | codes::SHELL_THICKNESS => "thicken.thickness",
         "solid.empty" => "thicken.empty",
         "solid.non-manifold" => "thicken.non-manifold",
         "solid.non-finite" | "blend.non-finite" => "thicken.non-finite",
@@ -151,8 +152,12 @@ fn thicken_error(error: AdvError) -> ThickenError {
         }
         "solid.not-watertight" | "blend.not-watertight" => "thicken.not-watertight",
         "solid.invalid-brep" | "blend.invalid-brep" => "thicken.invalid-brep",
-        "solid.unsupported" | "shell.unsupported" | "blend.unsupported" | "blend.loop"
-        | "blend.pcurve" | "solid.surface" => "thicken.unsupported",
+        "solid.unsupported"
+        | codes::SHELL_UNSUPPORTED
+        | codes::BLEND_UNSUPPORTED
+        | "blend.loop"
+        | "blend.pcurve"
+        | "solid.surface" => "thicken.unsupported",
         "solid.degenerate" | "blend.degenerate-edge" | "blend.loop-not-closed" => {
             "thicken.degenerate"
         }
@@ -168,7 +173,7 @@ fn offset_error(error: AdvError) -> OffsetError {
     let code = match error.code {
         "solid.thickness" => "offset.distance",
         "solid.concave" => "offset.concave",
-        "shell.thickness"
+        codes::SHELL_THICKNESS
         | "solid.self-intersection"
         | "shell.self-intersection"
         | "shell.circle" => "offset.self-intersection",
@@ -178,8 +183,12 @@ fn offset_error(error: AdvError) -> OffsetError {
         "solid.non-finite" | "blend.non-finite" => "offset.non-finite",
         "solid.not-watertight" | "blend.not-watertight" => "offset.not-watertight",
         "solid.invalid-brep" | "blend.invalid-brep" => "offset.invalid-brep",
-        "solid.unsupported" | "shell.unsupported" | "blend.unsupported" | "blend.loop"
-        | "blend.pcurve" | "solid.surface" => "offset.unsupported",
+        "solid.unsupported"
+        | codes::SHELL_UNSUPPORTED
+        | codes::BLEND_UNSUPPORTED
+        | "blend.loop"
+        | "blend.pcurve"
+        | "solid.surface" => "offset.unsupported",
         "solid.degenerate" | "blend.degenerate-edge" | "blend.loop-not-closed" => {
             "offset.degenerate"
         }

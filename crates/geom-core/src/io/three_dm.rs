@@ -334,7 +334,7 @@ fn import_topology(topology: &Value, warnings: &[String]) -> Result<ImportedBrep
         let point = Point3::from_array(value.point);
         if !point.is_finite() {
             return Err(ThreeDmError::invalid(
-                "value.non-finite",
+                crate::codes::VALUE_NON_FINITE,
                 format!("{path}.point"),
                 "顶点坐标必须是有限数",
             ));
@@ -354,7 +354,7 @@ fn import_topology(topology: &Value, warnings: &[String]) -> Result<ImportedBrep
         let path = format!("topology.edges[{index}]");
         if value.curve >= dto.curves.len() {
             return Err(ThreeDmError::invalid(
-                "index.out-of-range",
+                crate::codes::INDEX_OUT_OF_RANGE,
                 format!("{path}.curve"),
                 format!(
                     "曲线索引 {} 越界（topology.curves 长度 {}）",
@@ -370,7 +370,7 @@ fn import_topology(topology: &Value, warnings: &[String]) -> Result<ImportedBrep
             if let Some(vertex) = vertex {
                 if vertex >= dto.vertices.len() {
                     return Err(ThreeDmError::invalid(
-                        "index.out-of-range",
+                        crate::codes::INDEX_OUT_OF_RANGE,
                         format!("{path}.{field}"),
                         format!(
                             "顶点索引 {vertex} 越界（topology.vertices 长度 {}）",
@@ -526,7 +526,7 @@ fn import_topology(topology: &Value, warnings: &[String]) -> Result<ImportedBrep
         if let Some(curve_index) = value.curve_3d {
             if curve_index >= dto.curves.len() {
                 return Err(ThreeDmError::invalid(
-                    "index.out-of-range",
+                    crate::codes::INDEX_OUT_OF_RANGE,
                     format!("{path}.curve3d"),
                     format!(
                         "曲线索引 {curve_index} 越界（topology.curves 长度 {}）",
@@ -539,7 +539,7 @@ fn import_topology(topology: &Value, warnings: &[String]) -> Result<ImportedBrep
         if let Some(edge_index) = value.edge {
             if edge_index >= dto.edges.len() {
                 return Err(ThreeDmError::invalid(
-                    "index.out-of-range",
+                    crate::codes::INDEX_OUT_OF_RANGE,
                     format!("{path}.edge"),
                     format!(
                         "edge 索引 {edge_index} 越界（topology.edges 长度 {}）",
@@ -604,7 +604,7 @@ fn import_topology(topology: &Value, warnings: &[String]) -> Result<ImportedBrep
         for (position, trim_index) in value.trims.iter().enumerate() {
             if *trim_index >= dto.trims.len() {
                 return Err(ThreeDmError::invalid(
-                    "index.out-of-range",
+                    crate::codes::INDEX_OUT_OF_RANGE,
                     format!("{path}.trims[{position}]"),
                     format!(
                         "trim 索引 {trim_index} 越界（topology.trims 长度 {}）",
@@ -623,7 +623,7 @@ fn import_topology(topology: &Value, warnings: &[String]) -> Result<ImportedBrep
         let path = format!("topology.faces[{index}]");
         if value.surface >= dto.surfaces.len() {
             return Err(ThreeDmError::invalid(
-                "index.out-of-range",
+                crate::codes::INDEX_OUT_OF_RANGE,
                 format!("{path}.surface"),
                 format!(
                     "曲面索引 {} 越界（topology.surfaces 长度 {}）",
@@ -635,7 +635,7 @@ fn import_topology(topology: &Value, warnings: &[String]) -> Result<ImportedBrep
         for (position, loop_index) in value.loops.iter().enumerate() {
             if *loop_index >= dto.loops.len() {
                 return Err(ThreeDmError::invalid(
-                    "index.out-of-range",
+                    crate::codes::INDEX_OUT_OF_RANGE,
                     format!("{path}.loops[{position}]"),
                     format!(
                         "环索引 {loop_index} 越界（topology.loops 长度 {}）",
@@ -657,7 +657,7 @@ fn import_topology(topology: &Value, warnings: &[String]) -> Result<ImportedBrep
         for (position, face_index) in value.faces.iter().enumerate() {
             if *face_index >= dto.faces.len() {
                 return Err(ThreeDmError::invalid(
-                    "index.out-of-range",
+                    crate::codes::INDEX_OUT_OF_RANGE,
                     format!("{path}.faces[{position}]"),
                     format!(
                         "面索引 {face_index} 越界（topology.faces 长度 {}）",
@@ -785,7 +785,7 @@ fn legacy_faces_value(brep: &Brep) -> Result<Vec<Value>, ThreeDmError> {
         let face_path = format!("faces[{face_index}]");
         let surface = brep.surfaces.get(face.surface).ok_or_else(|| {
             ThreeDmError::invalid(
-                "index.out-of-range",
+                crate::codes::INDEX_OUT_OF_RANGE,
                 format!("{face_path}.surface"),
                 format!(
                     "曲面索引 {} 越界（surfaces 长度 {}）",
@@ -801,7 +801,7 @@ fn legacy_faces_value(brep: &Brep) -> Result<Vec<Value>, ThreeDmError> {
             let loop_path = format!("{face_path}.loops[{loop_position}]");
             let loop_ = brep.loops.get(*loop_index).ok_or_else(|| {
                 ThreeDmError::invalid(
-                    "index.out-of-range",
+                    crate::codes::INDEX_OUT_OF_RANGE,
                     loop_path.clone(),
                     format!(
                         "环索引 {loop_index} 越界（loops 长度 {}）",
@@ -814,7 +814,7 @@ fn legacy_faces_value(brep: &Brep) -> Result<Vec<Value>, ThreeDmError> {
                 let trim_path = format!("{loop_path}.trims[{trim_position}]");
                 let trim = brep.trims.get(*trim_index).ok_or_else(|| {
                     ThreeDmError::invalid(
-                        "index.out-of-range",
+                        crate::codes::INDEX_OUT_OF_RANGE,
                         trim_path.clone(),
                         format!(
                             "trim 索引 {trim_index} 越界（trims 长度 {}）",
@@ -834,7 +834,7 @@ fn legacy_faces_value(brep: &Brep) -> Result<Vec<Value>, ThreeDmError> {
                 if let Some(index) = trim.curve_2d {
                     let curve = brep.curves.get(index).ok_or_else(|| {
                         ThreeDmError::invalid(
-                            "index.out-of-range",
+                            crate::codes::INDEX_OUT_OF_RANGE,
                             format!("{trim_path}.curve2d"),
                             format!(
                                 "2D 曲线索引 {index} 越界（curves 长度 {}）",
@@ -855,7 +855,7 @@ fn legacy_faces_value(brep: &Brep) -> Result<Vec<Value>, ThreeDmError> {
                 if let Some(index) = trim.curve_3d {
                     let curve = brep.curves.get(index).ok_or_else(|| {
                         ThreeDmError::invalid(
-                            "index.out-of-range",
+                            crate::codes::INDEX_OUT_OF_RANGE,
                             format!("{trim_path}.curve3d"),
                             format!(
                                 "3D 曲线索引 {index} 越界（curves 长度 {}）",
@@ -923,7 +923,7 @@ fn topology_value(brep: &Brep) -> Result<Value, ThreeDmError> {
     for (edge_index, edge) in brep.edges.iter().enumerate() {
         if edge.curve >= brep.curves.len() {
             return Err(ThreeDmError::invalid(
-                "index.out-of-range",
+                crate::codes::INDEX_OUT_OF_RANGE,
                 format!("edges[{edge_index}].curve"),
                 format!(
                     "曲线索引 {} 越界（curves 长度 {}）",
@@ -941,7 +941,7 @@ fn topology_value(brep: &Brep) -> Result<Value, ThreeDmError> {
         if let Some(index) = trim.curve_3d {
             if index >= brep.curves.len() {
                 return Err(ThreeDmError::invalid(
-                    "index.out-of-range",
+                    crate::codes::INDEX_OUT_OF_RANGE,
                     format!("trims[{trim_index}].curve3d"),
                     format!(
                         "3D 曲线索引 {index} 越界（curves 长度 {}）",
@@ -1018,7 +1018,7 @@ fn topology_value(brep: &Brep) -> Result<Value, ThreeDmError> {
             Some(curve_index) => {
                 let curve = brep.curves.get(curve_index).ok_or_else(|| {
                     ThreeDmError::invalid(
-                        "index.out-of-range",
+                        crate::codes::INDEX_OUT_OF_RANGE,
                         format!("{path}.curve2d"),
                         format!(
                             "2D 曲线索引 {curve_index} 越界（curves 长度 {}）",
@@ -1119,7 +1119,7 @@ fn topology_value(brep: &Brep) -> Result<Value, ThreeDmError> {
 fn curve_default_domain(brep: &Brep, edge: &Edge, path: &str) -> Result<[f64; 2], ThreeDmError> {
     let curve = brep.curves.get(edge.curve).ok_or_else(|| {
         ThreeDmError::invalid(
-            "index.out-of-range",
+            crate::codes::INDEX_OUT_OF_RANGE,
             format!("{path}.curve"),
             format!(
                 "曲线索引 {} 越界（curves 长度 {}）",
@@ -1335,7 +1335,7 @@ fn parse_nurbs_surface(dto: ThreeDmNurbsSurface, path: &str) -> Result<NurbsSurf
                         .and_then(|values| values.get(column))
                         .ok_or_else(|| {
                             ThreeDmError::invalid(
-                                "nurbs.weights",
+                                crate::codes::NURBS_WEIGHTS,
                                 format!("{path}.weights[{row}][{column}]"),
                                 format!("权重网格必须与 {rows}×{columns} 控制点网格同形"),
                             )
@@ -1361,7 +1361,7 @@ fn parse_nurbs_surface(dto: ThreeDmNurbsSurface, path: &str) -> Result<NurbsSurf
                 .any(|row_weights| row_weights.len() != columns))
     {
         return Err(ThreeDmError::invalid(
-            "nurbs.weights",
+            crate::codes::NURBS_WEIGHTS,
             format!("{path}.weights"),
             format!("权重网格必须与 {rows}×{columns} 控制点网格同形"),
         ));
@@ -1375,7 +1375,7 @@ fn parse_nurbs_surface(dto: ThreeDmNurbsSurface, path: &str) -> Result<NurbsSurf
     let expected_u = rows.saturating_add(dto.degree_u).saturating_add(1);
     if knots_u.len() != expected_u {
         return Err(ThreeDmError::invalid(
-            "nurbs.knot-count",
+            crate::codes::NURBS_KNOT_COUNT,
             format!("{path}.knotsU"),
             format!(
                 "展开后 u 向结点数 {} 不等于行数 {rows} + degreeU {} + 1 = {expected_u}",
@@ -1392,7 +1392,7 @@ fn parse_nurbs_surface(dto: ThreeDmNurbsSurface, path: &str) -> Result<NurbsSurf
     let expected_v = columns.saturating_add(dto.degree_v).saturating_add(1);
     if knots_v.len() != expected_v {
         return Err(ThreeDmError::invalid(
-            "nurbs.knot-count",
+            crate::codes::NURBS_KNOT_COUNT,
             format!("{path}.knotsV"),
             format!(
                 "展开后 v 向结点数 {} 不等于列数 {columns} + degreeV {} + 1 = {expected_v}",
@@ -1451,7 +1451,7 @@ fn decode_homogeneous_pole(
     };
     if !weight.is_finite() || weight == 0.0 {
         return Err(ThreeDmError::invalid(
-            "nurbs.weights",
+            crate::codes::NURBS_WEIGHTS,
             path,
             format!("齐次控制点的权重必须是有限非零数，实际为 {weight}"),
         ));
@@ -1459,7 +1459,7 @@ fn decode_homogeneous_pole(
     for (axis, value) in coordinates.iter().enumerate() {
         if !value.is_finite() {
             return Err(ThreeDmError::invalid(
-                "value.non-finite",
+                crate::codes::VALUE_NON_FINITE,
                 path,
                 format!("控制点第 {axis} 个分量必须是有限数，实际为 {value}"),
             ));
@@ -1829,7 +1829,7 @@ fn parse_curve_pair(
     let rational = dto.weights.is_some();
     if rational && dto.weights.as_ref().map_or(0, Vec::len) != dto.poles.len() {
         return Err(ThreeDmError::invalid(
-            "nurbs.weights",
+            crate::codes::NURBS_WEIGHTS,
             format!("{path}.weights"),
             format!(
                 "权重数 {} 与控制点数 {} 不一致",
@@ -1855,7 +1855,7 @@ fn parse_curve_pair(
     let expected = control_count.saturating_add(dto.degree).saturating_add(1);
     if knots.len() != expected {
         return Err(ThreeDmError::invalid(
-            "nurbs.knot-count",
+            crate::codes::NURBS_KNOT_COUNT,
             format!("{path}.knots"),
             format!(
                 "展开后结点数 {} 不等于控制点数 {control_count} + degree {} + 1 = {expected}",
@@ -1960,7 +1960,7 @@ fn expand_knots(
 ) -> Result<Vec<f64>, ThreeDmError> {
     if knots.len() != multiplicities.len() {
         return Err(ThreeDmError::invalid(
-            "nurbs.knot-count",
+            crate::codes::NURBS_KNOT_COUNT,
             path,
             format!(
                 "knots 数 {} 与 multiplicities 数 {} 不一致",
@@ -1975,14 +1975,14 @@ fn expand_knots(
     for (index, &multiplicity) in multiplicities.iter().enumerate() {
         if multiplicity == 0 {
             return Err(ThreeDmError::invalid(
-                "nurbs.knot-count",
+                crate::codes::NURBS_KNOT_COUNT,
                 format!("{path}[{index}]"),
                 "结点重数必须 >= 1",
             ));
         }
         if multiplicity > MAX_KNOT_MULTIPLICITY {
             return Err(ThreeDmError::invalid(
-                "nurbs.knot-count",
+                crate::codes::NURBS_KNOT_COUNT,
                 format!("{path}[{index}]"),
                 format!(
                     "结点重数 {multiplicity} 超过上限 {MAX_KNOT_MULTIPLICITY}（NURBS 重数不应超过次数+1）"
@@ -1990,12 +1990,16 @@ fn expand_knots(
             ));
         }
         total = total.checked_add(multiplicity).ok_or_else(|| {
-            ThreeDmError::invalid("nurbs.knot-count", path, "结点重数之和溢出 usize")
+            ThreeDmError::invalid(
+                crate::codes::NURBS_KNOT_COUNT,
+                path,
+                "结点重数之和溢出 usize",
+            )
         })?;
     }
     if total > MAX_EXPANDED_KNOTS {
         return Err(ThreeDmError::invalid(
-            "nurbs.knot-count",
+            crate::codes::NURBS_KNOT_COUNT,
             path,
             format!("展开后结点数 {total} 超过上限 {MAX_EXPANDED_KNOTS}"),
         ));
@@ -2092,7 +2096,7 @@ fn nurbs_surface_to_value(nurbs: &NurbsSurface, path: &str) -> Result<Value, Thr
     let expected_u = rows.saturating_add(nurbs.degree_u).saturating_add(1);
     if nurbs.knots_u.len() != expected_u {
         return Err(ThreeDmError::invalid(
-            "nurbs.knot-count",
+            crate::codes::NURBS_KNOT_COUNT,
             format!("{path}.knotsU"),
             format!(
                 "u 向结点数 {} 不等于行数 {rows} + degreeU {} + 1 = {expected_u}",
@@ -2104,7 +2108,7 @@ fn nurbs_surface_to_value(nurbs: &NurbsSurface, path: &str) -> Result<Value, Thr
     let expected_v = columns.saturating_add(nurbs.degree_v).saturating_add(1);
     if nurbs.knots_v.len() != expected_v {
         return Err(ThreeDmError::invalid(
-            "nurbs.knot-count",
+            crate::codes::NURBS_KNOT_COUNT,
             format!("{path}.knotsV"),
             format!(
                 "v 向结点数 {} 不等于列数 {columns} + degreeV {} + 1 = {expected_v}",
@@ -2159,7 +2163,7 @@ fn nurbs_surface_to_value(nurbs: &NurbsSurface, path: &str) -> Result<Value, Thr
                 .any(|row_weights| row_weights.len() != columns)
         {
             return Err(ThreeDmError::invalid(
-                "nurbs.weights",
+                crate::codes::NURBS_WEIGHTS,
                 format!("{path}.weights"),
                 format!("权重网格必须与 {rows}×{columns} 控制点网格同形"),
             ));
@@ -2414,7 +2418,7 @@ fn curve_to_value_with_source(
         .saturating_add(1);
     if nurbs.knots.len() != expected {
         return Err(ThreeDmError::invalid(
-            "nurbs.knot-count",
+            crate::codes::NURBS_KNOT_COUNT,
             format!("{path}.knots"),
             format!(
                 "结点数 {} 不等于控制点数 {} + degree {} + 1 = {expected}",
@@ -2426,7 +2430,7 @@ fn curve_to_value_with_source(
     }
     if nurbs.rational && nurbs.weights.len() != nurbs.control_points.len() {
         return Err(ThreeDmError::invalid(
-            "nurbs.weights",
+            crate::codes::NURBS_WEIGHTS,
             format!("{path}.weights"),
             format!(
                 "权重数 {} 与控制点数 {} 不一致",
@@ -2470,7 +2474,7 @@ fn curve_to_value_with_source(
     let (knots, multiplicities) = collapse_knots(&nurbs.knots);
     let domain = nurbs.knot_domain().ok_or_else(|| {
         ThreeDmError::invalid(
-            "nurbs.knot-count",
+            crate::codes::NURBS_KNOT_COUNT,
             format!("{path}.knots"),
             "无法从结点向量推导曲线参数域",
         )
@@ -2494,7 +2498,7 @@ fn ensure_finite_point(point: Point3, path: &str) -> Result<(), ThreeDmError> {
         Ok(())
     } else {
         Err(ThreeDmError::invalid(
-            "value.non-finite",
+            crate::codes::VALUE_NON_FINITE,
             format!("{path}.controlPoints"),
             format!("控制点坐标必须是有限数，实际为 {point}"),
         ))
@@ -3268,7 +3272,7 @@ mod tests {
         assert!(matches!(
             error,
             ThreeDmError::Invalid {
-                code: "nurbs.knot-count",
+                code: crate::codes::NURBS_KNOT_COUNT,
                 ..
             }
         ));
@@ -3609,7 +3613,7 @@ mod tests {
         // 攻击载荷：单个重数 40 亿。修复前 `Vec::with_capacity(4e9)` 会先申请 32 GB
         // 再走到校验分支；修复后必须在校验阶段直接报错，内存零增长。
         let hostile = expand_knots(&[0.0], &[4_000_000_000], "curves[0].knots").unwrap_err();
-        assert!(hostile.to_string().contains("nurbs.knot-count"));
+        assert!(hostile.to_string().contains(crate::codes::NURBS_KNOT_COUNT));
         assert!(
             hostile.to_string().contains("超过上限"),
             "应因重数超上限拒绝，实际：{hostile}"
@@ -3792,17 +3796,25 @@ mod tests {
         // edge：曲线/顶点索引越界、容差、参数域、typedDomain。
         let mut value = square_brep(true);
         value["topology"]["edges"][0]["curve"] = json!(99);
-        assert_invalid(&value, "index.out-of-range", "topology.edges[0].curve");
+        assert_invalid(
+            &value,
+            crate::codes::INDEX_OUT_OF_RANGE,
+            "topology.edges[0].curve",
+        );
         let mut value = square_brep(true);
         value["topology"]["edges"][0]["vertexStart"] = json!(99);
         assert_invalid(
             &value,
-            "index.out-of-range",
+            crate::codes::INDEX_OUT_OF_RANGE,
             "topology.edges[0].vertexStart",
         );
         let mut value = square_brep(true);
         value["topology"]["edges"][0]["vertexEnd"] = json!(99);
-        assert_invalid(&value, "index.out-of-range", "topology.edges[0].vertexEnd");
+        assert_invalid(
+            &value,
+            crate::codes::INDEX_OUT_OF_RANGE,
+            "topology.edges[0].vertexEnd",
+        );
         let mut value = square_brep(true);
         value["topology"]["edges"][0]["tolerance"] = json!(0.0);
         assert_invalid(
@@ -3840,10 +3852,18 @@ mod tests {
         // trim：曲线/edge 索引、匹配、缺少 curve3d、无 edge 挂 3D 曲线、无曲线、容差。
         let mut value = square_brep(true);
         value["topology"]["trims"][0]["curve3d"] = json!(99);
-        assert_invalid(&value, "index.out-of-range", "topology.trims[0].curve3d");
+        assert_invalid(
+            &value,
+            crate::codes::INDEX_OUT_OF_RANGE,
+            "topology.trims[0].curve3d",
+        );
         let mut value = square_brep(true);
         value["topology"]["trims"][0]["edge"] = json!(99);
-        assert_invalid(&value, "index.out-of-range", "topology.trims[0].edge");
+        assert_invalid(
+            &value,
+            crate::codes::INDEX_OUT_OF_RANGE,
+            "topology.trims[0].edge",
+        );
         let mut value = square_brep(true);
         value["topology"]["trims"][0]["curve3d"] = json!(1);
         assert_invalid(
@@ -3887,15 +3907,27 @@ mod tests {
         assert_invalid(&value, "loop.kind", "topology.loops[0].kind");
         let mut value = square_brep(true);
         value["topology"]["loops"][0]["trims"] = json!([99]);
-        assert_invalid(&value, "index.out-of-range", "topology.loops[0].trims[0]");
+        assert_invalid(
+            &value,
+            crate::codes::INDEX_OUT_OF_RANGE,
+            "topology.loops[0].trims[0]",
+        );
 
         // face：曲面/环索引与朝向。
         let mut value = square_brep(true);
         value["topology"]["faces"][0]["surface"] = json!(99);
-        assert_invalid(&value, "index.out-of-range", "topology.faces[0].surface");
+        assert_invalid(
+            &value,
+            crate::codes::INDEX_OUT_OF_RANGE,
+            "topology.faces[0].surface",
+        );
         let mut value = square_brep(true);
         value["topology"]["faces"][0]["loops"] = json!([99]);
-        assert_invalid(&value, "index.out-of-range", "topology.faces[0].loops[0]");
+        assert_invalid(
+            &value,
+            crate::codes::INDEX_OUT_OF_RANGE,
+            "topology.faces[0].loops[0]",
+        );
         let mut value = square_brep(true);
         value["topology"]["faces"][0]["orientation"] = json!("sideways");
         assert_invalid(&value, "face.orientation", "topology.faces[0].orientation");
@@ -3903,7 +3935,11 @@ mod tests {
         // shell 引用越界 face。
         let mut value = square_brep(true);
         value["topology"]["shells"][0]["faces"] = json!([99]);
-        assert_invalid(&value, "index.out-of-range", "topology.shells[0].faces[0]");
+        assert_invalid(
+            &value,
+            crate::codes::INDEX_OUT_OF_RANGE,
+            "topology.shells[0].faces[0]",
+        );
     }
 
     #[test]
@@ -4008,14 +4044,14 @@ mod tests {
         value["weights"] = json!([]);
         assert_invalid_result(
             parse_surface(&value, "surfaces[0]"),
-            "nurbs.weights",
+            crate::codes::NURBS_WEIGHTS,
             "surfaces[0].weights[0][0]",
         );
         let mut value = nurbs_surface_value();
         value["multiplicitiesU"] = json!([1, 2]);
         assert_invalid_result(
             parse_surface(&value, "surfaces[0]"),
-            "nurbs.knot-count",
+            crate::codes::NURBS_KNOT_COUNT,
             "surfaces[0].knotsU",
         );
         let mut value = nurbs_surface_value();
@@ -4023,7 +4059,7 @@ mod tests {
         value["multiplicitiesU"] = json!([2, 2]);
         assert_invalid_result(
             parse_surface(&value, "surfaces[0]"),
-            "nurbs.knot-count",
+            crate::codes::NURBS_KNOT_COUNT,
             "surfaces[0].knotsU",
         );
 
@@ -4122,7 +4158,7 @@ mod tests {
         weighted["weights"] = json!([1.0]);
         assert_invalid_result(
             parse_curve(&weighted, "curves[0]", 3),
-            "nurbs.weights",
+            crate::codes::NURBS_WEIGHTS,
             "curves[0].weights",
         );
         let mut wrong_dimension = line_curve([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], false);
@@ -4136,7 +4172,7 @@ mod tests {
         zero_weight["poles"] = json!([[0.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 1.0]]);
         assert_invalid_result(
             parse_curve(&zero_weight, "curves[0]", 3),
-            "nurbs.weights",
+            crate::codes::NURBS_WEIGHTS,
             "curves[0].poles[0]",
         );
 
@@ -4145,7 +4181,7 @@ mod tests {
         knots["multiplicities"] = json!([2]);
         assert_invalid_result(
             parse_curve(&knots, "curves[0]", 3),
-            "nurbs.knot-count",
+            crate::codes::NURBS_KNOT_COUNT,
             "curves[0].knots",
         );
         let mut knots = line_curve([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], false);
@@ -4153,7 +4189,7 @@ mod tests {
         knots["multiplicities"] = json!([2, 1]);
         assert_invalid_result(
             parse_curve(&knots, "curves[0]", 3),
-            "nurbs.knot-count",
+            crate::codes::NURBS_KNOT_COUNT,
             "curves[0].knots",
         );
 
@@ -4463,12 +4499,12 @@ mod tests {
         );
         assert_invalid_result(
             decode_homogeneous_pole(&[0.0, 0.0, 0.0, 0.0], 3, None, "p"),
-            "nurbs.weights",
+            crate::codes::NURBS_WEIGHTS,
             "p",
         );
         assert_invalid_result(
             decode_homogeneous_pole(&[f64::NAN, 0.0, 0.0], 3, None, "p"),
-            "value.non-finite",
+            crate::codes::VALUE_NON_FINITE,
             "p",
         );
 
@@ -4526,7 +4562,7 @@ mod tests {
         nurbs.knots.pop();
         assert_invalid_result(
             curve_to_value(&Curve::Nurbs(nurbs), 3, "curves[0]"),
-            "nurbs.knot-count",
+            crate::codes::NURBS_KNOT_COUNT,
             "curves[0].knots",
         );
 
@@ -4535,7 +4571,7 @@ mod tests {
         nurbs.weights = vec![1.0];
         assert_invalid_result(
             curve_to_value(&Curve::Nurbs(nurbs), 3, "curves[0]"),
-            "nurbs.weights",
+            crate::codes::NURBS_WEIGHTS,
             "curves[0].weights",
         );
 
@@ -4551,7 +4587,7 @@ mod tests {
         nurbs.control_points[0] = Point3::new(f64::NAN, 0.0, 0.0);
         assert_invalid_result(
             curve_to_value(&Curve::Nurbs(nurbs), 3, "curves[0]"),
-            "value.non-finite",
+            crate::codes::VALUE_NON_FINITE,
             "curves[0].controlPoints",
         );
 
@@ -4580,7 +4616,7 @@ mod tests {
         };
         assert_invalid_result(
             typed_line_to_value(&line, false, None),
-            "value.non-finite",
+            crate::codes::VALUE_NON_FINITE,
             "curve.start.controlPoints",
         );
         let polyline = PolylineCurve {
@@ -4600,7 +4636,7 @@ mod tests {
         };
         assert_invalid_result(
             typed_polyline_to_value(&polyline, false, None),
-            "value.non-finite",
+            crate::codes::VALUE_NON_FINITE,
             "curve.points.controlPoints",
         );
 
@@ -4631,7 +4667,7 @@ mod tests {
         arc.center = Point3::new(f64::NAN, 0.0, 0.0);
         assert_invalid_result(
             typed_arc_to_value(&arc, false, None),
-            "value.non-finite",
+            crate::codes::VALUE_NON_FINITE,
             "curve.center.controlPoints",
         );
 
@@ -4663,7 +4699,7 @@ mod tests {
         ellipse.center = Point3::new(f64::NAN, 0.0, 0.0);
         assert_invalid_result(
             typed_ellipse_to_value(&ellipse, false, None),
-            "value.non-finite",
+            crate::codes::VALUE_NON_FINITE,
             "curve.center.controlPoints",
         );
 
@@ -4700,7 +4736,7 @@ mod tests {
         brep.faces[0].surface = 99;
         assert_invalid_result(
             legacy_faces_value(&brep),
-            "index.out-of-range",
+            crate::codes::INDEX_OUT_OF_RANGE,
             "faces[0].surface",
         );
 
@@ -4708,7 +4744,7 @@ mod tests {
         brep.faces[0].loops = vec![99];
         assert_invalid_result(
             legacy_faces_value(&brep),
-            "index.out-of-range",
+            crate::codes::INDEX_OUT_OF_RANGE,
             "faces[0].loops[0]",
         );
 
@@ -4716,7 +4752,7 @@ mod tests {
         brep.loops[0].trims = vec![99];
         assert_invalid_result(
             legacy_faces_value(&brep),
-            "index.out-of-range",
+            crate::codes::INDEX_OUT_OF_RANGE,
             "faces[0].loops[0].trims[0]",
         );
 
@@ -4724,7 +4760,7 @@ mod tests {
         brep.trims[0].curve_2d = Some(99);
         assert_invalid_result(
             legacy_faces_value(&brep),
-            "index.out-of-range",
+            crate::codes::INDEX_OUT_OF_RANGE,
             "faces[0].loops[0].trims[0].curve2d",
         );
 
@@ -4732,7 +4768,7 @@ mod tests {
         brep.trims[0].curve_3d = Some(99);
         assert_invalid_result(
             legacy_faces_value(&brep),
-            "index.out-of-range",
+            crate::codes::INDEX_OUT_OF_RANGE,
             "faces[0].loops[0].trims[0].curve3d",
         );
 
@@ -4793,7 +4829,7 @@ mod tests {
         brep.edges[0].curve = 99;
         assert_invalid_result(
             topology_value(&brep),
-            "index.out-of-range",
+            crate::codes::INDEX_OUT_OF_RANGE,
             "edges[0].curve",
         );
 
@@ -4801,7 +4837,7 @@ mod tests {
         brep.trims[0].curve_3d = Some(99);
         assert_invalid_result(
             topology_value(&brep),
-            "index.out-of-range",
+            crate::codes::INDEX_OUT_OF_RANGE,
             "trims[0].curve3d",
         );
 
@@ -4818,7 +4854,7 @@ mod tests {
         brep.trims[0].curve_2d = Some(99);
         assert_invalid_result(
             topology_value(&brep),
-            "index.out-of-range",
+            crate::codes::INDEX_OUT_OF_RANGE,
             "topology.trims[0].curve2d",
         );
 
@@ -4941,7 +4977,7 @@ mod tests {
         value["multiplicitiesV"] = json!([1, 2]);
         assert_invalid_result(
             parse_surface(&value, "surfaces[0]"),
-            "nurbs.knot-count",
+            crate::codes::NURBS_KNOT_COUNT,
             "surfaces[0].knotsV",
         );
 
@@ -4950,7 +4986,7 @@ mod tests {
         value["weights"] = json!([[1.0, 1.0], [1.0, 1.0], [1.0, 1.0]]);
         assert_invalid_result(
             parse_surface(&value, "surfaces[0]"),
-            "nurbs.weights",
+            crate::codes::NURBS_WEIGHTS,
             "surfaces[0].weights",
         );
     }
@@ -5002,7 +5038,7 @@ mod tests {
         });
         assert_invalid_result(
             curve_default_domain(&brep, &brep.edges[0], "topology.edges[0]"),
-            "index.out-of-range",
+            crate::codes::INDEX_OUT_OF_RANGE,
             "topology.edges[0].curve",
         );
     }
@@ -5161,14 +5197,14 @@ mod tests {
         nurbs.knots_u.pop();
         assert_invalid_result(
             nurbs_surface_to_value(&nurbs, "surfaces[0]"),
-            "nurbs.knot-count",
+            crate::codes::NURBS_KNOT_COUNT,
             "surfaces[0].knotsU",
         );
         let mut nurbs = base_surface();
         nurbs.knots_v.pop();
         assert_invalid_result(
             nurbs_surface_to_value(&nurbs, "surfaces[0]"),
-            "nurbs.knot-count",
+            crate::codes::NURBS_KNOT_COUNT,
             "surfaces[0].knotsV",
         );
 
@@ -5176,7 +5212,7 @@ mod tests {
         nurbs.control_points[0][0] = Point3::new(f64::NAN, 0.0, 0.0);
         assert_invalid_result(
             nurbs_surface_to_value(&nurbs, "surfaces[0]"),
-            "value.non-finite",
+            crate::codes::VALUE_NON_FINITE,
             "surfaces[0].controlPoints",
         );
 
@@ -5186,7 +5222,7 @@ mod tests {
         nurbs.weights = vec![vec![1.0, 1.0]; 3];
         assert_invalid_result(
             nurbs_surface_to_value(&nurbs, "surfaces[0]"),
-            "nurbs.weights",
+            crate::codes::NURBS_WEIGHTS,
             "surfaces[0].weights",
         );
 

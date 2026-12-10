@@ -14,6 +14,7 @@
 //!   精确）；圆柱上的等 v 圆弧与母线投影成 UV 直线；
 //! - 收尾时检查每条边恰好两条 trim、方向相反，并调用 `Brep::validate`。
 
+use geom_core::codes;
 use std::collections::HashMap;
 
 use geom_core::brep::{
@@ -218,7 +219,7 @@ impl SegmentGeom {
                 end: *end,
             }),
             Self::Arc { .. } => Err(AdvError::new(
-                "blend.unsupported",
+                codes::BLEND_UNSUPPORTED,
                 "输入边不是直线，无法按端点缩短（圆角/倒角只支持直边）",
             )),
         }
@@ -231,7 +232,7 @@ impl SegmentGeom {
                 end: point,
             }),
             Self::Arc { .. } => Err(AdvError::new(
-                "blend.unsupported",
+                codes::BLEND_UNSUPPORTED,
                 "输入边不是直线，无法按端点缩短（圆角/倒角只支持直边）",
             )),
         }
@@ -544,7 +545,7 @@ impl CurvedSolidBuilder {
             Surface::Cylinder(cylinder) => segment_to_cylinder_uv(cylinder, segment),
             Surface::Sphere(sphere) => segment_to_sphere_uv(sphere, segment),
             other => Err(AdvError::new(
-                "blend.unsupported",
+                codes::BLEND_UNSUPPORTED,
                 format!(
                     "圆角/倒角/抽壳 MVP 只支持平面/圆柱/球面片，实际 {} 曲面",
                     other.kind()
@@ -1082,11 +1083,11 @@ mod tests {
         let arc = SegmentGeom::arc(Point3::ORIGIN, 1.0, Vec3::Z, Vec3::X, 0.0, 1.0).expect("圆弧");
         assert_eq!(
             arc.with_start(Point3::ORIGIN).unwrap_err().code,
-            "blend.unsupported"
+            codes::BLEND_UNSUPPORTED
         );
         assert_eq!(
             arc.with_end(Point3::ORIGIN).unwrap_err().code,
-            "blend.unsupported"
+            codes::BLEND_UNSUPPORTED
         );
     }
 
@@ -1141,7 +1142,7 @@ mod tests {
         });
         assert_eq!(
             builder.add_face(cone, &triangle()).unwrap_err().code,
-            "blend.unsupported"
+            codes::BLEND_UNSUPPORTED
         );
 
         // 非有限点：环闭合检查用 NaN 距离会失败，先看是否被 finish 前拒绝。

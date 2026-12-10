@@ -78,7 +78,7 @@ fn validate_face_topology_into(brep: &Brep, face_index: usize, errors: &mut Vec<
     let Some(face) = brep.faces.get(face_index) else {
         push(
             errors,
-            "index.out-of-range",
+            crate::codes::INDEX_OUT_OF_RANGE,
             format!("faces[{face_index}]"),
             format!(
                 "面索引 {face_index} 越界（faces 表长度 {}）",
@@ -275,7 +275,7 @@ fn validate_topology_entities_into(brep: &Brep, errors: &mut Vec<ValidationError
         if !vertex.point.is_finite() {
             push(
                 errors,
-                "value.non-finite",
+                crate::codes::VALUE_NON_FINITE,
                 format!("{path}.point"),
                 "顶点坐标必须是有限数",
             );
@@ -417,7 +417,7 @@ fn validate_edge_domain(
     if !domain[0].is_finite() || !domain[1].is_finite() {
         push(
             errors,
-            "value.non-finite",
+            crate::codes::VALUE_NON_FINITE,
             path,
             format!(
                 "edge 参数域必须是有限数，实际为 [{}, {}]",
@@ -487,7 +487,7 @@ fn check_index(
     } else {
         push(
             errors,
-            "index.out-of-range",
+            crate::codes::INDEX_OUT_OF_RANGE,
             path,
             format!("{what} 索引 {index} 越界（表长度 {length}）"),
         );
@@ -499,7 +499,7 @@ fn validate_finite_point(point: Point3, path: &str, what: &str, errors: &mut Vec
     if !point.is_finite() {
         push(
             errors,
-            "value.non-finite",
+            crate::codes::VALUE_NON_FINITE,
             path,
             format!("{what} 坐标必须是有限数，实际为 {point}"),
         );
@@ -515,7 +515,7 @@ fn validate_nonzero_vector(
     if !vector.is_finite() {
         push(
             errors,
-            "value.non-finite",
+            crate::codes::VALUE_NON_FINITE,
             path,
             format!("{what} 分量必须是有限数，实际为 {vector}"),
         );
@@ -553,7 +553,7 @@ fn validate_curve(curve: &Curve, path: &str, errors: &mut Vec<ValidationError>) 
             if !arc.start_angle.is_finite() || !arc.end_angle.is_finite() {
                 push(
                     errors,
-                    "value.non-finite",
+                    crate::codes::VALUE_NON_FINITE,
                     format!("{path}.startAngle"),
                     "圆弧角度必须是有限数",
                 );
@@ -619,7 +619,7 @@ fn validate_curve(curve: &Curve, path: &str, errors: &mut Vec<ValidationError>) 
             if !ellipse.start_angle.is_finite() || !ellipse.end_angle.is_finite() {
                 push(
                     errors,
-                    "value.non-finite",
+                    crate::codes::VALUE_NON_FINITE,
                     format!("{path}.startAngle"),
                     "椭圆角度必须是有限数",
                 );
@@ -754,7 +754,7 @@ fn validate_nurbs_curve(
     if nurbs.knots.len() != expected {
         push(
             errors,
-            "nurbs.knot-count",
+            crate::codes::NURBS_KNOT_COUNT,
             format!("{path}.knots"),
             format!(
                 "结点数 {} 不等于 n + p + 1 = {expected}（n = 控制点数 {control_count}，p = {}）",
@@ -778,7 +778,7 @@ fn validate_nurbs_curve(
         if nurbs.weights.len() != control_count {
             push(
                 errors,
-                "nurbs.weights",
+                crate::codes::NURBS_WEIGHTS,
                 format!("{path}.weights"),
                 format!(
                     "权重数 {} 与有理曲线控制点数 {control_count} 不一致",
@@ -866,7 +866,7 @@ fn validate_nurbs_surface(nurbs: &NurbsSurface, path: &str, errors: &mut Vec<Val
     if nurbs.knots_u.len() != expected_u {
         push(
             errors,
-            "nurbs.knot-count",
+            crate::codes::NURBS_KNOT_COUNT,
             format!("{path}.knotsU"),
             format!(
                 "u 向结点数 {} 不等于 nU + pU + 1 = {expected_u}（nU = 控制点行数 {rows}）",
@@ -885,7 +885,7 @@ fn validate_nurbs_surface(nurbs: &NurbsSurface, path: &str, errors: &mut Vec<Val
     if nurbs.knots_v.len() != expected_v {
         push(
             errors,
-            "nurbs.knot-count",
+            crate::codes::NURBS_KNOT_COUNT,
             format!("{path}.knotsV"),
             format!(
                 "v 向结点数 {} 不等于 nV + pV + 1 = {expected_v}（nV = 控制点列数 {columns}）",
@@ -909,7 +909,7 @@ fn validate_nurbs_surface(nurbs: &NurbsSurface, path: &str, errors: &mut Vec<Val
         {
             push(
                 errors,
-                "nurbs.weights",
+                crate::codes::NURBS_WEIGHTS,
                 format!("{path}.weights"),
                 format!("权重网格必须与 {rows}×{columns} 控制点网格同形"),
             );
@@ -957,7 +957,7 @@ fn validate_knots(knots: &[f64], degree: usize, path: &str, errors: &mut Vec<Val
         if !value.is_finite() {
             push(
                 errors,
-                "value.non-finite",
+                crate::codes::VALUE_NON_FINITE,
                 format!("{path}[{index}]"),
                 format!("结点必须是有限数，实际为 {value}"),
             );
@@ -984,7 +984,7 @@ fn validate_weights(weights: &[f64], path: &str, errors: &mut Vec<ValidationErro
         if !is_positive_finite(*weight) {
             push(
                 errors,
-                "nurbs.weights",
+                crate::codes::NURBS_WEIGHTS,
                 format!("{path}[{index}]"),
                 format!("权重必须是有限正数，实际为 {weight}"),
             );
@@ -1531,7 +1531,8 @@ mod tests {
         assert!(errors
             .as_slice()
             .iter()
-            .any(|error| error.code == "nurbs.knot-count" && error.path == "curves[4].knots"));
+            .any(|error| error.code == crate::codes::NURBS_KNOT_COUNT
+                && error.path == "curves[4].knots"));
     }
 
     #[test]
@@ -1568,7 +1569,8 @@ mod tests {
         assert!(errors
             .as_slice()
             .iter()
-            .any(|error| error.code == "index.out-of-range" && error.path == "faces[0].surface"));
+            .any(|error| error.code == crate::codes::INDEX_OUT_OF_RANGE
+                && error.path == "faces[0].surface"));
     }
 
     #[test]
@@ -1939,7 +1941,7 @@ mod tests {
         assert!(errors
             .as_slice()
             .iter()
-            .any(|error| error.code == "index.out-of-range"));
+            .any(|error| error.code == crate::codes::INDEX_OUT_OF_RANGE));
     }
 
     #[test]
@@ -2118,13 +2120,21 @@ mod tests {
         let mut brep = square_brep_with_topology();
         brep.edges[0].vertex_start = Some(99);
         brep.edges[0].vertex_end = Some(99);
-        assert_error(&brep, "index.out-of-range", "edges[0].vertexStart");
-        assert_error(&brep, "index.out-of-range", "edges[0].vertexEnd");
+        assert_error(
+            &brep,
+            crate::codes::INDEX_OUT_OF_RANGE,
+            "edges[0].vertexStart",
+        );
+        assert_error(
+            &brep,
+            crate::codes::INDEX_OUT_OF_RANGE,
+            "edges[0].vertexEnd",
+        );
 
         // edge 曲线索引越界。
         let mut brep = square_brep_with_topology();
         brep.edges[0].curve = 99;
-        assert_error(&brep, "index.out-of-range", "edges[0].curve");
+        assert_error(&brep, crate::codes::INDEX_OUT_OF_RANGE, "edges[0].curve");
 
         // edge 容差非正。
         let mut brep = square_brep_with_topology();
@@ -2134,7 +2144,7 @@ mod tests {
         // edge 参数域非有限 / 退化。
         let mut brep = square_brep_with_topology();
         brep.edges[0].domain = Some([f64::NAN, 1.0]);
-        assert_error(&brep, "value.non-finite", "edges[0].domain");
+        assert_error(&brep, crate::codes::VALUE_NON_FINITE, "edges[0].domain");
         let mut brep = square_brep_with_topology();
         brep.edges[0].domain = Some([1.0, 1.0]);
         assert_error(&brep, "edge.domain-degenerate", "edges[0].domain");
@@ -2164,7 +2174,7 @@ mod tests {
     fn vertex_point_must_be_finite() {
         let mut brep = square_brep_with_topology();
         brep.vertices[0].point = Point3::new(f64::NAN, 0.0, 0.0);
-        assert_error(&brep, "value.non-finite", "vertices[0].point");
+        assert_error(&brep, crate::codes::VALUE_NON_FINITE, "vertices[0].point");
     }
 
     #[test]
@@ -2183,15 +2193,15 @@ mod tests {
         // 2D / 3D 曲线与 edge 索引越界。
         let mut brep = square_brep();
         brep.trims[0].curve_2d = Some(99);
-        assert_error(&brep, "index.out-of-range", "trims[0].curve2d");
+        assert_error(&brep, crate::codes::INDEX_OUT_OF_RANGE, "trims[0].curve2d");
 
         let mut brep = square_brep();
         brep.trims[0].curve_3d = Some(99);
-        assert_error(&brep, "index.out-of-range", "trims[0].curve3d");
+        assert_error(&brep, crate::codes::INDEX_OUT_OF_RANGE, "trims[0].curve3d");
 
         let mut brep = square_brep();
         brep.trims[0].edge = Some(99);
-        assert_error(&brep, "index.out-of-range", "trims[0].edge");
+        assert_error(&brep, crate::codes::INDEX_OUT_OF_RANGE, "trims[0].edge");
 
         // 一条曲线都没有的 trim。
         let mut brep = square_brep();
@@ -2205,10 +2215,10 @@ mod tests {
         assert_error(&brep, "tolerance.non-positive", "trims[0].tolerance");
         let mut brep = square_brep();
         brep.trims[0].start = Some(Point3::new(f64::INFINITY, 0.0, 0.0));
-        assert_error(&brep, "value.non-finite", "trims[0].start");
+        assert_error(&brep, crate::codes::VALUE_NON_FINITE, "trims[0].start");
         let mut brep = square_brep();
         brep.trims[0].end = Some(Point3::new(0.0, f64::NAN, 0.0));
-        assert_error(&brep, "value.non-finite", "trims[0].end");
+        assert_error(&brep, crate::codes::VALUE_NON_FINITE, "trims[0].end");
 
         // 引用 edge 但缺少 curve3d。
         let mut brep = square_brep_with_topology();
@@ -2234,7 +2244,11 @@ mod tests {
         // shell 引用越界 face。
         let mut brep = square_brep_with_topology();
         brep.shells[0].faces = vec![99];
-        assert_error(&brep, "index.out-of-range", "shells[0].faces[0]");
+        assert_error(
+            &brep,
+            crate::codes::INDEX_OUT_OF_RANGE,
+            "shells[0].faces[0]",
+        );
     }
 
     #[test]
@@ -2266,12 +2280,12 @@ mod tests {
         );
         assert_curve_error(
             line(Point3::new(f64::NAN, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)),
-            "value.non-finite",
+            crate::codes::VALUE_NON_FINITE,
             "curves[4].start",
         );
         assert_curve_error(
             line(Point3::ORIGIN, Point3::new(f64::INFINITY, 0.0, 0.0)),
-            "value.non-finite",
+            crate::codes::VALUE_NON_FINITE,
             "curves[4].end",
         );
     }
@@ -2288,17 +2302,25 @@ mod tests {
 
         let mut curve = arc();
         curve.x_axis = Vec3::new(f64::NAN, 0.0, 0.0);
-        assert_curve_error(Curve::Arc(curve), "value.non-finite", "curves[4].xAxis");
+        assert_curve_error(
+            Curve::Arc(curve),
+            crate::codes::VALUE_NON_FINITE,
+            "curves[4].xAxis",
+        );
 
         let mut curve = arc();
         curve.center = Point3::new(f64::NAN, 0.0, 0.0);
-        assert_curve_error(Curve::Arc(curve), "value.non-finite", "curves[4].center");
+        assert_curve_error(
+            Curve::Arc(curve),
+            crate::codes::VALUE_NON_FINITE,
+            "curves[4].center",
+        );
 
         let mut curve = arc();
         curve.start_angle = f64::NAN;
         assert_curve_error(
             Curve::Arc(curve),
-            "value.non-finite",
+            crate::codes::VALUE_NON_FINITE,
             "curves[4].startAngle",
         );
     }
@@ -2323,7 +2345,7 @@ mod tests {
         };
         assert_curve_error(
             Curve::Polyline(polyline),
-            "value.non-finite",
+            crate::codes::VALUE_NON_FINITE,
             "curves[4].points[1]",
         );
     }
@@ -2372,7 +2394,7 @@ mod tests {
         curve.end_angle = f64::NAN;
         assert_curve_error(
             Curve::Ellipse(curve),
-            "value.non-finite",
+            crate::codes::VALUE_NON_FINITE,
             "curves[4].startAngle",
         );
 
@@ -2386,7 +2408,7 @@ mod tests {
         curve.center = Point3::new(f64::NAN, 0.0, 0.0);
         assert_curve_error(
             Curve::Ellipse(curve),
-            "value.non-finite",
+            crate::codes::VALUE_NON_FINITE,
             "curves[4].center",
         );
     }
@@ -2514,7 +2536,7 @@ mod tests {
         curve.knots[1] = f64::NAN;
         assert_curve_error(
             Curve::Nurbs(curve),
-            "value.non-finite",
+            crate::codes::VALUE_NON_FINITE,
             "curves[4].knots[1]",
         );
 
@@ -2532,7 +2554,7 @@ mod tests {
         curve.control_points[0] = Point3::new(f64::NAN, 0.0, 0.0);
         assert_curve_error(
             Curve::Nurbs(curve),
-            "value.non-finite",
+            crate::codes::VALUE_NON_FINITE,
             "curves[4].controlPoints[0]",
         );
 
@@ -2540,13 +2562,21 @@ mod tests {
         let mut curve = nurbs_curve();
         curve.rational = true;
         curve.weights = vec![1.0];
-        assert_curve_error(Curve::Nurbs(curve), "nurbs.weights", "curves[4].weights");
+        assert_curve_error(
+            Curve::Nurbs(curve),
+            crate::codes::NURBS_WEIGHTS,
+            "curves[4].weights",
+        );
 
         // 权重非正。
         let mut curve = nurbs_curve();
         curve.rational = true;
         curve.weights = vec![1.0, 0.0];
-        assert_curve_error(Curve::Nurbs(curve), "nurbs.weights", "curves[4].weights[1]");
+        assert_curve_error(
+            Curve::Nurbs(curve),
+            crate::codes::NURBS_WEIGHTS,
+            "curves[4].weights[1]",
+        );
 
         // 非有理曲线带权重。
         let mut curve = nurbs_curve();
@@ -2621,7 +2651,7 @@ mod tests {
                 normal: Vec3::Z,
                 x_axis: Vec3::X,
             }),
-            "value.non-finite",
+            crate::codes::VALUE_NON_FINITE,
             "surfaces[1].origin",
         );
         assert_surface_error(
@@ -2639,7 +2669,7 @@ mod tests {
                 normal: Vec3::Z,
                 x_axis: Vec3::new(f64::NAN, 0.0, 0.0),
             }),
-            "value.non-finite",
+            crate::codes::VALUE_NON_FINITE,
             "surfaces[1].xAxis",
         );
 
@@ -2651,7 +2681,7 @@ mod tests {
                 x_axis: Vec3::X,
                 radius: 1.0,
             }),
-            "value.non-finite",
+            crate::codes::VALUE_NON_FINITE,
             "surfaces[1].origin",
         );
         assert_surface_error(
@@ -2693,7 +2723,7 @@ mod tests {
                 x_axis: Vec3::X,
                 half_angle: 0.5,
             }),
-            "value.non-finite",
+            crate::codes::VALUE_NON_FINITE,
             "surfaces[1].apex",
         );
         assert_surface_error(
@@ -2735,7 +2765,7 @@ mod tests {
                 center: Point3::new(f64::NAN, 0.0, 0.0),
                 radius: 1.0,
             }),
-            "value.non-finite",
+            crate::codes::VALUE_NON_FINITE,
             "surfaces[1].center",
         );
         assert_surface_error(
@@ -2756,7 +2786,7 @@ mod tests {
                 major_radius: 1.0,
                 minor_radius: 0.5,
             }),
-            "value.non-finite",
+            crate::codes::VALUE_NON_FINITE,
             "surfaces[1].center",
         );
         assert_surface_error(
@@ -2838,7 +2868,7 @@ mod tests {
                 u_domain: None,
                 v_domain: None,
             }),
-            "value.non-finite",
+            crate::codes::VALUE_NON_FINITE,
             "surfaces[1].axisOrigin",
         );
 
@@ -2917,14 +2947,14 @@ mod tests {
         surface.knots_u.pop();
         assert_surface_error(
             Surface::Nurbs(surface),
-            "nurbs.knot-count",
+            crate::codes::NURBS_KNOT_COUNT,
             "surfaces[1].knotsU",
         );
         let mut surface = nurbs_surface();
         surface.knots_v.pop();
         assert_surface_error(
             Surface::Nurbs(surface),
-            "nurbs.knot-count",
+            crate::codes::NURBS_KNOT_COUNT,
             "surfaces[1].knotsV",
         );
 
@@ -2933,7 +2963,7 @@ mod tests {
         surface.knots_u[1] = f64::NAN;
         assert_surface_error(
             Surface::Nurbs(surface),
-            "value.non-finite",
+            crate::codes::VALUE_NON_FINITE,
             "surfaces[1].knotsU[1]",
         );
         let mut surface = nurbs_surface();
@@ -2950,7 +2980,7 @@ mod tests {
         surface.weights = vec![vec![1.0]];
         assert_surface_error(
             Surface::Nurbs(surface),
-            "nurbs.weights",
+            crate::codes::NURBS_WEIGHTS,
             "surfaces[1].weights",
         );
         let mut surface = nurbs_surface();
@@ -2958,7 +2988,7 @@ mod tests {
         surface.weights = vec![vec![1.0, 1.0], vec![1.0, -1.0]];
         assert_surface_error(
             Surface::Nurbs(surface),
-            "nurbs.weights",
+            crate::codes::NURBS_WEIGHTS,
             "surfaces[1].weights[1][1]",
         );
 
@@ -3067,10 +3097,10 @@ mod tests {
             ("tolerance.non-positive", "tolerance"),
             ("vector.zero-length", "surfaces[0].normal"),
             ("curve.degenerate", "curves[0]"),
-            ("index.out-of-range", "trims[0].curve2d"),
-            ("index.out-of-range", "faces[0].surface"),
+            (crate::codes::INDEX_OUT_OF_RANGE, "trims[0].curve2d"),
+            (crate::codes::INDEX_OUT_OF_RANGE, "faces[0].surface"),
             ("face.outer-loop-count", "faces[0].loops"),
-            ("index.out-of-range", "edges[0].vertexStart"),
+            (crate::codes::INDEX_OUT_OF_RANGE, "edges[0].vertexStart"),
             ("tolerance.non-positive", "vertices[0].tolerance"),
             ("shell.edge-use-count", "shells[0]"),
             ("shell.edge-use-count", "shells[0]"),
@@ -3114,7 +3144,8 @@ mod tests {
         assert!(errors
             .as_slice()
             .iter()
-            .any(|error| error.code == "index.out-of-range" && error.path == "trims[0].curve3d"));
+            .any(|error| error.code == crate::codes::INDEX_OUT_OF_RANGE
+                && error.path == "trims[0].curve3d"));
         assert!(validate_geometry(&brep).is_ok());
         assert!(validate_shells_and_flags(&brep).is_ok());
 
@@ -3148,16 +3179,16 @@ mod tests {
         assert!(errors
             .as_slice()
             .iter()
-            .any(|error| error.code == "index.out-of-range" && error.path == "trims[0].curve3d"));
+            .any(|error| error.code == crate::codes::INDEX_OUT_OF_RANGE
+                && error.path == "trims[0].curve3d"));
         assert!(validate_face_topology(&brep, 1).is_ok());
         assert!(validate_topology(&brep).is_err());
 
         // 面索引越界。
         let errors = validate_face_topology(&brep, 99).unwrap_err();
-        assert!(errors
-            .as_slice()
-            .iter()
-            .any(|error| error.code == "index.out-of-range" && error.path == "faces[99]"));
+        assert!(errors.as_slice().iter().any(|error| error.code
+            == crate::codes::INDEX_OUT_OF_RANGE
+            && error.path == "faces[99]"));
     }
 
     #[test]

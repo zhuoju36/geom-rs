@@ -14,6 +14,7 @@
 //! 圆柱面由两段端部圆弧 + 两条母线围成。所有共享边在装配时焊接，输出
 //! `naked_edges = 0` 且通过 `Brep::validate()`。
 
+use geom_core::codes;
 use std::collections::BTreeSet;
 
 use geom_core::brep::Brep;
@@ -49,7 +50,7 @@ fn fillet_constant_impl(
 ) -> AdvResult<Brep> {
     if !radius.is_finite() || radius <= 0.0 {
         return Err(AdvError::new(
-            "fillet.radius",
+            codes::FILLET_RADIUS,
             format!("圆角半径必须是有限正数，实际 {radius}"),
         ));
     }
@@ -155,7 +156,7 @@ fn fillet_constant_impl(
         // 半径不能超过边长的一半（否则两个端部圆弧重叠）。
         if 2.0 * radius >= length {
             return Err(AdvError::new(
-                "fillet.radius",
+                codes::FILLET_RADIUS,
                 format!("圆角半径 {radius} 过大：边 {edge_index} 长度 {length}，圆角需要 2·r < L"),
             ));
         }
@@ -243,14 +244,14 @@ fn fillet_constant_impl(
                 previous_segment.end,
                 start_point,
                 tolerance,
-                "fillet.radius",
+                codes::FILLET_RADIUS,
             )?;
             check_point_on_segment(
                 next_segment.start,
                 next_segment.end,
                 end_point,
                 tolerance,
-                "fillet.radius",
+                codes::FILLET_RADIUS,
             )?;
             edits[face].shift_end(previous, start_point)?;
             edits[face].shift_start(next, end_point)?;
@@ -315,14 +316,14 @@ fn fillet_constant_impl(
                 incoming_segment.end,
                 tangent_in,
                 tolerance,
-                "fillet.radius",
+                codes::FILLET_RADIUS,
             )?;
             check_point_on_segment(
                 outgoing_segment.start,
                 outgoing_segment.end,
                 tangent_out,
                 tolerance,
-                "fillet.radius",
+                codes::FILLET_RADIUS,
             )?;
             edits[end_face].shift_end(incoming, tangent_in)?;
             edits[end_face].insert_after(incoming, arc)?;
@@ -478,7 +479,7 @@ impl FaceEdit {
     pub(crate) fn replace(&mut self, index: usize, segment: SegmentGeom) -> AdvResult<()> {
         if self.replace[index].is_some() {
             return Err(AdvError::new(
-                "blend.unsupported",
+                codes::BLEND_UNSUPPORTED,
                 "同一条边被多次修改（多条圆角边/倒角边在同一条邻边上相交），M4.4 不支持",
             ));
         }
@@ -490,7 +491,7 @@ impl FaceEdit {
     pub(crate) fn shift_start(&mut self, index: usize, point: Point3) -> AdvResult<()> {
         if self.shift_start[index].is_some() {
             return Err(AdvError::new(
-                "blend.unsupported",
+                codes::BLEND_UNSUPPORTED,
                 "同一端点被多次缩短（相邻圆角交互），M4.4 不支持",
             ));
         }
@@ -502,7 +503,7 @@ impl FaceEdit {
     pub(crate) fn shift_end(&mut self, index: usize, point: Point3) -> AdvResult<()> {
         if self.shift_end[index].is_some() {
             return Err(AdvError::new(
-                "blend.unsupported",
+                codes::BLEND_UNSUPPORTED,
                 "同一端点被多次缩短（相邻圆角交互），M4.4 不支持",
             ));
         }
@@ -514,7 +515,7 @@ impl FaceEdit {
     pub(crate) fn insert_after(&mut self, index: usize, segment: SegmentGeom) -> AdvResult<()> {
         if self.insert_after[index].is_some() {
             return Err(AdvError::new(
-                "blend.unsupported",
+                codes::BLEND_UNSUPPORTED,
                 "同一段落后已插入圆弧（角部交互），M4.4 不支持",
             ));
         }
@@ -531,7 +532,7 @@ impl FaceEdit {
                 && (self.shift_start[index].is_some() || self.shift_end[index].is_some())
             {
                 return Err(AdvError::new(
-                    "blend.unsupported",
+                    codes::BLEND_UNSUPPORTED,
                     "同一段既被替换又被缩短（圆角交互），M4.4 不支持",
                 ));
             }
@@ -617,7 +618,7 @@ pub(crate) fn validate_planar_loop(
     area *= 0.5;
     if area.abs() <= tolerance * tolerance {
         return Err(AdvError::new(
-            "fillet.radius",
+            codes::FILLET_RADIUS,
             format!("圆角后平面面积 {area} 退化（半径过大？）"),
         ));
     }
@@ -702,7 +703,7 @@ mod tests {
         for radius in [0.0, -0.1, f64::NAN, f64::INFINITY] {
             assert_eq!(
                 error_code(fillet_edges(&brep, &[edge], radius)),
-                "fillet.radius"
+                codes::FILLET_RADIUS
             );
         }
         assert_eq!(
@@ -747,7 +748,7 @@ mod tests {
         let edge = find_edge(&brep, point(0.0, 0.0, 0.0), point(10.0, 0.0, 0.0));
         assert_eq!(
             error_code(fillet_edges(&brep, &[edge], 0.11)),
-            "fillet.radius"
+            codes::FILLET_RADIUS
         );
     }
 
@@ -775,7 +776,7 @@ mod tests {
         let extruded = geom_ops::extrude_solid(&profile, Vec3::Z).expect("拉伸实体");
         assert_eq!(
             error_code(fillet_edges(&extruded, &[0], 0.1)),
-            "blend.unsupported"
+            codes::BLEND_UNSUPPORTED
         );
     }
 
@@ -787,7 +788,7 @@ mod tests {
         let edge = find_edge(&brep, point(1.0, 1.0, 0.0), point(1.0, 1.0, 1.0));
         assert_eq!(
             error_code(fillet_edges(&brep, &[edge], 0.1)),
-            "blend.unsupported"
+            codes::BLEND_UNSUPPORTED
         );
     }
 
@@ -826,27 +827,30 @@ mod tests {
         let line = SegmentGeom::line(Point3::ORIGIN, point(1.0, 0.0, 0.0));
         edit.replace(0, line).expect("首次替换");
         assert!(edit.modified());
-        assert_eq!(edit.replace(0, line).unwrap_err().code, "blend.unsupported");
+        assert_eq!(
+            edit.replace(0, line).unwrap_err().code,
+            codes::BLEND_UNSUPPORTED
+        );
 
         let mut edit = FaceEdit::new(&segments);
         edit.shift_start(0, Point3::ORIGIN).expect("首次缩短起点");
         assert_eq!(
             edit.shift_start(0, Point3::ORIGIN).unwrap_err().code,
-            "blend.unsupported"
+            codes::BLEND_UNSUPPORTED
         );
 
         let mut edit = FaceEdit::new(&segments);
         edit.shift_end(0, Point3::ORIGIN).expect("首次缩短终点");
         assert_eq!(
             edit.shift_end(0, Point3::ORIGIN).unwrap_err().code,
-            "blend.unsupported"
+            codes::BLEND_UNSUPPORTED
         );
 
         let mut edit = FaceEdit::new(&segments);
         edit.insert_after(0, line).expect("首次插入");
         assert_eq!(
             edit.insert_after(0, line).unwrap_err().code,
-            "blend.unsupported"
+            codes::BLEND_UNSUPPORTED
         );
     }
 
@@ -868,7 +872,7 @@ mod tests {
         edit.replace(0, SegmentGeom::line(segments[0].start, segments[0].end))
             .expect("替换");
         edit.shift_start(0, Point3::ORIGIN).expect("缩短同一段");
-        assert_eq!(edit.build().unwrap_err().code, "blend.unsupported");
+        assert_eq!(edit.build().unwrap_err().code, codes::BLEND_UNSUPPORTED);
     }
 
     fn segment_shifted_point(segment: LoopSegment) -> Point3 {
@@ -975,7 +979,7 @@ mod tests {
             validate_planar_loop(&plane, &loop_segments(&collinear), 1e-9)
                 .unwrap_err()
                 .code,
-            "fillet.radius"
+            codes::FILLET_RADIUS
         );
 
         let clockwise = [Point3::ORIGIN, point(0.0, 1.0, 0.0), point(1.0, 0.0, 0.0)];

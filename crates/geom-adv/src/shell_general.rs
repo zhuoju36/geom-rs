@@ -25,6 +25,7 @@
 //! 显式 unsupported：NURBS/旋转/拉伸/圆锥/圆环面；带内环面；多壳输入；
 //! 非平面开口面；曲面开口；相邻两个开口面；输入面 `reversed=true`。
 
+use geom_core::codes;
 use std::collections::BTreeMap;
 
 use geom_core::brep::{Brep, LoopKind, NaturalDomain};
@@ -46,7 +47,7 @@ pub(crate) fn shell_solid_analytic(
 ) -> AdvResult<Brep> {
     if !thickness.is_finite() || thickness == 0.0 {
         return Err(AdvError::new(
-            "shell.thickness",
+            codes::SHELL_THICKNESS,
             format!("抽壳厚度必须是非零有限数，实际 {thickness}"),
         ));
     }
@@ -54,7 +55,7 @@ pub(crate) fn shell_solid_analytic(
     let tolerance = input.tolerance;
     if thickness.abs() >= input.scale {
         return Err(AdvError::new(
-            "shell.thickness",
+            codes::SHELL_THICKNESS,
             format!(
                 "厚度 {} 不小于模型尺度 {}，偏移必然自交",
                 thickness.abs(),
@@ -86,7 +87,7 @@ pub(crate) fn shell_solid_analytic(
     }
     if thickness < 0.0 && open.iter().any(|flag| *flag) {
         return Err(AdvError::new(
-            "shell.unsupported",
+            codes::SHELL_UNSUPPORTED,
             "向外抽壳（thickness < 0）与开口面组合在 M5.2 未支持；请改用向内抽壳",
         ));
     }
@@ -111,7 +112,7 @@ pub(crate) fn shell_solid_analytic(
     for (face_index, face) in input.faces.iter().enumerate() {
         if open[face_index] && !matches!(face.surface, Surface::Plane(_)) {
             return Err(AdvError::new(
-                "shell.unsupported",
+                codes::SHELL_UNSUPPORTED,
                 format!(
                     "开口面 {face_index} 是 {} 曲面；M5.2 一般抽壳只支持平面开口面",
                     face.surface.kind()
@@ -122,7 +123,7 @@ pub(crate) fn shell_solid_analytic(
     for (edge, uses) in &input.uses_by_edge {
         if uses.len() != 2 {
             return Err(AdvError::new(
-                "shell.unsupported",
+                codes::SHELL_UNSUPPORTED,
                 format!("边 {edge} 被使用 {} 次（要求 2）", uses.len()),
             ));
         }
@@ -130,7 +131,7 @@ pub(crate) fn shell_solid_analytic(
         let second = input.uses[uses[1]].face;
         if open[first] && open[second] {
             return Err(AdvError::new(
-                "shell.unsupported",
+                codes::SHELL_UNSUPPORTED,
                 format!("边 {edge} 两侧都是开口面；相邻开口面在 M5.2 未支持"),
             ));
         }
@@ -151,7 +152,7 @@ pub(crate) fn shell_solid_analytic(
             .collect();
         if active.is_empty() {
             return Err(AdvError::new(
-                "shell.unsupported",
+                codes::SHELL_UNSUPPORTED,
                 format!("顶点 {vertex} 只关联开口面，内腔没有材料约束"),
             ));
         }
@@ -238,7 +239,7 @@ pub(crate) fn shell_solid_analytic(
         );
         if !ss.supported {
             return Err(AdvError::new(
-                "shell.unsupported",
+                codes::SHELL_UNSUPPORTED,
                 format!(
                     "边 {edge} 的偏移曲面求交（{} × {}）未支持：{}",
                     surface_first.kind(),
@@ -266,7 +267,7 @@ pub(crate) fn shell_solid_analytic(
             .collect();
         if candidates.is_empty() {
             return Err(AdvError::new(
-                "shell.unsupported",
+                codes::SHELL_UNSUPPORTED,
                 format!(
                     "边 {edge} 的偏移曲面交线不是直线/圆（{}），M5.2 抽壳只支持直边/圆边",
                     ss.curves
@@ -357,7 +358,7 @@ pub(crate) fn shell_solid_analytic(
         let inner = face.inner_loops(&inner_segments)?;
         if inner.len() != outer.len() {
             return Err(AdvError::new(
-                "shell.unsupported",
+                codes::SHELL_UNSUPPORTED,
                 "开口面的内环数量与原始环数量不一致",
             ));
         }
@@ -441,7 +442,7 @@ pub(crate) fn shell_solid_analytic(
     })?;
     if !volume.is_finite() || volume <= 0.0 {
         return Err(AdvError::new(
-            "shell.thickness",
+            codes::SHELL_THICKNESS,
             format!("抽壳结果体积 {volume} 非正，厚度/开口非法"),
         ));
     }
@@ -502,7 +503,7 @@ impl AnalyticInput {
     fn extract(brep: &Brep) -> AdvResult<Self> {
         if !brep.flags.closed || brep.shells.len() != 1 {
             return Err(AdvError::new(
-                "shell.unsupported",
+                codes::SHELL_UNSUPPORTED,
                 "解析曲面抽壳要求闭合、单壳输入（多壳/带空腔输入未支持）",
             ));
         }
@@ -526,7 +527,7 @@ impl AnalyticInput {
         for (face_index, face) in brep.faces.iter().enumerate() {
             if face.reversed {
                 return Err(AdvError::new(
-                    "shell.unsupported",
+                    codes::SHELL_UNSUPPORTED,
                     format!(
                         "faces[{face_index}] 带 reversed 标志；M5.2 解析抽壳要求 reversed=false"
                     ),
@@ -555,7 +556,7 @@ impl AnalyticInput {
                 // 保持 M4.4 的既有错误码：非平面面片的抽壳一律 `blend.unsupported`，
                 // 由上层回退 OCCT（M5.1/一般 NURBS 偏移显式 unsupported）。
                 return Err(AdvError::new(
-                    "blend.unsupported",
+                    codes::BLEND_UNSUPPORTED,
                     format!(
                         "faces[{face_index}] 是 {} 曲面；解析抽壳只支持 plane/cylinder/sphere（NURBS/旋转/拉伸/圆锥/圆环显式 unsupported）",
                         surface.kind()
@@ -583,7 +584,7 @@ impl AnalyticInput {
                     ),
                     other => {
                         return Err(AdvError::new(
-                            "shell.unsupported",
+                            codes::SHELL_UNSUPPORTED,
                             format!(
                                 "faces[{face_index}] 的环方向表明外法向与 {} 曲面参数法向相反；M5.2 只支持参数法向朝外的曲面",
                                 other.kind()
@@ -596,7 +597,7 @@ impl AnalyticInput {
             };
             if face.loops.len() != 1 {
                 return Err(AdvError::new(
-                    "shell.unsupported",
+                    codes::SHELL_UNSUPPORTED,
                     format!(
                         "faces[{face_index}] 有 {} 个环；带内环的面（孔）未支持",
                         face.loops.len()
@@ -609,7 +610,7 @@ impl AnalyticInput {
             })?;
             if loop_object.kind != LoopKind::Outer {
                 return Err(AdvError::new(
-                    "shell.unsupported",
+                    codes::SHELL_UNSUPPORTED,
                     format!("faces[{face_index}] 的首环不是 outer 环"),
                 ));
             }
@@ -621,7 +622,7 @@ impl AnalyticInput {
                 })?;
                 let edge_index = trim.edge.ok_or_else(|| {
                     AdvError::new(
-                        "shell.unsupported",
+                        codes::SHELL_UNSUPPORTED,
                         format!("trims[{trim_index}] 没有 edge 引用；要求完整拓扑"),
                     )
                 })?;
@@ -662,7 +663,7 @@ impl AnalyticInput {
         for (edge, list) in &uses_by_edge {
             if list.len() != 2 {
                 return Err(AdvError::new(
-                    "shell.unsupported",
+                    codes::SHELL_UNSUPPORTED,
                     format!("边 {edge} 被使用 {} 次（要求恰好 2）", list.len()),
                 ));
             }
@@ -766,7 +767,7 @@ pub(crate) fn trim_segment(
         .ok_or_else(|| AdvError::new("shell.trim", format!("trim {trim_index} 越界")))?;
     let edge_index = trim
         .edge
-        .ok_or_else(|| AdvError::new("shell.unsupported", "trim 没有 edge 引用"))?;
+        .ok_or_else(|| AdvError::new(codes::SHELL_UNSUPPORTED, "trim 没有 edge 引用"))?;
     let edge = brep
         .edges
         .get(edge_index)
@@ -812,7 +813,7 @@ pub(crate) fn trim_segment(
         );
     }
     Err(AdvError::new(
-        "shell.unsupported",
+        codes::SHELL_UNSUPPORTED,
         format!(
             "边 {edge_index} 的 3D 曲线是 {}；解析抽壳只支持直线/圆弧边界",
             curve.kind()
@@ -836,7 +837,7 @@ pub(crate) fn offset_surface(
             let radius = cylinder.radius - thickness;
             if radius <= tolerance * 10.0 {
                 return Err(AdvError::new(
-                    "shell.thickness",
+                    codes::SHELL_THICKNESS,
                     format!(
                         "厚度 {thickness} 使圆柱面半径从 {} 变为 {radius}（非正）",
                         cylinder.radius
@@ -852,7 +853,7 @@ pub(crate) fn offset_surface(
             let radius = sphere.radius - thickness;
             if radius <= tolerance * 10.0 {
                 return Err(AdvError::new(
-                    "shell.thickness",
+                    codes::SHELL_THICKNESS,
                     format!(
                         "厚度 {thickness} 使球面半径从 {} 变为 {radius}（非正）",
                         sphere.radius
@@ -865,7 +866,7 @@ pub(crate) fn offset_surface(
             }))
         }
         other => Err(AdvError::new(
-            "shell.unsupported",
+            codes::SHELL_UNSUPPORTED,
             format!("{} 曲面的解析偏移未支持", other.kind()),
         )),
     }
@@ -895,7 +896,7 @@ fn map_point_to_offset(surface: &Surface, thickness: f64, point: Point3) -> AdvR
             Ok(sphere.center + relative * (radius / sphere.radius))
         }
         other => Err(AdvError::new(
-            "shell.unsupported",
+            codes::SHELL_UNSUPPORTED,
             format!("{} 曲面的点偏移未支持", other.kind()),
         )),
     }
@@ -931,7 +932,7 @@ pub(crate) fn map_segment_to_offset(
                 ),
                 other => {
                     return Err(AdvError::new(
-                        "shell.unsupported",
+                        codes::SHELL_UNSUPPORTED,
                         format!("{} 曲面的圆弧边界偏移未支持", other.kind()),
                     ))
                 }
@@ -967,7 +968,7 @@ pub(crate) fn signed_distance(
             Ok((length - sphere.radius, relative / length))
         }
         other => Err(AdvError::new(
-            "shell.unsupported",
+            codes::SHELL_UNSUPPORTED,
             format!("{} 曲面的符号距离未支持", other.kind()),
         )),
     }
@@ -1187,7 +1188,7 @@ fn solve_two_surface_vertex(
         return map_point_to_offset(&input.faces[incident_faces[0]].surface, thickness, original);
     }
     Err(AdvError::new(
-        "shell.unsupported",
+        codes::SHELL_UNSUPPORTED,
         format!("顶点 {vertex} 只关联 2 个曲面且不存在可求根接缝；M5.2 抽壳未支持该拓扑"),
     ))
 }
@@ -1341,11 +1342,11 @@ pub(crate) fn build_inner_segment(
             Ok(best.expect("至少一条候选弧").1)
         }
         Some(SsAnalytic::Ellipse { .. }) => Err(AdvError::new(
-            "shell.unsupported",
+            codes::SHELL_UNSUPPORTED,
             "偏移曲面交线是椭圆；M5.2 抽壳只支持直线/圆交线",
         )),
         None => Err(AdvError::new(
-            "shell.unsupported",
+            codes::SHELL_UNSUPPORTED,
             "偏移曲面交线只有采样点（非解析）；M5.2 抽壳未支持",
         )),
     }
@@ -1556,10 +1557,13 @@ mod tests {
         for thickness in [0.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             assert_eq!(
                 error_code(shell_solid(&brep, thickness, &[])),
-                "shell.thickness"
+                codes::SHELL_THICKNESS
             );
         }
-        assert_eq!(error_code(shell_solid(&brep, 1.2, &[])), "shell.thickness");
+        assert_eq!(
+            error_code(shell_solid(&brep, 1.2, &[])),
+            codes::SHELL_THICKNESS
+        );
         let all: Vec<usize> = (0..brep.faces.len()).collect();
         assert_eq!(error_code(shell_solid(&brep, 0.1, &all)), "shell.open-face");
         assert_eq!(
@@ -1569,7 +1573,7 @@ mod tests {
         let side = find_face(&brep, |surface| matches!(surface, Surface::Cylinder(_)));
         assert_eq!(
             error_code(shell_solid(&brep, 0.1, &[side])),
-            "shell.unsupported"
+            codes::SHELL_UNSUPPORTED
         );
         let top = find_face(
             &brep,
@@ -1581,7 +1585,7 @@ mod tests {
         );
         assert_eq!(
             error_code(shell_solid(&brep, -0.1, &[top])),
-            "shell.unsupported"
+            codes::SHELL_UNSUPPORTED
         );
         // D 形柱的平面侧壁与顶面是相邻的两个平面，同时开口触发相邻开口面 unsupported。
         let d_shape = d_shape_brep(1.0, 2.0);
@@ -1595,7 +1599,7 @@ mod tests {
         );
         assert_eq!(
             error_code(shell_solid(&d_shape, 0.1, &[d_flat, d_top])),
-            "shell.unsupported"
+            codes::SHELL_UNSUPPORTED
         );
         use geom_core::curve::{Curve, PolylineCurve};
         let profile = Curve::Polyline(PolylineCurve {
@@ -1611,7 +1615,7 @@ mod tests {
         let extruded = geom_ops::extrude_solid(&profile, geom_core::Vec3::Z).expect("拉伸实体");
         assert_eq!(
             error_code(shell_solid(&extruded, 0.1, &[])),
-            "blend.unsupported"
+            codes::BLEND_UNSUPPORTED
         );
     }
 

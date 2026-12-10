@@ -19,6 +19,7 @@
 //!
 //! 不做：凹边变半径、共享顶点（角部）、非垂直端面；显式报错。
 
+use geom_core::codes;
 use std::collections::BTreeSet;
 
 use geom_core::brep::{Brep, NaturalDomain};
@@ -65,7 +66,7 @@ pub fn fillet_edges_variable(
         || radius_at_end <= 0.0
     {
         return Err(AdvError::new(
-            "fillet.radius",
+            codes::FILLET_RADIUS,
             format!(
                 "变半径圆角的两端半径必须是有限正数，实际 start={radius_at_start}, end={radius_at_end}"
             ),
@@ -179,7 +180,7 @@ pub fn fillet_edges_variable(
         };
         if 2.0 * r_start.max(r_end) >= length {
             return Err(AdvError::new(
-                "fillet.radius",
+                codes::FILLET_RADIUS,
                 format!(
                     "变半径过大：边 {edge_index} 长度 {length}，端半径 ({r_start}, {r_end}) 需要 2·max(r) < L"
                 ),
@@ -266,14 +267,14 @@ pub fn fillet_edges_variable(
                 input.faces[face].segments[previous].end,
                 start_point,
                 tolerance,
-                "fillet.radius",
+                codes::FILLET_RADIUS,
             )?;
             check_point_on_segment(
                 input.faces[face].segments[next].start,
                 input.faces[face].segments[next].end,
                 end_point,
                 tolerance,
-                "fillet.radius",
+                codes::FILLET_RADIUS,
             )?;
             edits[face].shift_end(previous, start_point)?;
             edits[face].shift_start(next, end_point)?;
@@ -336,14 +337,14 @@ pub fn fillet_edges_variable(
                 incoming_segment.end,
                 tangent_in,
                 tolerance,
-                "fillet.radius",
+                codes::FILLET_RADIUS,
             )?;
             check_point_on_segment(
                 outgoing_segment.start,
                 outgoing_segment.end,
                 tangent_out,
                 tolerance,
-                "fillet.radius",
+                codes::FILLET_RADIUS,
             )?;
             edits[end_face].shift_end(incoming, tangent_in)?;
             edits[end_face].insert_after(incoming, arc)?;
@@ -432,7 +433,10 @@ impl VariableFilletEdge {
     /// 3×2 有理 NURBS 控制网/权重：`u` 沿圆弧、`v` 沿边。
     fn nurbs(&self) -> AdvResult<NurbsSurface> {
         if self.r_start <= 0.0 || self.r_end <= 0.0 {
-            return Err(AdvError::new("fillet.radius", "变半径圆角的端半径必须为正"));
+            return Err(AdvError::new(
+                codes::FILLET_RADIUS,
+                "变半径圆角的端半径必须为正",
+            ));
         }
         let half_cosine = ((1.0 + self.cosine) * 0.5).max(0.0).sqrt();
         let q = [self.n1, (self.n1 + self.n2) / (1.0 + self.cosine), self.n2];
@@ -519,7 +523,7 @@ mod tests {
                     end,
                     &VariableFilletOptions::default()
                 )),
-                "fillet.radius"
+                codes::FILLET_RADIUS
             );
         }
         assert_eq!(
@@ -741,7 +745,7 @@ mod tests {
                 0.7,
                 &VariableFilletOptions::default()
             )),
-            "fillet.radius"
+            codes::FILLET_RADIUS
         );
         let l_shape = crate::test_support::l_prism_brep();
         let concave = find_edge(&l_shape, point(1.0, 1.0, 0.0), point(1.0, 1.0, 1.0));
