@@ -417,7 +417,7 @@ pub fn difference_curved(
 }
 
 /// 极点球面正规化的经线切片数（每张极点面）。固定值保证确定性。
-const POLE_LUNE_COUNT: usize = 4;
+pub(crate) const POLE_LUNE_COUNT: usize = 4;
 
 struct PoleCap {
     face: usize,
@@ -524,7 +524,7 @@ fn pole_cap_of(brep: &Brep, face_index: usize, label: &str) -> AdvResult<Option<
 }
 
 /// 把「极点退化球面」实体正规化成固定经线切片；没有极点面时返回 `None`。
-fn normalize_pole_solid(
+pub(crate) fn normalize_pole_solid(
     brep: &Brep,
     label: &str,
     _options: &CurvedBooleanOptions,
@@ -726,27 +726,27 @@ enum SourceKey {
 
 /// 一条参数化几何源：3D 采样折线 + 归一化参数。
 #[derive(Clone, Debug)]
-struct Source {
-    points: Vec<Point3>,
+pub(crate) struct Source {
+    pub(crate) points: Vec<Point3>,
     /// 与 `points` 对齐、单调递增的归一化参数 0..1。
-    params: Vec<f64>,
-    closed: bool,
+    pub(crate) params: Vec<f64>,
+    pub(crate) closed: bool,
     /// 事件（含 0/1），按参数升序去重；`point` 是该事件的**规范 3D 点**，
     /// 两侧片段都用它，保证装配时顶点完全一致（不依赖折线插值）。
-    events: Vec<Event>,
+    pub(crate) events: Vec<Event>,
     /// 折线包围盒：事件求交前先做 bbox 剪枝，避免对必然无交的两条源做
     /// O(n_a·n_b) 的段-段求交（也避免为它们建分箱索引）。
     bbox: Box3,
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Event {
-    t: f64,
-    point: Point3,
+pub(crate) struct Event {
+    pub(crate) t: f64,
+    pub(crate) point: Point3,
 }
 
 impl Source {
-    fn point_at(&self, t: f64) -> Point3 {
+    pub(crate) fn point_at(&self, t: f64) -> Point3 {
         let t = t.clamp(0.0, 1.0);
         if let Some(event) = self.event_at(t) {
             return event.point;
@@ -784,7 +784,7 @@ impl Source {
         output
     }
 
-    fn range_points(&self, t0: f64, t1: f64) -> Vec<Point3> {
+    pub(crate) fn range_points(&self, t0: f64, t1: f64) -> Vec<Point3> {
         self.range_params(t0, t1)
             .into_iter()
             .map(|param| self.point_at(param))
@@ -798,24 +798,23 @@ impl Source {
 /// 所以交线只按曲面去重建一次，再挂到所有 bbox 相交的面配上；UV 用
 /// `side = 0/1` 区分两张曲面，具体面通过 `facets` 查。
 #[derive(Clone, Debug)]
-struct Cut {
-    source: usize,
+pub(crate) struct Cut {
+    pub(crate) source: usize,
     /// 两张曲面各自的 UV（与 source 采样对齐，u 已连续 unwrap，未做周期平移）。
-    uv: [Vec<Uv>; 2],
+    pub(crate) uv: [Vec<Uv>; 2],
     /// 每张曲面上的面（可能多张）。
-    facets: [Vec<usize>; 2],
+    pub(crate) facets: [Vec<usize>; 2],
     /// 使用该交线的面配。
-    pairs: Vec<(usize, usize)>,
-    approximate: bool,
-    #[allow(dead_code)]
-    analytic: Option<SsAnalytic>,
+    pub(crate) pairs: Vec<(usize, usize)>,
+    pub(crate) approximate: bool,
+    pub(crate) analytic: Option<SsAnalytic>,
 }
 
 /// 面边界的一条使用（trim）：沿输入环顺序。
 #[derive(Clone, Debug)]
 #[allow(dead_code)]
-struct Usage {
-    source: usize,
+pub(crate) struct Usage {
+    pub(crate) source: usize,
     forward: bool,
     /// 与 source 采样对齐的 UV（source 方向）。
     uv: Vec<Uv>,
@@ -823,33 +822,33 @@ struct Usage {
 
 /// 分析阶段的一张面。
 #[derive(Clone, Debug)]
-struct AnalysisFace {
-    solid: SolidId,
-    input: usize,
-    surface_index: usize,
-    surface: Surface,
+pub(crate) struct AnalysisFace {
+    pub(crate) solid: SolidId,
+    pub(crate) input: usize,
+    pub(crate) surface_index: usize,
+    pub(crate) surface: Surface,
     /// 外法向相对 `S_u × S_v` 的符号（±1）。
-    orientation: f64,
+    pub(crate) orientation: f64,
     /// `u` 方向几何周期（周期曲面才有；plane 为 `None`）。
-    period_u: Option<f64>,
+    pub(crate) period_u: Option<f64>,
     /// `v` 方向几何周期（双周期曲面才有，例如单张 `Surface::Torus`）。
-    period_v: Option<f64>,
+    pub(crate) period_v: Option<f64>,
     /// 输入外环的 UV 多边形（闭合，不重复首点）。
-    loop_uv: Vec<Uv>,
+    pub(crate) loop_uv: Vec<Uv>,
     /// `loop_uv` 的复用查询索引（包围盒 + 边表 + v 分箱），建一次供
     /// 包围盒采样网格 / 片段分类 / 区域过滤反复使用。
-    loop_index: PolygonIndex,
+    pub(crate) loop_index: PolygonIndex,
     /// 输入内环（孔）的 UV 多边形；面域 = 外环内部减去这些内环内部。
-    holes_uv: Vec<Vec<Uv>>,
+    pub(crate) holes_uv: Vec<Vec<Uv>>,
     /// 内环查询索引，与 `holes_uv` 对齐。
-    holes_index: Vec<PolygonIndex>,
-    bbox: Box3,
+    pub(crate) holes_index: Vec<PolygonIndex>,
+    pub(crate) bbox: Box3,
     /// 面域 `u` 区间。
-    u_range: [f64; 2],
+    pub(crate) u_range: [f64; 2],
     /// 面域 `v` 区间。
-    v_range: [f64; 2],
-    usages: Vec<Usage>,
-    cuts: Vec<usize>,
+    pub(crate) v_range: [f64; 2],
+    pub(crate) usages: Vec<Usage>,
+    pub(crate) cuts: Vec<usize>,
 }
 
 /// 一个面片（切分后的一张面的区域）。
@@ -924,15 +923,15 @@ struct Assembled {
 
 /* ───────────────────────── 分析 ───────────────────────── */
 
-struct Analysis {
+pub(crate) struct Analysis {
     options: CurvedBooleanOptions,
-    faces: Vec<AnalysisFace>,
+    pub(crate) faces: Vec<AnalysisFace>,
     /// 几何等价的曲面去重表（同一球面被切成多片时 `surfaces` 表里会有多份
     /// 相同曲面；S-S 必须按几何只算一次，否则会产生重复交线并互相"求交"）。
     canonical_surfaces: Vec<(SolidId, Surface)>,
-    sources: Vec<Source>,
+    pub(crate) sources: Vec<Source>,
     source_index: HashMap<SourceKey, usize>,
-    cuts: Vec<Cut>,
+    pub(crate) cuts: Vec<Cut>,
     classifiers: [SolidClassifier; 2],
     warnings: Vec<String>,
     face_pair_intersections: usize,
@@ -943,16 +942,12 @@ struct Analysis {
 }
 
 impl Analysis {
-    fn build(
-        first: &Brep,
-        second: &Brep,
-        options: &CurvedBooleanOptions,
-        ss_higher_rank_first: bool,
-    ) -> AdvResult<Self> {
-        check_input_solid(first, "A（first）")?;
-        check_input_solid(second, "B（second）")?;
-        let mut analysis = Self {
-            options: options.clone(),
+    /// 只建空分析器（面域 / 交线 / 事件按需逐步加入）。布尔在 [`Self::build`]
+    /// 里一次走完全部步骤；P1 `section_curves` 复用它先建面域，再按自己的
+    /// 「逐面对求交 + 双向裁剪」流程加交线与事件。
+    pub(crate) fn new(options: CurvedBooleanOptions, ss_higher_rank_first: bool) -> Self {
+        Self {
+            options,
             faces: Vec::new(),
             canonical_surfaces: Vec::new(),
             sources: Vec::new(),
@@ -962,7 +957,18 @@ impl Analysis {
             warnings: Vec::new(),
             face_pair_intersections: 0,
             ss_higher_rank_first,
-        };
+        }
+    }
+
+    fn build(
+        first: &Brep,
+        second: &Brep,
+        options: &CurvedBooleanOptions,
+        ss_higher_rank_first: bool,
+    ) -> AdvResult<Self> {
+        check_input_solid(first, "A（first）")?;
+        check_input_solid(second, "B（second）")?;
+        let mut analysis = Self::new(options.clone(), ss_higher_rank_first);
         analysis.add_solid(first, SolidId::First)?;
         analysis.add_solid(second, SolidId::Second)?;
         analysis.classifiers = [
@@ -975,7 +981,7 @@ impl Analysis {
         Ok(analysis)
     }
 
-    fn add_solid(&mut self, brep: &Brep, solid: SolidId) -> AdvResult<()> {
+    pub(crate) fn add_solid(&mut self, brep: &Brep, solid: SolidId) -> AdvResult<()> {
         let edge_sources: Vec<usize> = (0..brep.edges.len())
             .map(|edge| self.edge_source(brep, solid, edge))
             .collect::<AdvResult<Vec<_>>>()?;
@@ -1547,24 +1553,11 @@ impl Analysis {
         let mut intersections = 0usize;
         for (key, pairs) in groups {
             let (first_face_index, second_face_index) = pairs[0];
-            // 闭式交线（圆/椭圆）的采样点数要满足弦高目标：圆半径 R 的最大
-            // 弦高约 R·π²/(2n²)，反解 n ≥ π·√(R/(2·target_chord))。M5.0
-            // 默认 256 点对半径 ~1 的圆弦高约 7.5e-5，比 chord_tolerance 大
-            // 一个数量级；弦高过大时「交线-边界」折线求交的最近距离会随相位
-            // 在 4e-5 附近浮动、事件时有时无——这正是球切片 phase 敏感的根因。
-            // 这里取 2×chord_tolerance 作为弦高目标（事件求交容差为
-            // 4×chord_tolerance，留 2 倍余量），兼顾稳定性与 O(n·m) 求交成本。
-            let radius_bound = (0.5
-                * bbox_diagonal(self.faces[first_face_index].bbox)
-                    .max(bbox_diagonal(self.faces[second_face_index].bbox)))
-            .max(self.options.chord_tolerance);
-            let target_chord = (2.0 * self.options.chord_tolerance).max(1e-12);
-            let needed = std::f64::consts::PI * (radius_bound / (2.0 * target_chord)).sqrt();
-            let ss_options = SsOptions {
-                tolerance: self.options.tolerance.min(1e-8),
-                closed_samples: (needed.ceil() as usize).clamp(256, 4096),
-                ..SsOptions::default()
-            };
+            let ss_options = ss_options_for_faces(
+                self.faces[first_face_index].bbox,
+                self.faces[second_face_index].bbox,
+                &self.options,
+            );
             let (first_surface, second_surface) = {
                 let first_face = &self.faces[first_face_index];
                 let second_face = &self.faces[second_face_index];
@@ -1712,7 +1705,7 @@ impl Analysis {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn add_cut(
+    pub(crate) fn add_cut(
         &mut self,
         first_face: usize,
         second_face: usize,
@@ -1947,7 +1940,7 @@ impl Analysis {
         Ok(())
     }
 
-    fn build_events(&mut self) -> AdvResult<()> {
+    pub(crate) fn build_events(&mut self) -> AdvResult<()> {
         // 交点容差要覆盖两侧折线的弦高：折线在交点附近的最近距离约等于
         // 弦高之和，取 tolerance 太紧会漏掉真实交点。
         let tolerance = (self.options.tolerance * 10.0).max(self.options.chord_tolerance * 8.0);
@@ -3769,7 +3762,7 @@ impl QueryEdge {
 /// 所有判定与原实现逐位一致（射线交点用原取向公式、距离用原运算顺序），
 /// 只是少扫边。
 #[derive(Clone, Debug)]
-struct PolygonIndex {
+pub(crate) struct PolygonIndex {
     min: Uv,
     max: Uv,
     band: f64,
@@ -4106,7 +4099,10 @@ fn to_adv(error: geom_ops::OpsError) -> AdvError {
 /// **有符号**质量属性统一朝外（`revolve_surface + cap_boundaries` 装出来的是
 /// 内翻壳），并用体积/面积对拍原实体（相对差 ≤ 1e-6）；对不上就显式报错，
 /// 不返回「看起来成功」的近似体。
-fn normalize_closed_revolve_solid(brep: &Brep, solid: SolidId) -> AdvResult<Option<Brep>> {
+pub(crate) fn normalize_closed_revolve_solid(
+    brep: &Brep,
+    solid: SolidId,
+) -> AdvResult<Option<Brep>> {
     if brep.faces.len() != 1 {
         return Ok(None);
     }
@@ -4439,7 +4435,7 @@ const TORUS_U_SEGMENTS: usize = 2;
 /// 并与原实体对拍 `geom_ops::solid_volume/solid_area`（rel ≤ 1e-9）与
 /// `trimmed_solid_volume/area`（vs ops ≤ 1e-6）。对不上显式报错，不返回
 /// 「看起来成功」的替身。
-fn normalize_single_torus_solid(brep: &Brep, solid: SolidId) -> AdvResult<Option<Brep>> {
+pub(crate) fn normalize_single_torus_solid(brep: &Brep, solid: SolidId) -> AdvResult<Option<Brep>> {
     use std::f64::consts::TAU;
 
     if brep.faces.len() != 1 {
@@ -4703,7 +4699,7 @@ fn normalize_single_torus_solid(brep: &Brep, solid: SolidId) -> AdvResult<Option
 ///   面片；对不上就放弃该面的转换（保留原曲面，走原生数值路径）。
 /// - 交换 u/v 后同步交换面的记录自然域，两者都仍然描述同一块面片。
 /// - 3D 边界/pcurve 不需要改写——布尔只按 3D 采样点重新投影，pcurve 从不参与。
-fn normalize_numeric_surfaces(brep: &Brep, solid: SolidId) -> AdvResult<Option<Brep>> {
+pub(crate) fn normalize_numeric_surfaces(brep: &Brep, solid: SolidId) -> AdvResult<Option<Brep>> {
     if !brep
         .faces
         .iter()
@@ -4890,7 +4886,7 @@ fn transpose_nurbs(nurbs: &geom_core::surface::NurbsSurface) -> geom_core::surfa
 
 /* ───────────────────────── 几何工具 ───────────────────────── */
 
-fn solid_name(solid: SolidId) -> &'static str {
+pub(crate) fn solid_name(solid: SolidId) -> &'static str {
     match solid {
         SolidId::First => "A（first）",
         SolidId::Second => "B（second）",
@@ -4938,7 +4934,11 @@ fn surface_kind_rank(surface: &Surface) -> u8 {
 ///
 /// 种类不同时按秩；同种曲面按 `Debug`（包含全部几何字段）做确定性比较，
 /// 相同字符串视为等价曲面（两侧都返回 `false`，参数相同不影响结果）。
-fn surface_pair_swapped(first: &Surface, second: &Surface, higher_rank_first: bool) -> bool {
+pub(crate) fn surface_pair_swapped(
+    first: &Surface,
+    second: &Surface,
+    higher_rank_first: bool,
+) -> bool {
     if is_analytic_surface_pair(first, second) {
         return false;
     }
@@ -5007,7 +5007,7 @@ fn edge_uses_from_faces(brep: &Brep) -> Vec<usize> {
     uses
 }
 
-fn check_input_solid(brep: &Brep, label: &str) -> AdvResult<()> {
+pub(crate) fn check_input_solid(brep: &Brep, label: &str) -> AdvResult<()> {
     if brep.faces.is_empty() {
         return Err(AdvError::new(
             "boolean.curved-empty",
@@ -5041,12 +5041,39 @@ fn check_input_solid(brep: &Brep, label: &str) -> AdvResult<()> {
 }
 
 /// 包围盒对角线长度（交线采样密度估计用）。
-fn bbox_diagonal(bbox: Box3) -> f64 {
+pub(crate) fn bbox_diagonal(bbox: Box3) -> f64 {
     let delta = bbox.max - bbox.min;
     delta.length()
 }
 
-fn boxes_overlap(a: Box3, b: Box3, margin: f64) -> bool {
+/// 一对面的 S-S 选项：采样密度由两张面的包围盒尺度与弦高目标反解。
+///
+/// 闭式交线（圆/椭圆）的采样点数要满足弦高目标：圆半径 R 的最大弦高约
+/// R·π²/(2n²)，反解 n ≥ π·√(R/(2·target_chord))。M5.0 默认 256 点对半径 ~1
+/// 的圆弦高约 7.5e-5，比 `chord_tolerance` 大一个数量级；弦高过大时
+/// 「交线-边界」折线求交的最近距离会随相位在 4e-5 附近浮动、事件时有时无
+/// ——这正是球切片 phase 敏感的根因。这里取 2×`chord_tolerance` 作为弦高目标
+/// （事件求交容差为 4×`chord_tolerance`，留 2 倍余量），兼顾稳定性与 O(n·m)
+/// 求交成本。
+///
+/// 布尔（`Analysis::build_cuts`）与 P1 截面（`section_curves`）共用。
+pub(crate) fn ss_options_for_faces(
+    first_bbox: Box3,
+    second_bbox: Box3,
+    options: &CurvedBooleanOptions,
+) -> SsOptions {
+    let radius_bound = (0.5 * bbox_diagonal(first_bbox).max(bbox_diagonal(second_bbox)))
+        .max(options.chord_tolerance);
+    let target_chord = (2.0 * options.chord_tolerance).max(1e-12);
+    let needed = std::f64::consts::PI * (radius_bound / (2.0 * target_chord)).sqrt();
+    SsOptions {
+        tolerance: options.tolerance.min(1e-8),
+        closed_samples: (needed.ceil() as usize).clamp(256, 4096),
+        ..SsOptions::default()
+    }
+}
+
+pub(crate) fn boxes_overlap(a: Box3, b: Box3, margin: f64) -> bool {
     a.min.x <= b.max.x + margin
         && b.min.x <= a.max.x + margin
         && a.min.y <= b.max.y + margin
@@ -5426,7 +5453,7 @@ impl SegmentBins {
 /// `i`、`j` 升序处理，交点/参数计算与旧实现逐位相同；去重改用 `1e-9` 量化
 /// 参数哈希（相邻 3 桶精确比较），语义不变。
 /// 点到 3D 折线的最短距离。
-fn point_polyline_distance(point: Point3, polyline: &[Point3]) -> f64 {
+pub(crate) fn point_polyline_distance(point: Point3, polyline: &[Point3]) -> f64 {
     let mut best = f64::INFINITY;
     if polyline.len() == 1 {
         return polyline[0].distance_to(point);
@@ -5783,7 +5810,7 @@ fn uv_deviation(projected: Uv, expected: Uv, periods: [Option<f64>; 2]) -> f64 {
 }
 
 /// 两条 3D 折线是否在同一几何上（双向 Hausdorff 距离都 ≤ `tolerance`）。
-fn polylines_coincide(left: &[Point3], right: &[Point3], tolerance: f64) -> bool {
+pub(crate) fn polylines_coincide(left: &[Point3], right: &[Point3], tolerance: f64) -> bool {
     if left.is_empty() || right.is_empty() {
         return false;
     }
@@ -5948,7 +5975,7 @@ fn nearest_on_source(source: &Source, point: Point3) -> (f64, f64) {
     (best.1, best.0)
 }
 
-fn collect_uv(uvs: &[Uv], params: &[f64], t0: f64, t1: f64) -> Vec<Uv> {
+pub(crate) fn collect_uv(uvs: &[Uv], params: &[f64], t0: f64, t1: f64) -> Vec<Uv> {
     if uvs.len() != params.len() || uvs.is_empty() {
         return Vec::new();
     }
@@ -6122,7 +6149,7 @@ fn extend_line_uv(
     Ok(())
 }
 
-fn piece_inside_face(uv: &[Uv], face: &AnalysisFace, uv_tolerance: f64) -> bool {
+pub(crate) fn piece_inside_face(uv: &[Uv], face: &AnalysisFace, uv_tolerance: f64) -> bool {
     // 折线长度中点（不是下标中点：两点的短片段下标中点就是端点）。
     let middle = polyline_midpoint(uv);
     // 同时要求两个端点也在面域内（周期平移在 `face_contains_uv` 内处理）。
@@ -6137,7 +6164,7 @@ fn piece_inside_face(uv: &[Uv], face: &AnalysisFace, uv_tolerance: f64) -> bool 
 
 /// 把一段片段 UV 平移到面的参数区间（u/v 周期方向各自对齐）：返回 `None`
 /// 表示该片段属于同曲面的另一张面（周期方向只覆盖部分周期时）。
-fn align_piece_uv(
+pub(crate) fn align_piece_uv(
     mut uv: Vec<Uv>,
     face: &AnalysisFace,
     options: &CurvedBooleanOptions,
@@ -6299,7 +6326,7 @@ fn brep_needs_numeric_projection(brep: &Brep) -> bool {
 /// 方向（extrusion 的 u、cone 的 v）这些点的包围盒就是面片在该方向的跨度；
 /// 端点保证两个极端都被覆盖。布尔（`Analysis::add_solid`）与质量属性
 /// （`measure_brep`）共用。
-fn surface_loop_samples(brep: &Brep, face: &Face) -> Vec<Point3> {
+pub(crate) fn surface_loop_samples(brep: &Brep, face: &Face) -> Vec<Point3> {
     let mut points = Vec::new();
     for loop_index in &face.loops {
         let Some(loop_) = brep.loops.get(*loop_index) else {
