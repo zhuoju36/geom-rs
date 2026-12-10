@@ -1070,6 +1070,150 @@ fn torus_inner_equator_seam_cross_boolean_is_watertight() {
     );
 }
 
+/// 缺陷 1 回归（ybox 方向）：交集必须与操作数顺序无关。
+///
+/// 历史故障：`torus_solid` 放第一位时数值 S-S 把同一条交线返回成两份采样
+/// 相位不同的链（原始折线 78/77 点），两链在面域图里互相求交 → 单面 7690 个
+/// 候选环 → `boolean.curved-region-count`。修复后两种顺序都成功、水密，
+/// 体积逐位一致且对解析参考 0.884381451101 的相对误差 ≤1e-6。
+#[test]
+fn torus_ybox_intersection_is_order_independent_and_matches_analytic() {
+    use geom_ops::torus_solid;
+
+    const ANALYTIC: f64 = 0.884381451101;
+    let torus = torus_solid(Point3::ORIGIN, Vec3::Z, Vec3::X, 1.5, 0.5).expect("环面");
+    let ybox = box_brep(Point3::new(-3.0, -3.0, -1.0), Point3::new(3.0, -1.4, 1.0));
+    let opts = CurvedBooleanOptions::default();
+
+    let box_first = intersection_curved(&ybox, &torus, &opts).expect("ybox × torus 交集应成功");
+    let torus_first = intersection_curved(&torus, &ybox, &opts).expect("torus × ybox 交集应成功");
+    assert_watertight(&box_first);
+    assert_watertight(&torus_first);
+    let difference = (box_first.report.volume - torus_first.report.volume).abs();
+    assert!(
+        difference <= 1e-9 * ANALYTIC,
+        "两顺序体积应一致：{:.15} vs {:.15}（差 {difference:.3e}，上限 {:.3e}）",
+        box_first.report.volume,
+        torus_first.report.volume,
+        1e-9 * ANALYTIC,
+    );
+    for (label, result) in [("ybox × torus", &box_first), ("torus × ybox", &torus_first)] {
+        let relative = (result.report.volume - ANALYTIC).abs() / ANALYTIC;
+        assert!(
+            relative <= 1e-6,
+            "{label}: 体积 {:.12} 对解析 {ANALYTIC} 的相对误差 {relative:.3e} 超过 1e-6",
+            result.report.volume,
+        );
+        assert!(
+            result.report.regions <= 16,
+            "{label}: 区域数不应爆炸，实际 {}",
+            result.report.regions
+        );
+    }
+}
+
+/// 缺陷 1 回归（xbox 方向）：交线横切环面拆面接缝，换顺序同样不得改变结果。
+///
+/// 修复前两种顺序都能跑通但体积差 4.3e-8（相对 ~5e-8）——数值 S-S 与
+/// `refine_cut_uv` 的角色顺序不同导致细分点列不同。修复后逐位一致。
+#[test]
+fn torus_xbox_intersection_is_order_independent_and_matches_analytic() {
+    use geom_ops::torus_solid;
+
+    const ANALYTIC: f64 = 0.884381451101;
+    let torus = torus_solid(Point3::ORIGIN, Vec3::Z, Vec3::X, 1.5, 0.5).expect("环面");
+    let xbox = box_brep(Point3::new(-3.0, -3.0, -1.0), Point3::new(-1.4, 3.0, 1.0));
+    let opts = CurvedBooleanOptions::default();
+
+    let box_first = intersection_curved(&xbox, &torus, &opts).expect("xbox × torus 交集应成功");
+    let torus_first = intersection_curved(&torus, &xbox, &opts).expect("torus × xbox 交集应成功");
+    assert_watertight(&box_first);
+    assert_watertight(&torus_first);
+    let difference = (box_first.report.volume - torus_first.report.volume).abs();
+    assert!(
+        difference <= 1e-9 * ANALYTIC,
+        "两顺序体积应一致：{:.15} vs {:.15}（差 {difference:.3e}，上限 {:.3e}）",
+        box_first.report.volume,
+        torus_first.report.volume,
+        1e-9 * ANALYTIC,
+    );
+    for (label, result) in [("xbox × torus", &box_first), ("torus × xbox", &torus_first)] {
+        let relative = (result.report.volume - ANALYTIC).abs() / ANALYTIC;
+        assert!(
+            relative <= 1e-6,
+            "{label}: 体积 {:.12} 对解析 {ANALYTIC} 的相对误差 {relative:.3e} 超过 1e-6",
+            result.report.volume,
+        );
+    }
+}
+
+/// 缺陷 2 回归（空结果）：盒的所有顶点到环面轴的距离都小于 `R − r`（完全在
+/// 环孔内），与环面不相交 → 交集必须是空结果、体积 0（与平面体同口径），
+/// 两种操作数顺序一致，而不是 `boolean.curved-non-manifold`。
+#[test]
+fn box_inside_torus_hole_intersection_is_empty_result() {
+    use geom_ops::torus_solid;
+
+    let torus = torus_solid(Point3::ORIGIN, Vec3::Z, Vec3::X, 1.5, 0.5).expect("环面");
+    let opts = CurvedBooleanOptions::default();
+    // half·√2 = 0.7071 < R − r = 1.0：整个盒子都在半径 1 的穿孔圆柱内。
+    let half = 0.5;
+    let hole_box = box_brep(
+        Point3::new(-half, -half, -half),
+        Point3::new(half, half, half),
+    );
+    for (label, result) in [
+        ("box × torus", intersection_curved(&hole_box, &torus, &opts)),
+        ("torus × box", intersection_curved(&torus, &hole_box, &opts)),
+    ] {
+        let result = result.unwrap_or_else(|error| panic!("{label}: 误报 {error}"));
+        assert_empty(&result);
+        assert_eq!(result.report.volume, 0.0, "{label}: 空结果体积必须为 0");
+        assert_eq!(result.report.naked_edges, 0, "{label}: 空结果不得有裸边");
+        assert_eq!(result.report.shell_count, 0, "{label}: 空结果不得有壳");
+    }
+}
+
+/// 缺陷 2 回归（穿过环孔且横切管体）：盒的 y=±1.8 面横切管壁（1 < 1.8 < 2，
+/// 与管面法向横截，不是相切）→ 必须算出体积、水密、与操作数顺序无关。
+///
+/// 独立参考：按 z 逐层求「环面圆环 × 矩形」截面积再积分，V ≈ 1.4142337
+/// （见修复日志）。两条壳 = 环孔两侧各一段管体。
+#[test]
+fn box_through_torus_hole_cutting_tube_intersection_is_order_independent() {
+    use geom_ops::torus_solid;
+
+    const REFERENCE: f64 = 1.414233700079;
+    let torus = torus_solid(Point3::ORIGIN, Vec3::Z, Vec3::X, 1.5, 0.5).expect("环面");
+    let through = box_brep(Point3::new(-0.5, -1.8, -1.0), Point3::new(0.5, 1.8, 1.0));
+    let opts = CurvedBooleanOptions::default();
+
+    let box_first =
+        intersection_curved(&through, &torus, &opts).expect("through × torus 交集应成功");
+    let torus_first =
+        intersection_curved(&torus, &through, &opts).expect("torus × through 交集应成功");
+    assert_watertight(&box_first);
+    assert_watertight(&torus_first);
+    assert_eq!(
+        box_first.report.shell_count, 2,
+        "孔两侧各一段管体，共 2 个壳"
+    );
+    assert!(box_first.report.volume > 0.0, "真相交必须有正体积");
+    let difference = (box_first.report.volume - torus_first.report.volume).abs();
+    assert!(
+        difference <= 1e-9 * REFERENCE,
+        "两顺序体积应一致：{:.15} vs {:.15}（差 {difference:.3e}）",
+        box_first.report.volume,
+        torus_first.report.volume,
+    );
+    let relative = (box_first.report.volume - REFERENCE).abs() / REFERENCE;
+    assert!(
+        relative <= 1e-3,
+        "穿孔交集体积 {:.12} 对独立参考 {REFERENCE} 的相对误差 {relative:.3e} 超过 1e-3",
+        box_first.report.volume,
+    );
+}
+
 #[test]
 fn refine_cut_uv_budget_exhaustion_returns_explicit_error() {
     use crate::boolean_curved::refine_cut_uv_with_budget_for_test;

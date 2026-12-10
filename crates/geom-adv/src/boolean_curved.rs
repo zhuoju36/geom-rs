@@ -270,9 +270,60 @@ pub fn boolean_curved(
     let normalized_surfaces_second = normalize_numeric_surfaces(second, SolidId::Second)?;
     let first = normalized_surfaces_first.as_ref().unwrap_or(first);
     let second = normalized_surfaces_second.as_ref().unwrap_or(second);
-    let mut analysis = Analysis::build(first, second, options)?;
-    analysis.warnings.extend(normalization_warnings);
+    // 数值 S-S 内核按 first/second 角色不同，同一几何的结果质量也不同（实测：
+    // 环面 × ybox 用「解析面在前」精度 7.6e-7，用「曲面在前」体积差 1e-3；
+    // 而环面 × x≤-0.8 盒用「解析面在前」会在 v 接缝处装配出 1 条只用一次的
+    // 闭合 seam 边）。这里先按固定主顺序（解析面在前）算；遇到面域/装配类
+    // 失败再用相反顺序重试一次。两次尝试的先后与操作数顺序无关，最终结果
+    // 仍与调用顺序无关。
+    match run_analysis(first, second, op, options, &normalization_warnings, false) {
+        Ok(result) => Ok(result),
+        Err(primary_error) => {
+            if !ss_order_sensitive_error(&primary_error) {
+                return Err(primary_error);
+            }
+            match run_analysis(first, second, op, options, &normalization_warnings, true) {
+                Ok(mut result) => {
+                    result.report.warnings.push(
+                        "ss-order-retry: 解析面在前的规范顺序在面域/装配阶段失败，已改用曲面在前的顺序重试成功（结果仍与操作数顺序无关）"
+                            .to_string(),
+                    );
+                    Ok(result)
+                }
+                Err(_) => Err(primary_error),
+            }
+        }
+    }
+}
 
+/// 数值 S-S 的参数顺序会改变面域图/装配结果：只有这些「切分/装配质量」类
+/// 错误值得换顺序重试。输入/曲面/相切/重合等错误与顺序无关，直接返回。
+fn ss_order_sensitive_error(error: &AdvError) -> bool {
+    matches!(
+        error.code,
+        "boolean.curved-region-count"
+            | "boolean.curved-region"
+            | "boolean.curved-non-manifold"
+            | "boolean.curved-orientation"
+            | "boolean.curved-classify"
+            | "boolean.curved-invalid"
+    )
+}
+
+/// 一次完整分析 + 选择 + 装配（不含输入校验与曲面归一化）。
+#[allow(clippy::too_many_arguments)]
+fn run_analysis(
+    first: &Brep,
+    second: &Brep,
+    op: BooleanOp,
+    options: &CurvedBooleanOptions,
+    normalization_warnings: &[String],
+    higher_rank_first: bool,
+) -> AdvResult<CurvedBooleanResult> {
+    let mut analysis = Analysis::build(first, second, options, higher_rank_first)?;
+    analysis
+        .warnings
+        .extend(normalization_warnings.iter().cloned());
     if analysis.faces.len() > 256 {
         return Err(AdvError::new(
             "boolean.curved-face-count",
@@ -885,10 +936,19 @@ struct Analysis {
     classifiers: [SolidClassifier; 2],
     warnings: Vec<String>,
     face_pair_intersections: usize,
+    /// 数值 S-S 的规范参数顺序：`true` = 种类秩高的曲面（更「曲」）当 first，
+    /// `false` = 秩低的（解析面）当 first。与操作数顺序无关；两种取值都
+    /// 由 [`boolean_curved`] 依次尝试（见入口的重试逻辑）。
+    ss_higher_rank_first: bool,
 }
 
 impl Analysis {
-    fn build(first: &Brep, second: &Brep, options: &CurvedBooleanOptions) -> AdvResult<Self> {
+    fn build(
+        first: &Brep,
+        second: &Brep,
+        options: &CurvedBooleanOptions,
+        ss_higher_rank_first: bool,
+    ) -> AdvResult<Self> {
         check_input_solid(first, "A（first）")?;
         check_input_solid(second, "B（second）")?;
         let mut analysis = Self {
@@ -901,6 +961,7 @@ impl Analysis {
             classifiers: [SolidClassifier::empty(), SolidClassifier::empty()],
             warnings: Vec::new(),
             face_pair_intersections: 0,
+            ss_higher_rank_first,
         };
         analysis.add_solid(first, SolidId::First)?;
         analysis.add_solid(second, SolidId::Second)?;
@@ -1509,7 +1570,19 @@ impl Analysis {
                 let second_face = &self.faces[second_face_index];
                 (first_face.surface.clone(), second_face.surface.clone())
             };
-            let result = intersect_surface_surface(&first_surface, &second_surface, &ss_options);
+            // 数值 S-S 内核的结果（曲线条数、采样相位）依赖 first/second 的
+            // 角色：同一个「环带 NURBS × 平面」对换顺序会返回同一条交线的
+            // 两份采样链，而解析闭式对在核心里本来就按固定角色派发。布尔
+            // 分析必须与操作数顺序无关，因此只对**数值对**给一个与调用顺序
+            // 无关的规范顺序；解析对保持原顺序（闭式结果不依赖角色）。
+            let swapped =
+                surface_pair_swapped(&first_surface, &second_surface, self.ss_higher_rank_first);
+            let (surface_a, surface_b) = if swapped {
+                (&second_surface, &first_surface)
+            } else {
+                (&first_surface, &second_surface)
+            };
+            let result = intersect_surface_surface(surface_a, surface_b, &ss_options);
             if !result.supported {
                 return Err(AdvError::new(
                     "boolean.curved-unsupported",
@@ -1541,12 +1614,26 @@ impl Analysis {
                 // 「沿交线法向夹角小」的诊断 warning（解析圆柱-圆柱路径对
                 // 垂直轴交也会给该 warning，但采样点仍满足精度要求），放行。
                 if warning.starts_with("tangent") && !warning.starts_with("tangential") {
+                    // 精确指出是哪一个面对相切：相切退化的不可靠性来自
+                    // `split_face`/`select` 的 ±classification_offset 采样——
+                    // 接触面两侧都落在另一实体边界附近时，整张面会被误判为
+                    // 内部/外部。保留显式拒绝，但把最小几何（实体、面号、
+                    // 曲面种类）写进消息，便于调用方定位到具体面。
                     return Err(AdvError::new(
                         "boolean.curved-tangent",
                         format!(
-                            "{} 面 × {} 面相切（{warning}）；相切退化不做布尔",
+                            "{} faces[{}]（{}）× {} faces[{}]（{}）相切（{warning}）：\
+                             该面对的交集退化为零面积点/线，没有横截交线可把面域切出\
+                             正面积区域；相切处 ±classification_offset 两个分类采样点\
+                             落在另一实体曲面两侧，整张面会被误判为内部/外部，结果\
+                             不可靠。因此显式拒绝，而不是给出随采样位置翻转的结果；\
+                             若实体对另有横截交线，请把相切面平移或旋转一个非零距离后重试",
+                            solid_name(self.faces[first_face_index].solid),
+                            self.faces[first_face_index].input,
                             first_surface.kind(),
-                            second_surface.kind()
+                            solid_name(self.faces[second_face_index].solid),
+                            self.faces[second_face_index].input,
+                            second_surface.kind(),
                         ),
                     ));
                 }
@@ -1602,7 +1689,14 @@ impl Analysis {
                     continue;
                 }
                 accepted.push(points);
-                self.add_cut(first_face_index, second_face_index, curve, &pairs, &facets)?;
+                self.add_cut(
+                    first_face_index,
+                    second_face_index,
+                    swapped,
+                    curve,
+                    &pairs,
+                    &facets,
+                )?;
             }
             if duplicates > 0 {
                 warnings.push(format!(
@@ -1617,21 +1711,26 @@ impl Analysis {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn add_cut(
         &mut self,
         first_face: usize,
         second_face: usize,
+        swapped: bool,
         curve: &geom_nurbs::IntersectionCurve,
         pairs: &[(usize, usize)],
         facets: &[Vec<usize>; 2],
     ) -> AdvResult<()> {
         let mut points: Vec<Point3> = curve.points.iter().map(|sample| sample.point).collect();
-        let mut uv_first: Vec<Uv> = curve
+        // S-S 的 `(u1,v1)` 恒属于 `surface_a`、`(u2,v2)` 属于 `surface_b`。
+        // `swapped` 时 `surface_a` 是 second、`surface_b` 是 first，下面结尾
+        // 再映射回实际的 first/second。
+        let mut uv_a: Vec<Uv> = curve
             .points
             .iter()
             .map(|sample| [sample.u1, sample.v1])
             .collect();
-        let mut uv_second: Vec<Uv> = curve
+        let mut uv_b: Vec<Uv> = curve
             .points
             .iter()
             .map(|sample| [sample.u2, sample.v2])
@@ -1654,12 +1753,23 @@ impl Analysis {
                 .map(|pair| pair[0].distance_to(pair[1]))
                 .fold(0.0_f64, f64::max);
             let projection_residual = (0.5 * max_chord + self.options.tolerance).max(1e-9);
+            // 加密也必须用规范顺序：交替投影对两侧的先后敏感，用操作数顺序
+            // 会得到不同的细分点列（两顺序体积差 ~5e-8）。
+            let (surface_a, surface_b) = {
+                let a = self.faces[first_face].surface.clone();
+                let b = self.faces[second_face].surface.clone();
+                if swapped {
+                    (b, a)
+                } else {
+                    (a, b)
+                }
+            };
             refine_cut_uv(
-                &self.faces[first_face].surface,
-                &self.faces[second_face].surface,
+                &surface_a,
+                &surface_b,
                 &mut points,
-                &mut uv_first,
-                &mut uv_second,
+                &mut uv_a,
+                &mut uv_b,
                 self.options.uv_tolerance * 0.1,
                 // 3D 弦高目标：交线折线直接决定面域边界（圆锥横切的圆盘面积
                 // 误差 ~ 弦高），取 chord_tolerance/4 使圆盘面积相对误差 ~3e-6。
@@ -1667,6 +1777,7 @@ impl Analysis {
                 projection_residual,
             )?;
         }
+        let (mut uv_first, mut uv_second) = if swapped { (uv_b, uv_a) } else { (uv_a, uv_b) };
         let mut closed = curve.closed;
         if closed {
             let first = points[0];
@@ -1695,6 +1806,24 @@ impl Analysis {
                     )?;
                 }
             }
+        }
+        // 数值 S-S 在曲面角色交换时可能把同一条交线返回成两条采样相位不同
+        // 的链（实测环带 NURBS × 平面：同一椭圆环长 6.680，78/77 点各一份）。
+        // `build_cuts` 的原始折线去重容差只有 `tolerance*10`，而两份采样链
+        // 的点间距离由弦高决定（~1e-3 量级），会被漏掉；两条「重合」交线随后
+        // 互相求交，在面域图里产生上千事件与数千伪区域。这里在加密到最终
+        // 弦高后再按几何去重一次（去重容差取 4×chord_tolerance）。
+        let duplicate_tolerance =
+            (self.options.tolerance * 10.0).max(self.options.chord_tolerance * 4.0);
+        let duplicate = self.cuts.iter().any(|existing| {
+            let source = &self.sources[existing.source];
+            polylines_coincide(&source.points, &points, duplicate_tolerance)
+        });
+        if duplicate {
+            self.warnings.push(format!(
+                "dedupe: 数值 S-S 返回了与已接受交线几何重合的重复链（容差 {duplicate_tolerance:.2e}），已剔除"
+            ));
+            return Ok(());
         }
         let count = points.len();
         let params: Vec<f64> = (0..count)
@@ -4766,6 +4895,60 @@ fn solid_name(solid: SolidId) -> &'static str {
         SolidId::First => "A（first）",
         SolidId::Second => "B（second）",
     }
+}
+
+/// S-S 数值内核的解析闭式对矩阵（与 `geom_nurbs::surface_surface` 内部
+/// 判定一致）。解析对在核心里按固定角色派发（例如
+/// `(Cylinder, Plane)` 与 `(Plane, Cylinder)` 都走 `plane_cylinder(plane,
+/// cylinder)`），结果不依赖操作数顺序；数值对则依 first/second 角色不同。
+fn is_analytic_surface_pair(first: &Surface, second: &Surface) -> bool {
+    use Surface::*;
+    matches!(
+        (first, second),
+        (Plane(_), Plane(_))
+            | (Plane(_), Cylinder(_))
+            | (Cylinder(_), Plane(_))
+            | (Plane(_), Cone(_))
+            | (Cone(_), Plane(_))
+            | (Plane(_), Sphere(_))
+            | (Sphere(_), Plane(_))
+            | (Plane(_), Torus(_))
+            | (Torus(_), Plane(_))
+            | (Sphere(_), Sphere(_))
+            | (Cylinder(_), Cylinder(_))
+    )
+}
+
+/// 曲面种类的确定性排序秩（只用于规范数值 S-S 的参数顺序）。
+fn surface_kind_rank(surface: &Surface) -> u8 {
+    match surface {
+        Surface::Plane(_) => 0,
+        Surface::Cylinder(_) => 1,
+        Surface::Cone(_) => 2,
+        Surface::Sphere(_) => 3,
+        Surface::Torus(_) => 4,
+        Surface::Nurbs(_) => 5,
+        Surface::Revolution(_) => 6,
+        Surface::Extrusion(_) => 7,
+    }
+}
+
+/// 数值 S-S 的规范参数顺序：与调用方的操作数顺序无关，只取决于两张曲面
+/// 自身。返回 `true` 表示应交换（让 `second` 作为 S-S 的 first）。
+///
+/// 种类不同时按秩；同种曲面按 `Debug`（包含全部几何字段）做确定性比较，
+/// 相同字符串视为等价曲面（两侧都返回 `false`，参数相同不影响结果）。
+fn surface_pair_swapped(first: &Surface, second: &Surface, higher_rank_first: bool) -> bool {
+    if is_analytic_surface_pair(first, second) {
+        return false;
+    }
+    let (first_rank, second_rank) = (surface_kind_rank(first), surface_kind_rank(second));
+    if first_rank != second_rank {
+        return (first_rank < second_rank) == higher_rank_first;
+    }
+    // 同种曲面按 `Debug`（含全部几何字段）确定性比较；主/备顺序只作用在
+    // 种类秩上，同种曲面的兜底顺序固定。
+    format!("{second:?}") > format!("{first:?}")
 }
 
 /// 面能被曲面布尔安全处理的能力判定（唯一白名单）。
