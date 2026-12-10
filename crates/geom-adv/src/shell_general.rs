@@ -695,7 +695,7 @@ impl AnalyticInput {
 ///
 /// 周期 pcurve（整圆柱/半球）无法构成闭合 UV 多边形时返回 +1（M5.2 的解析
 /// 输入曲面参数法向已朝外）。
-fn loop_orientation_sign(brep: &Brep, face_index: usize, tolerance: f64) -> f64 {
+pub(crate) fn loop_orientation_sign(brep: &Brep, face_index: usize, tolerance: f64) -> f64 {
     let Ok(loops) = geom_ops::face_uv_loops(brep, face_index, (tolerance * 1e-3).max(1e-7)) else {
         return 1.0;
     };
@@ -711,7 +711,7 @@ fn loop_orientation_sign(brep: &Brep, face_index: usize, tolerance: f64) -> f64 
 }
 
 /// 圆轮廓的拉伸面 → 解析圆柱面（`extrude_solid(circle)` 的圆柱侧面）。
-fn normalize_surface(surface: &Surface) -> Option<Surface> {
+pub(crate) fn normalize_surface(surface: &Surface) -> Option<Surface> {
     let Surface::Extrusion(extrusion) = surface else {
         return None;
     };
@@ -736,7 +736,7 @@ fn normalize_surface(surface: &Surface) -> Option<Surface> {
     }))
 }
 
-fn bbox_diagonal(points: &[Point3]) -> f64 {
+pub(crate) fn bbox_diagonal(points: &[Point3]) -> f64 {
     let mut minimum = Point3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
     let mut maximum = Point3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
     for point in points {
@@ -755,7 +755,11 @@ fn bbox_diagonal(points: &[Point3]) -> f64 {
 }
 
 /// 从输入的 trim 提取按环方向（起→止）的 Line/Arc 段。
-fn trim_segment(brep: &Brep, trim_index: usize, _tolerance: f64) -> AdvResult<SegmentGeom> {
+pub(crate) fn trim_segment(
+    brep: &Brep,
+    trim_index: usize,
+    _tolerance: f64,
+) -> AdvResult<SegmentGeom> {
     let trim = brep
         .trims
         .get(trim_index)
@@ -818,7 +822,11 @@ fn trim_segment(brep: &Brep, trim_index: usize, _tolerance: f64) -> AdvResult<Se
 
 /* ───────────────────────── 解析偏移 ───────────────────────── */
 
-fn offset_surface(surface: &Surface, thickness: f64, tolerance: f64) -> AdvResult<Surface> {
+pub(crate) fn offset_surface(
+    surface: &Surface,
+    thickness: f64,
+    tolerance: f64,
+) -> AdvResult<Surface> {
     match surface {
         Surface::Plane(plane) => Ok(Surface::Plane(PlaneSurface {
             origin: plane.origin - plane.normal * thickness,
@@ -893,7 +901,7 @@ fn map_point_to_offset(surface: &Surface, thickness: f64, point: Point3) -> AdvR
     }
 }
 
-fn map_segment_to_offset(
+pub(crate) fn map_segment_to_offset(
     surface: &Surface,
     thickness: f64,
     segment: SegmentGeom,
@@ -933,7 +941,10 @@ fn map_segment_to_offset(
     }
 }
 
-fn signed_distance(surface: &Surface, point: Point3) -> AdvResult<(f64, geom_core::Vec3)> {
+pub(crate) fn signed_distance(
+    surface: &Surface,
+    point: Point3,
+) -> AdvResult<(f64, geom_core::Vec3)> {
     match surface {
         Surface::Plane(plane) => Ok(((point - plane.origin).dot(plane.normal), plane.normal)),
         Surface::Cylinder(cylinder) => {
@@ -962,7 +973,7 @@ fn signed_distance(surface: &Surface, point: Point3) -> AdvResult<(f64, geom_cor
     }
 }
 
-fn unit(vector: geom_core::Vec3, code: &'static str) -> AdvResult<geom_core::Vec3> {
+pub(crate) fn unit(vector: geom_core::Vec3, code: &'static str) -> AdvResult<geom_core::Vec3> {
     vector
         .normalized()
         .ok_or_else(|| AdvError::new(code, "曲面轴向量退化（零向量）"))
@@ -1181,7 +1192,7 @@ fn solve_two_surface_vertex(
     ))
 }
 
-fn surfaces_coincident(first: &Surface, second: &Surface, tolerance: f64) -> bool {
+pub(crate) fn surfaces_coincident(first: &Surface, second: &Surface, tolerance: f64) -> bool {
     match (first, second) {
         (Surface::Plane(a), Surface::Plane(b)) => {
             a.normal.dot(b.normal) > 1.0 - 1e-12
@@ -1205,7 +1216,7 @@ fn surfaces_coincident(first: &Surface, second: &Surface, tolerance: f64) -> boo
 /* ───────────────────────── 内边界段 ───────────────────────── */
 
 /// 把沿法向映射得到的边界段端点收到内顶点（接缝/重合面被邻面截短）。
-fn trim_mapped_segment(
+pub(crate) fn trim_mapped_segment(
     mapped: SegmentGeom,
     start: Point3,
     end: Point3,
@@ -1280,7 +1291,7 @@ fn trim_mapped_segment(
     }
 }
 
-fn build_inner_segment(
+pub(crate) fn build_inner_segment(
     curve: &geom_nurbs::surface_surface::IntersectionCurve,
     start: Point3,
     end: Point3,

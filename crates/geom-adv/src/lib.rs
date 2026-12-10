@@ -62,6 +62,7 @@ mod p3_boolean_perf_tests;
 pub mod planar;
 pub mod shell;
 mod shell_general;
+pub mod solid_ops;
 #[cfg(test)]
 mod test_support;
 mod topology;
@@ -83,4 +84,5 @@ pub use fillet_corner::fillet_edges_corner;
 pub use fillet_variable::{fillet_edges_variable, VariableFilletOptions};
 pub use planar::{PlanarFace, PlanarSolid, PLANAR_TOLERANCE};
 pub use shell::shell_solid;
+pub use solid_ops::{offset_solid, section, thicken, OffsetError, SectionError, ThickenError};
 pub use volume::{solid_area_analytic, solid_volume_analytic};
