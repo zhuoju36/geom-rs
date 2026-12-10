@@ -125,7 +125,7 @@ pub use curve_surface::{
 pub use divide::{divide_curve_by_count, divide_curve_by_distance};
 pub use error::{NurbsError, NurbsResult};
 pub use intersect::{intersect_curves, CurveCurveHit, IntersectionOptions};
-pub use knot::{insert_knot, insert_knot_times, split};
+pub use knot::{insert_knot, insert_knot_times, remove_knot, split};
 pub use reparam::{
     domain_is_natural, normalize_domain, normalize_surface_domain, reparameterize_curve,
     reparameterize_curve_with_plan, reparameterize_surface, reparameterize_surface_with_plan,

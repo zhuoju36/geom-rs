@@ -6,6 +6,7 @@ pub mod curve;
 pub mod error;
 pub mod face;
 pub mod offset;
+pub mod patch;
 pub mod pipe;
 pub mod raycast;
 pub mod sew;
@@ -38,6 +39,7 @@ pub use offset::{
     offset_surface_report, offset_surface_with_options, OffsetOptions, OffsetReport, OffsetSide,
     SurfaceOffsetOptions, SurfaceOffsetReport,
 };
+pub use patch::{patch_surface, PatchError, PatchResult};
 pub use pipe::{pipe_curve, pipe_curve_mitered, ClosedMode, PipeOptions};
 pub use raycast::{
     raycast_brep, raycast_brep_with_options, RayHit, RaycastError, RaycastOptions, RaycastScene,
