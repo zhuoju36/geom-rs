@@ -14,20 +14,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "geom-brep"
-version = "0.1.0"
-
-[[package]]
 name = "geom-core"
 version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
 ]
-
-[[package]]
-name = "geom-kernel"
-version = "0.1.0"
 
 [[package]]
 name = "geom-mesh"
@@ -68,10 +60,6 @@ dependencies = [
  "serde",
  "serde_json",
 ]
-
-[[package]]
-name = "geom-wasm"
-version = "0.1.0"
 
 [[package]]
 name = "itoa"

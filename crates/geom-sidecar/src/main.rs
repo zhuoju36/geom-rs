@@ -360,20 +360,20 @@ fn main() -> ExitCode {
             if options.model {
                 model::run(options.input.as_deref())
             } else {
-                run(options)
+                ExitCode::from(run(options))
             }
         }
     }
 }
 
-fn run(options: Options) -> ExitCode {
+fn run(options: Options) -> u8 {
     let started = Instant::now();
     let reader: Box<dyn BufRead> = match &options.input {
         Some(path) => match File::open(path) {
             Ok(file) => Box::new(BufReader::new(file)),
             Err(error) => {
                 eprintln!("[geom-sidecar] 无法打开输入 {}：{error}", path.display());
-                return ExitCode::from(2);
+                return 2;
             }
         },
         None => Box::new(BufReader::new(io::stdin())),
@@ -387,7 +387,7 @@ fn run(options: Options) -> ExitCode {
                     "[geom-sidecar] 无法创建网格输出 {}：{error}",
                     path.display()
                 );
-                return ExitCode::from(2);
+                return 2;
             }
         },
         None => None,
@@ -403,7 +403,7 @@ fn run(options: Options) -> ExitCode {
         Err(error) => {
             let _ = writeln!(err, "[geom-sidecar] IO 错误：{error}");
             let _ = err.flush();
-            return ExitCode::from(2);
+            return 2;
         }
     };
 
@@ -417,24 +417,24 @@ fn run(options: Options) -> ExitCode {
     if let Err(error) = out.flush() {
         let _ = writeln!(err, "[geom-sidecar] 刷新 stdout 失败：{error}");
         let _ = err.flush();
-        return ExitCode::from(2);
+        return 2;
     }
     if let Some(mesh_out) = mesh_out.as_mut() {
         if let Err(error) = mesh_out.flush() {
             let _ = writeln!(err, "[geom-sidecar] 刷新网格输出失败：{error}");
             let _ = err.flush();
-            return ExitCode::from(2);
+            return 2;
         }
     }
     if let Err(error) = err.flush() {
         eprintln!("[geom-sidecar] 刷新 stderr 失败：{error}");
-        return ExitCode::from(2);
+        return 2;
     }
 
     if stats.failed_lines == 0 {
-        ExitCode::SUCCESS
+        0
     } else {
-        ExitCode::from(1)
+        1
     }
 }
 
@@ -1438,7 +1438,7 @@ mod tests {
             stats: true,
             ..Options::default()
         });
-        assert_eq!(code, ExitCode::SUCCESS);
+        assert_eq!(code, 0);
         let _ = std::fs::remove_file(input);
 
         // 空输入文件也是成功。
@@ -1447,7 +1447,7 @@ mod tests {
             input: Some(empty.clone()),
             ..Options::default()
         });
-        assert_eq!(code, ExitCode::SUCCESS);
+        assert_eq!(code, 0);
         let _ = std::fs::remove_file(empty);
     }
 
@@ -1458,14 +1458,14 @@ mod tests {
             input: Some(missing),
             ..Options::default()
         });
-        assert_eq!(code, ExitCode::from(2));
+        assert_eq!(code, 2);
 
         let bad = write_temp("geom-sidecar-run-bad", "{bad}\n");
         let code = run(Options {
             input: Some(bad.clone()),
             ..Options::default()
         });
-        assert_eq!(code, ExitCode::from(1), "有失败行时退出码应为 1");
+        assert_eq!(code, 1, "有失败行时退出码应为 1");
         let _ = std::fs::remove_file(bad);
     }
 
@@ -1482,7 +1482,7 @@ mod tests {
             mesh_out: Some(mesh.clone()),
             ..Options::default()
         });
-        assert_eq!(code, ExitCode::SUCCESS);
+        assert_eq!(code, 0);
         let text = std::fs::read_to_string(&mesh).unwrap();
         assert_eq!(text.lines().count(), 1);
         assert!(text.contains(MESH_FORMAT));
@@ -1505,7 +1505,7 @@ mod tests {
             mesh_out: Some(mesh),
             ..Options::default()
         });
-        assert_eq!(code, ExitCode::from(2));
+        assert_eq!(code, 2);
         let _ = std::fs::remove_file(input);
         let _ = std::fs::remove_file(blocker);
     }
@@ -1524,7 +1524,7 @@ mod tests {
             mesh_out: Some(PathBuf::from("/dev/full")),
             ..Options::default()
         });
-        assert_eq!(code, ExitCode::from(2));
+        assert_eq!(code, 2);
         let _ = std::fs::remove_file(input);
     }
 
@@ -1535,7 +1535,7 @@ mod tests {
             input: Some(std::env::temp_dir()),
             ..Options::default()
         });
-        assert_eq!(code, ExitCode::from(2));
+        assert_eq!(code, 2);
     }
 
     #[test]
@@ -1660,7 +1660,7 @@ mod tests {
             input: Some(path.clone()),
             ..Options::default()
         });
-        assert_eq!(code, ExitCode::from(2));
+        assert_eq!(code, 2);
         let _ = std::fs::remove_file(path);
     }
 
@@ -1799,7 +1799,7 @@ mod extra_tests {
             stats: true,
             ..Options::default()
         });
-        assert_eq!(code, ExitCode::SUCCESS);
+        assert_eq!(code, 0);
         let _ = std::fs::remove_file(input);
     }
 
@@ -1811,7 +1811,7 @@ mod extra_tests {
             fail_fast: true,
             ..Options::default()
         });
-        assert_eq!(code, ExitCode::from(1));
+        assert_eq!(code, 1);
         let _ = std::fs::remove_file(input);
     }
 
@@ -1823,7 +1823,7 @@ mod extra_tests {
             stats: true,
             ..Options::default()
         });
-        assert_eq!(code, ExitCode::SUCCESS);
+        assert_eq!(code, 0);
         let _ = std::fs::remove_file(input);
     }
 }

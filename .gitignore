@@ -12,3 +12,7 @@ Cargo.lock.bak
 # 基准/覆盖率产物
 /bench/target
 coverage/
+
+# Python 缓存（corpus 生成器）
+__pycache__/
+*.pyc

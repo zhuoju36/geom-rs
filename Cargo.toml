@@ -3,13 +3,10 @@ resolver = "2"
 members = [
     "crates/geom-core",
     "crates/geom-nurbs",
-    "crates/geom-brep",
     "crates/geom-mesh",
     "crates/geom-ops",
     "crates/geom-adv",
-    "crates/geom-kernel",
     "crates/geom-sidecar",
-    "crates/geom-wasm",
     "tools/openurbs-validate",
 ]
 

@@ -18,12 +18,9 @@
 | [`geom-core`](crates/geom-core) | **实现** | 数学基础、容差、曲线/曲面/B-Rep 数据模型、校验、`bio-geom` v1 JSON、3dm 中性结构适配（含有理齐次控制点修正） |
 | [`geom-nurbs`](crates/geom-nurbs) | **实现（M4.3 S-S）** | NURBS/解析曲线曲面求值、导数、弧长、最近点、折线化、结点插入/分裂、曲线求交、解析曲面-曲面求交（M4.0/M4.3） |
 | [`geom-mesh`](crates/geom-mesh) | **实现** | 逐面裁剪三角化、孔洞/周期接缝、焊接、质量检查、LOD |
-| [`geom-sidecar`](crates/geom-sidecar) | **M2 原型** | NDJSON：3dm Brep 行 → 校验 → 中性 JSON / `bio-geom-mesh` 网格 + 统计 |
-| [`geom-brep`](crates/geom-brep) | 空壳 | B-Rep 构建/编辑/缝合/质量属性（后续）；模型暂在 `geom-core` |
-| [`geom-ops`](crates/geom-ops) | **实现（曲线/面编辑 + 构造 + 扫掠）** | 曲线 split/trim/join/extend/offset、面 trim/untrim/split/join/explode/孔、曲面投影与面积（M4.0/M4.1）、extrude/revolve/loft 构造与封盖实体（M4.2）、sweep1/sweep2/rail revolve（M4.4，M5.3 扩展闭合轨道/闭合截面/径向缩放与扭转） |
-| [`geom-adv`](crates/geom-adv) | **实现（M4.3 布尔 + M4.4 圆角/倒角/抽壳）** | 平面体 union/intersection/difference（S-S 求交驱动）、定半径圆角/定距倒角/基础抽壳（凸平面体）、Brep 装配/退化校验；NURBS 布尔/变半径/复杂角部留 M5（M4–M5） |
-| [`geom-kernel`](crates/geom-kernel) | 空壳 | 算子注册、backend 路由/回退、能力协商（M3） |
-| [`geom-wasm`](crates/geom-wasm) | 空壳 | 可选 wasm 绑定（M3+） |
+| [`geom-sidecar`](crates/geom-sidecar) | **实现** | `--model` 常驻 NDJSON 会话（实体/曲线/曲面/形状/射线 op）+ `--tessellate` 网格行 + 3dm Brep 行规范化 |
+| [`geom-ops`](crates/geom-ops) | **实现（曲线/面编辑 + 构造 + 扫掠）** | 曲线 split/trim/join/extend/offset、面 trim/untrim/split/join/explode/孔、曲面投影与面积（M4.0/M4.1）、extrude/revolve/loft 构造与封盖实体（M4.2）、sweep1/sweep2/rail revolve（M4.4，M5.3 扩展闭合轨道/闭合截面/径向缩放与扭转）、patch 填充面、B-Rep 射线求交 |
+| [`geom-adv`](crates/geom-adv) | **实现（布尔 + 圆角/倒角/抽壳 + 实体算子）** | 平面体与曲面体 union/intersection/difference、定半径/变半径圆角、定距倒角、抽壳、Brep 装配/退化校验；thicken / section / offset_solid（P3） |
 
 ## 构建与测试
 
