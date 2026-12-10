@@ -124,12 +124,14 @@ impl Session {
             "shape.create" => self.shape_create(object),
             "shape.update" => self.shape_update(object),
             "shape.tessellate" => self.shape_tessellate(object),
+            "shape.raycast" => self.shape_raycast(object),
             "shape.dispose" => self.shape_dispose(object),
             other => error_response(
                 other,
                 INVALID_PARAMETER,
                 format!(
-                    "未知 op：{other:?}（支持 shape.create/shape.update/shape.tessellate/shape.dispose）"
+                    "未知 op：{other:?}（支持 shape.create/shape.update/shape.tessellate/\
+                     shape.raycast/shape.dispose）"
                 ),
             ),
         }
@@ -248,7 +250,8 @@ impl Session {
         };
         let id = self.next_shape_id();
         let response = shape_info("shape.create", &id, &entry);
-        self.shapes.insert(id, entry);
+        self.shapes.insert(id.clone(), entry);
+        self.raycasts.invalidate_shape(&id);
         response
     }
 
@@ -273,7 +276,9 @@ impl Session {
             Err(error) => return error_response("shape.update", error.code, error.message),
         };
         let response = shape_info("shape.update", &id, &entry);
-        self.shapes.insert(id, entry);
+        self.shapes.insert(id.clone(), entry);
+        // 几何换了，缓存的求交场景必须作废（协议 §9「在 update 时失效」）。
+        self.raycasts.invalidate_shape(&id);
         response
     }
 
@@ -339,6 +344,7 @@ impl Session {
             Err(message) => return error_response("shape.dispose", INVALID_PARAMETER, message),
         };
         let freed = self.shapes.remove(&id).is_some();
+        self.raycasts.invalidate_shape(&id);
         json!({ "ok": true, "op": "shape.dispose", "id": id, "freed": freed })
     }
 

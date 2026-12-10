@@ -6,10 +6,16 @@
 //!
 //! 支持的 op：
 //! - 实体：`status` / `create` / `boolean` / `transform` / `tessellate` /
-//!   `query` / `dispose` / `close`；
+//!   `query` / `dispose` / `close` / `body.raycast`；
 //! - 曲线：`curve.*`（14 个 op，会话表 `curve-N`，见 `crate::curve_ops`）；
 //! - 曲面：`surface.create` / `surface.tessellate` / `surface.dispose`；
-//! - 形状：`shape.create` / `shape.update` / `shape.tessellate` / `shape.dispose`。
+//! - 形状：`shape.create` / `shape.update` / `shape.tessellate` / `shape.dispose`，
+//!   以及 `shape.raycast`（协议 §9）。
+//!
+//! 射线 op 按 id 缓存 [`geom_ops::RaycastScene`]，在实体 `create` / `boolean` /
+//! `transform` / `dispose` 与形状 `shape.create` / `shape.update` /
+//! `shape.dispose` 时失效；缓存只影响查询成本，不改变结果语义。实现见
+//! [`raycast_ops`]。
 //!
 //! 错误码稳定为 `body-not-found` / `curve-not-found` / `surface-not-found` /
 //! `shape-not-found` / `invalid-parameter` / `operation-failed` /
@@ -53,8 +59,10 @@ pub(crate) const UNSUPPORTED_KIND: &str = "unsupported-kind";
 
 type ParamResult<T> = Result<T, String>;
 
+mod raycast_ops;
 mod surface_shape;
 
+use raycast_ops::RaycastCache;
 use surface_shape::{ShapeEntry, SurfaceEntry};
 
 /// 建模会话：实体 / 曲线 / 曲面 / 形状四张独立 id 表。
@@ -63,6 +71,8 @@ pub(crate) struct Session {
     bodies: HashMap<String, Brep>,
     surfaces: HashMap<String, SurfaceEntry>,
     shapes: HashMap<String, ShapeEntry>,
+    /// 射线场景缓存（协议 §9）：按 body/shape id 复用 `RaycastScene`。
+    raycasts: RaycastCache,
     curves: crate::curve_ops::CurveTable,
     /// `surface-N` / `shape-N` 的单调递增计数器（dispose 后不回收 id）。
     surface_next: u64,
@@ -196,6 +206,7 @@ impl Session {
             "transform" => self.transform(object),
             "tessellate" => self.tessellate(object),
             "query" => self.query(object),
+            "body.raycast" => self.body_raycast(object),
             "dispose" => self.dispose(object),
             "close" => json!({ "ok": true, "op": "close" }),
             other => error_response(
@@ -203,7 +214,7 @@ impl Session {
                 INVALID_PARAMETER,
                 format!(
                     "未知 op：{other:?}（支持 status/create/boolean/transform/tessellate/\
-                     query/dispose/close 与 curve.*、surface.*、shape.*）"
+                     query/dispose/close / body.raycast 与 curve.*、surface.*、shape.*）"
                 ),
             ),
         }
@@ -258,6 +269,7 @@ impl Session {
         }
         let counts = brep.counts();
         self.bodies.insert(id.clone(), brep);
+        self.raycasts.invalidate_body(&id);
         json!({
             "ok": true,
             "op": "create",
@@ -338,6 +350,7 @@ impl Session {
         };
         let counts = brep.counts();
         self.bodies.insert(id.clone(), brep);
+        self.raycasts.invalidate_body(&id);
         json!({
             "ok": true,
             "op": "boolean",
@@ -393,6 +406,7 @@ impl Session {
         }
         let counts = target.counts();
         self.bodies.insert(id.clone(), target);
+        self.raycasts.invalidate_body(&id);
         json!({
             "ok": true,
             "op": "transform",
@@ -527,6 +541,7 @@ impl Session {
             Err(message) => return error_response("dispose", INVALID_PARAMETER, message),
         };
         let freed = self.bodies.remove(&id).is_some();
+        self.raycasts.invalidate_body(&id);
         json!({ "ok": true, "op": "dispose", "id": id, "freed": freed })
     }
 
