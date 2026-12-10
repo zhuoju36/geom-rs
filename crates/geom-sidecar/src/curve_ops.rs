@@ -98,6 +98,7 @@ pub(crate) fn dispatch(table: &mut CurveTable, op: &str, object: &Map<String, Va
         "curve.set_poles" => set_poles(table, object),
         "curve.set_weights" => set_weights(table, object),
         "curve.insert_knot" => insert_knot(table, object),
+        "curve.remove_knot" => remove_knot(table, object),
         "curve.dispose" => dispose(table, object),
         "curve.tessellate" => tessellate(table, object),
         "curve.project" => project(table, object),
@@ -111,8 +112,8 @@ pub(crate) fn dispatch(table: &mut CurveTable, op: &str, object: &Map<String, Va
             INVALID_PARAMETER,
             format!(
                 "未知 curve op：{other:?}（支持 curve.create/nurbs_create/control_points/\
-                 set_poles/set_weights/insert_knot/dispose/tessellate/project/intersect/\
-                 divide/split/trim/offset）"
+                 set_poles/set_weights/insert_knot/remove_knot/dispose/tessellate/project/\
+                 intersect/divide/split/trim/offset）"
             ),
         ),
     }
@@ -803,17 +804,22 @@ fn insert_knot(table: &mut CurveTable, object: &Map<String, Value>) -> Value {
         Err(error) => return failed(OP, format!("结点插入失败：{}", nurbs_message(error))),
     };
     table.replace(&id, Curve::Nurbs(updated));
-    let Some(entry) = table.get(&id) else {
-        return failed(OP, "曲线登记丢失");
+    knot_edit_response(OP, &id, table)
+}
+
+/// `curve.insert_knot` / `curve.remove_knot` 的共用响应：完整控制点 + 重算 info。
+fn knot_edit_response(op: &str, id: &str, table: &CurveTable) -> Value {
+    let Some(entry) = table.get(id) else {
+        return failed(op, "曲线登记丢失");
     };
     let cp = match &entry.curve {
         Curve::Nurbs(nurbs) => cp_json(nurbs),
-        _ => return failed(OP, "结点插入后曲线不是 NURBS，内部状态不一致"),
+        _ => return failed(op, "结点编辑后曲线不是 NURBS，内部状态不一致"),
     };
     match info_fields(entry) {
         Ok((length, bounds, closed)) => json!({
             "ok": true,
-            "op": OP,
+            "op": op,
             "id": id,
             "cp": cp,
             "info": {
@@ -824,8 +830,54 @@ fn insert_knot(table: &mut CurveTable, object: &Map<String, Value>) -> Value {
                 "closed": closed,
             },
         }),
-        Err(message) => failed(OP, message),
+        Err(message) => failed(op, message),
     }
+}
+
+/* ───────────────────────── curve.remove_knot ───────────────────────── */
+
+fn remove_knot(table: &mut CurveTable, object: &Map<String, Value>) -> Value {
+    const OP: &str = "curve.remove_knot";
+    let (entry, id) = match lookup(table, object, &["id"], OP) {
+        Ok(found) => found,
+        Err(response) => return response,
+    };
+    let nurbs = match editable_nurbs(&entry.curve, OP, "remove_knot") {
+        Ok(nurbs) => nurbs,
+        Err(response) => return response,
+    };
+    let index = match field(object, &["index"]) {
+        Some(value) => match integer_from(value, "index") {
+            Ok(0) => return invalid(OP, "index 必须是 1 基下标（1..NbKnots）"),
+            Ok(index) => index,
+            Err(message) => return invalid(OP, message),
+        },
+        None => {
+            return invalid(
+                OP,
+                "curve.remove_knot 需要整数 index（1 基，按 distinct 结点计）",
+            )
+        }
+    };
+    let times = match field(object, &["times"]) {
+        Some(value) => match integer_from(value, "times") {
+            Ok(0) => return invalid(OP, "times 必须是正整数"),
+            Ok(times) => times,
+            Err(message) => return invalid(OP, message),
+        },
+        None => 1,
+    };
+    // 先算新曲线、成功才替换表项：保形失败时原曲线必须保持可用。
+    let updated = match geom_nurbs::remove_knot(nurbs, index, times) {
+        Ok(updated) => updated,
+        // 保形失败是内核计算结论，不是参数错误；其余 `knot.*` 是参数问题。
+        Err(error) if error.code == "solid-operation-failed" => {
+            return failed(OP, format!("结点删除失败：{}", nurbs_message(error)))
+        }
+        Err(error) => return invalid(OP, format!("结点删除参数非法：{}", nurbs_message(error))),
+    };
+    table.replace(&id, Curve::Nurbs(updated));
+    knot_edit_response(OP, &id, table)
 }
 
 /* ───────────────────────── curve.dispose ───────────────────────── */
@@ -2631,5 +2683,113 @@ mod tests {
             "大弧经过点投影",
         );
         assert_eq!(created["kind"], "arc");
+    }
+
+    #[test]
+    fn remove_knot_round_trip_and_error_paths() {
+        let mut session = Session::default();
+        let created = create_spline(&mut session);
+        assert_eq!(created["ok"], Value::Bool(true), "{created}");
+        let source_length = number(&created, "length");
+        let before = call(
+            &mut session,
+            r#"{"op":"curve.control_points","id":"curve-1"}"#,
+        );
+        let poles_before = before["cp"]["poles"].as_array().unwrap().len();
+
+        // 插入 0.5 处的结点（原曲线已有 0.5 结点，重数 1 → 2），再按 distinct
+        // 下标删掉这一次插入。
+        let inserted = call(
+            &mut session,
+            r#"{"op":"curve.insert_knot","id":"curve-1","u":0.5}"#,
+        );
+        assert_eq!(inserted["ok"], Value::Bool(true), "{inserted}");
+        let poles_after_insert = inserted["cp"]["poles"].as_array().unwrap().len();
+        assert_eq!(poles_after_insert, poles_before + 1);
+        let index = inserted["cp"]["knots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|knot| knot.as_f64() == Some(0.5))
+            .expect("distinct 结点里应有 0.5")
+            + 1;
+
+        let removed = call(
+            &mut session,
+            &format!(r#"{{"op":"curve.remove_knot","id":"curve-1","index":{index},"times":1}}"#),
+        );
+        assert_eq!(removed["ok"], Value::Bool(true), "{removed}");
+        assert_eq!(removed["op"], "curve.remove_knot");
+        assert_eq!(
+            removed["cp"]["poles"].as_array().unwrap().len(),
+            poles_before,
+            "删除后极点应少 1"
+        );
+        close(
+            number(&removed["info"], "length"),
+            source_length,
+            1e-9,
+            "remove_knot 后 length",
+        );
+        assert_eq!(removed["info"]["kind"], "spline");
+
+        // 1) id 不存在 → curve-not-found。
+        let missing = call(
+            &mut session,
+            r#"{"op":"curve.remove_knot","id":"curve-99","index":2}"#,
+        );
+        assert_eq!(code(&missing), "curve-not-found");
+        // 2) 首尾（端点）结点 → invalid-parameter。
+        let endpoint = call(
+            &mut session,
+            r#"{"op":"curve.remove_knot","id":"curve-1","index":1}"#,
+        );
+        assert_eq!(code(&endpoint), "invalid-parameter");
+        assert!(
+            endpoint["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("knot.endpoint"),
+            "端点错误应带稳定码：{endpoint}"
+        );
+        // 3) times > 重数 → invalid-parameter。
+        let too_many = call(
+            &mut session,
+            r#"{"op":"curve.remove_knot","id":"curve-1","index":2,"times":2}"#,
+        );
+        assert_eq!(code(&too_many), "invalid-parameter");
+        assert!(
+            too_many["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("knot.multiplicity"),
+            "重数错误应带稳定码：{too_many}"
+        );
+        // 失败路径不得改表：原曲线仍可读、极点数量不变。
+        let intact = call(
+            &mut session,
+            r#"{"op":"curve.control_points","id":"curve-1"}"#,
+        );
+        assert_eq!(intact["ok"], Value::Bool(true), "{intact}");
+        assert_eq!(
+            intact["cp"]["poles"].as_array().unwrap().len(),
+            poles_before
+        );
+
+        // 4) 圆没有自有结点向量 → invalid-parameter（与 insert_knot 同口径）。
+        let circle = create_circle(&mut session, 1.0);
+        assert_eq!(circle["ok"], Value::Bool(true), "{circle}");
+        let on_circle = call(
+            &mut session,
+            r#"{"op":"curve.remove_knot","id":"curve-2","index":2}"#,
+        );
+        assert_eq!(code(&on_circle), "invalid-parameter");
+        assert!(
+            on_circle["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("spline/nurbs"),
+            "圆应被明确拒绝：{on_circle}"
+        );
     }
 }

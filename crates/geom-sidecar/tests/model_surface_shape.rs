@@ -256,6 +256,40 @@ fn surface_create_all_six_kinds() {
 }
 
 #[test]
+fn surface_create_patch_three_and_four_edges() {
+    let lines = [
+        // 4 边：2×2 平面正方形按环顺序首尾相接，面积 = 4。
+        "{\"op\":\"surface.create\",\"spec\":{\"kind\":\"patch\",\"boundaries\":[[[0,0,0],[2,0,0]],[[2,0,0],[2,2,0]],[[2,2,0],[0,2,0]],[[0,2,0],[0,0,0]]]}}",
+        // 3 边：直角三角形 (0,0)-(1,0)-(0,1)，面积 = 0.5。
+        "{\"op\":\"surface.create\",\"spec\":{\"kind\":\"patch\",\"boundaries\":[[[0,0,0],[1,0,0]],[[1,0,0],[0,1,0]],[[0,1,0],[0,0,0]]]}}",
+        "{\"op\":\"status\"}",
+        "{\"op\":\"close\"}",
+    ];
+    let (responses, output) = run_model(&lines);
+    assert!(output.status.success(), "填充面请求不应终止进程");
+    assert_eq!(responses.len(), 4);
+
+    let square = &responses[0];
+    assert_ok(square, "surface.create");
+    assert_eq!(square["id"], "surface-1");
+    assert_eq!(square["kind"], "patch");
+    assert_eq!(square["faceCount"], 1);
+    close(number(&square["area"]), 4.0, 1e-9, "4 边正方形面积");
+    assert_bounds(square, [0.0, 0.0, 0.0], [2.0, 2.0, 0.0]);
+
+    let triangle = &responses[1];
+    assert_ok(triangle, "surface.create");
+    assert_eq!(triangle["id"], "surface-2");
+    assert_eq!(triangle["kind"], "patch");
+    assert_eq!(triangle["faceCount"], 1);
+    close(number(&triangle["area"]), 0.5, 1e-9, "3 边三角形面积");
+    assert_bounds(triangle, [0.0, 0.0, 0.0], [1.0, 1.0, 0.0]);
+
+    assert_ok(&responses[2], "status");
+    assert_eq!(responses[2]["surfaces"], 2);
+}
+
+#[test]
 fn surface_create_error_matrix() {
     let lines = [
         // planarity 违规 → invalid-parameter。
@@ -268,12 +302,10 @@ fn surface_create_error_matrix() {
         "{\"op\":\"surface.create\",\"spec\":{\"kind\":\"revolve\",\"profile\":[[1,0,0],[2,0,0],[2,0,1]],\"axisOrigin\":[0,0,0],\"axisDirection\":[0,0,1],\"angle\":7}}",
         // loft 截面点数不一致。
         "{\"op\":\"surface.create\",\"spec\":{\"kind\":\"loft\",\"sections\":[[[0,0,0],[1,0,0],[1,1,0]],[[0,0,1],[1,0,1]]]}}",
-        // patch 3 条边界 → unsupported-kind。
-        "{\"op\":\"surface.create\",\"spec\":{\"kind\":\"patch\",\"boundaries\":[[[0,0,0],[1,0,0]],[[0,1,0],[1,1,0]],[[0,0,0],[0,1,0]]]}}",
-        // patch 4 条边界 → unsupported-kind。
-        "{\"op\":\"surface.create\",\"spec\":{\"kind\":\"patch\",\"boundaries\":[[[0,0,0],[1,0,0]],[[0,1,0],[1,1,0]],[[0,0,0],[0,1,0]],[[1,0,0],[1,1,0]]]}}",
-        // patch 1 条边界 → invalid-parameter。
+        // patch 1 条边界 → invalid-parameter（2–4 条才合法）。
         "{\"op\":\"surface.create\",\"spec\":{\"kind\":\"patch\",\"boundaries\":[[[0,0,0],[1,0,0]]]}}",
+        // patch 环不闭合 → invalid-parameter（patch.closed）。
+        "{\"op\":\"surface.create\",\"spec\":{\"kind\":\"patch\",\"boundaries\":[[[0,0,0],[1,0,0]],[[1,0,0],[1,1,0]],[[1,1,0],[0,1,0]],[[0,1,0],[0.1,0.1,0]]]}}",
         // 未知 kind → unsupported-kind。
         "{\"op\":\"surface.create\",\"spec\":{\"kind\":\"bogus\"}}",
         // 缺 spec。
@@ -283,7 +315,7 @@ fn surface_create_error_matrix() {
     ];
     let (responses, output) = run_model(&lines);
     assert!(output.status.success(), "坏请求不应终止进程");
-    assert_eq!(responses.len(), 12);
+    assert_eq!(responses.len(), 11);
 
     assert_error(&responses[0], "surface.create", "invalid-parameter");
     assert!(
@@ -298,22 +330,21 @@ fn surface_create_error_matrix() {
     assert_error(&responses[2], "surface.create", "invalid-parameter");
     assert_error(&responses[3], "surface.create", "invalid-parameter");
     assert_error(&responses[4], "surface.create", "invalid-parameter");
-    assert_error(&responses[5], "surface.create", "unsupported-kind");
+    assert_error(&responses[5], "surface.create", "invalid-parameter");
+    assert_error(&responses[6], "surface.create", "invalid-parameter");
     assert!(
-        responses[5]["message"]
+        responses[6]["message"]
             .as_str()
             .unwrap_or_default()
-            .contains("3–4 边填充面"),
-        "patch 3–4 边消息应说明本期不做：{}",
-        responses[5]
+            .contains("patch.closed"),
+        "不闭合消息应带稳定码：{}",
+        responses[6]
     );
-    assert_error(&responses[6], "surface.create", "unsupported-kind");
-    assert_error(&responses[7], "surface.create", "invalid-parameter");
-    assert_error(&responses[8], "surface.create", "unsupported-kind");
-    assert_error(&responses[9], "surface.create", "invalid-parameter");
+    assert_error(&responses[7], "surface.create", "unsupported-kind");
+    assert_error(&responses[8], "surface.create", "invalid-parameter");
     // 坏请求之后会话仍然可用。
-    assert_ok(&responses[10], "status");
-    assert_eq!(responses[10]["surfaces"], 0);
+    assert_ok(&responses[9], "status");
+    assert_eq!(responses[9]["surfaces"], 0);
 }
 
 /* ───────────────────────── surface.tessellate / dispose ───────────────────────── */

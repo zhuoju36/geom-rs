@@ -7,7 +7,7 @@
 //! 支持的 op：
 //! - 实体：`status` / `create` / `boolean` / `transform` / `tessellate` /
 //!   `query` / `dispose` / `close` / `body.raycast`；
-//! - 曲线：`curve.*`（14 个 op，会话表 `curve-N`，见 `crate::curve_ops`）；
+//! - 曲线：`curve.*`（15 个 op，会话表 `curve-N`，见 `crate::curve_ops`）；
 //! - 曲面：`surface.create` / `surface.tessellate` / `surface.dispose`；
 //! - 形状：`shape.create` / `shape.update` / `shape.tessellate` / `shape.dispose`，
 //!   以及 `shape.raycast`（协议 §9）。

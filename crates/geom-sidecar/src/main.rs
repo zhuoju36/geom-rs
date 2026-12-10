@@ -47,7 +47,7 @@ geom-sidecar — 3dm Brep 中性 JSON 规范化 / 三角化（M2-A）
                         请求 op：status/create/boolean/transform/tessellate/
                         query/dispose/close（详见 crate::model 文档），
                         以及 curve.create/nurbs_create/control_points/set_poles/
-                        set_weights/insert_knot/dispose/tessellate/project/
+                        set_weights/insert_knot/remove_knot/dispose/tessellate/project/
                         intersect/divide/split/trim/offset（详见
                         crate::curve_ops 文档与 docs/curve-ops-protocol 报告）。
                         rotate 的轴过世界原点，scale 也以世界原点为中心；

@@ -12,8 +12,8 @@ use geom_core::math::{Point3, Vec3};
 use geom_mesh::{tessellate, TessellationOptions};
 use geom_ops::{
     brep_bounds, edge_face_ids, edge_polyline, extrude_surface, face_area,
-    loft_surface_with_options, planar_face_from_polygon, revolve_surface, seam_edge_count, sweep1,
-    Bounds, LoftOptions, OpsError, SweepOptions,
+    loft_surface_with_options, patch_surface, planar_face_from_polygon, revolve_surface,
+    seam_edge_count, sweep1, Bounds, LoftOptions, OpsError, PatchError, SweepOptions,
 };
 use serde_json::{json, Map, Value};
 
@@ -90,6 +90,20 @@ impl SpecError {
         let code = match error.code.split('.').next().unwrap_or_default() {
             "profile" | "polygon" | "extrude" | "revolve" | "loft" | "sweep" | "patch" | "sew"
             | "area" | "curve" | "edge" => INVALID_PARAMETER,
+            _ => OPERATION_FAILED,
+        };
+        Self {
+            code,
+            message: format!("{}: {}", error.code, error.message),
+        }
+    }
+
+    /// `PatchError` 的码族分开映射：`patch.boundaries` / `patch.points` /
+    /// `patch.closed` 是输入参数问题；`patch.degenerate` / `patch.topology`
+    /// 是几何退化或建环/校验失败（计算结论）。
+    fn from_patch(error: PatchError) -> Self {
+        let code = match error.code {
+            "patch.boundaries" | "patch.points" | "patch.closed" => INVALID_PARAMETER,
             _ => OPERATION_FAILED,
         };
         Self {
@@ -492,36 +506,44 @@ fn build_surface(spec: &Map<String, Value>) -> SpecResult<BuiltSurface> {
         "patch" => {
             let boundaries = required_boundaries(spec)?;
             match boundaries.len() {
-                2 => {}
+                // 2 条边界：直纹面（既有路径不变）。
+                2 => {
+                    let curves: Vec<Curve> = boundaries
+                        .iter()
+                        .enumerate()
+                        .map(|(index, points)| {
+                            open_curve(points, &format!("spec.boundaries[{index}]"))
+                        })
+                        .collect::<SpecResult<Vec<Curve>>>()?;
+                    let counts: Vec<usize> = boundaries.iter().map(Vec::len).collect();
+                    let mut options = LoftOptions::default();
+                    if counts[0] != counts[1] {
+                        // 直纹面允许两条边界点数不同：按参数均匀重采样到统一点数。
+                        options.resample = Some(counts[0].max(counts[1]));
+                    }
+                    let brep = loft_surface_with_options(&curves, &options)
+                        .map_err(SpecError::from_ops)?;
+                    Ok(BuiltSurface {
+                        kind: kind.to_string(),
+                        face_count: brep.faces.len(),
+                        bounds: brep_bounds(&brep),
+                        brep,
+                    })
+                }
+                // 3–4 条边界：Coons 填充面。
                 3 | 4 => {
-                    return Err(SpecError::unsupported(
-                        "patch 本期不做 3–4 边填充面；请给 2 条边界（直纹面）",
-                    ))
+                    let brep = patch_surface(&boundaries).map_err(SpecError::from_patch)?;
+                    Ok(BuiltSurface {
+                        kind: kind.to_string(),
+                        face_count: brep.faces.len(),
+                        bounds: brep_bounds(&brep),
+                        brep,
+                    })
                 }
-                count => {
-                    return Err(SpecError::invalid(format!(
-                        "patch 需要 2 条边界折线（当前 {count} 条）"
-                    )))
-                }
+                count => Err(SpecError::invalid(format!(
+                    "patch 需要 2–4 条边界折线（当前 {count} 条）；2 条建直纹面，3–4 条建填充面"
+                ))),
             }
-            let curves: Vec<Curve> = boundaries
-                .iter()
-                .enumerate()
-                .map(|(index, points)| open_curve(points, &format!("spec.boundaries[{index}]")))
-                .collect::<SpecResult<Vec<Curve>>>()?;
-            let counts: Vec<usize> = boundaries.iter().map(Vec::len).collect();
-            let mut options = LoftOptions::default();
-            if counts[0] != counts[1] {
-                // 直纹面允许两条边界点数不同：按参数均匀重采样到统一点数。
-                options.resample = Some(counts[0].max(counts[1]));
-            }
-            let brep = loft_surface_with_options(&curves, &options).map_err(SpecError::from_ops)?;
-            Ok(BuiltSurface {
-                kind: kind.to_string(),
-                face_count: brep.faces.len(),
-                bounds: brep_bounds(&brep),
-                brep,
-            })
         }
         other => Err(SpecError::unsupported(format!(
             "不支持的 surface kind：{other:?}（支持 planar/extrude/revolve/loft/sweep/patch）"
