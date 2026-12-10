@@ -4,9 +4,16 @@
 //! 每行一条 JSON 响应（**stderr 只放诊断日志**，不污染 stdout）。一行坏请求
 //! 只回一条错误响应，绝不终止进程（除非收到 `close` 或 stdin EOF）。
 //!
-//! 支持的 op：`status` / `create` / `boolean` / `transform` / `tessellate` /
-//! `query` / `dispose` / `close`；错误码稳定为 `body-not-found`、
-//! `invalid-parameter`、`operation-failed`、`unsupported-kind`。
+//! 支持的 op：
+//! - 实体：`status` / `create` / `boolean` / `transform` / `tessellate` /
+//!   `query` / `dispose` / `close`；
+//! - 曲面：`surface.create` / `surface.tessellate` / `surface.dispose`；
+//! - 形状：`shape.create` / `shape.update` / `shape.tessellate` / `shape.dispose`。
+//!
+//! 错误码稳定为 `body-not-found` / `curve-not-found` / `surface-not-found` /
+//! `shape-not-found` / `invalid-parameter` / `operation-failed` /
+//! `unsupported-kind`。曲线 op 族（`curve.*`）不在本分支范围；`status.curves`
+//! 字段为协议 §6 预留（当前恒为 0）。
 //!
 //! 协议细节（与任务书一致，另做两点向后兼容）：
 //! - 布尔 op 名就是 `union` / `intersection` / `difference`；
@@ -38,16 +45,31 @@ use geom_ops::{
 use serde_json::{json, Map, Value};
 
 const BODY_NOT_FOUND: &str = "body-not-found";
+const SURFACE_NOT_FOUND: &str = "surface-not-found";
+const SHAPE_NOT_FOUND: &str = "shape-not-found";
 const INVALID_PARAMETER: &str = "invalid-parameter";
 const OPERATION_FAILED: &str = "operation-failed";
 const UNSUPPORTED_KIND: &str = "unsupported-kind";
 
 type ParamResult<T> = Result<T, String>;
 
-/// 建模会话：`id → Brep`。
+mod surface_shape;
+
+use surface_shape::{ShapeEntry, SurfaceEntry};
+
+/// 建模会话：实体 / 曲面 / 形状三张独立 id 表。
+///
+/// 曲线 op 族不在本分支范围，`curves` 只作为 `status.curves` 的计数占位
+/// （协议 §6 要求该字段存在）；等曲线 op 族落地后换成真正的会话表即可。
 #[derive(Default)]
 struct Session {
     bodies: HashMap<String, Brep>,
+    surfaces: HashMap<String, SurfaceEntry>,
+    shapes: HashMap<String, ShapeEntry>,
+    curves: usize,
+    /// `surface-N` / `shape-N` 的单调递增计数器（dispose 后不回收 id）。
+    surface_next: u64,
+    shape_next: u64,
 }
 
 /// `--model` 模式入口：读取 `input`（或 stdin）直到 `close` / EOF。
@@ -135,11 +157,20 @@ impl Session {
         if matches!(op, "union" | "intersection" | "difference") {
             return self.boolean(object, op);
         }
+        if op.starts_with("surface.") {
+            return self.surface_op(op, object);
+        }
+        if op.starts_with("shape.") {
+            return self.shape_op(op, object);
+        }
         match op {
             "status" => json!({
                 "ok": true,
                 "op": "status",
                 "bodies": self.bodies.len(),
+                "curves": self.curves,
+                "surfaces": self.surfaces.len(),
+                "shapes": self.shapes.len(),
                 "version": env!("CARGO_PKG_VERSION"),
             }),
             "create" => self.create(object),
@@ -170,7 +201,8 @@ impl Session {
                 other,
                 INVALID_PARAMETER,
                 format!(
-                    "未知 op：{other:?}（支持 status/create/boolean/transform/tessellate/query/dispose/close）"
+                    "未知 op：{other:?}（支持 status/create/boolean/transform/tessellate/\
+                     query/dispose/close 与 surface.*/shape.*）"
                 ),
             ),
         }

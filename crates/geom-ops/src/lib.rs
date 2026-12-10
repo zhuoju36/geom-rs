@@ -10,6 +10,7 @@ pub mod pipe;
 pub mod sew;
 pub mod surface_edit;
 pub mod surface_normalize;
+pub mod surface_shape;
 pub mod sweep;
 pub mod uv;
 pub mod uv_project;
@@ -46,6 +47,7 @@ pub use surface_edit::{
     ProjectionOptions, UvLoop,
 };
 pub use surface_normalize::{needs_normalize, surface_to_nurbs, surfaces_to_nurbs};
+pub use surface_shape::{edge_face_ids, edge_polyline, planar_face_from_polygon, seam_edge_count};
 pub use sweep::{rail_revolve, sweep1, sweep2, ClosedRailPolicy, RailRevolveOptions, SweepOptions};
 pub use uv::{SegmentCross, Uv};
 pub use uv_project::{unwrap_near, UvProjector};

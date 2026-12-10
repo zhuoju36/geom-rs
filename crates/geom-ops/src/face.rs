@@ -904,6 +904,30 @@ fn build_loop_from_polygon(
     Ok(loop_index)
 }
 
+/// 由 UV 多边形构建一个**独立**外环（没有共享切割边）。
+///
+/// 供 [`crate::surface_shape::planar_face_from_polygon`] 复用：平面多边形建面
+/// 与 trim/join 的环构造必须走同一条 3D/2D 曲线生成路径，否则 3D 边与 pcurve
+/// 会在接缝处出现微小错位。
+pub(crate) fn build_standalone_loop(
+    brep: &mut Brep,
+    surface: &Surface,
+    polygon: &[Uv],
+    kind: LoopKind,
+    chord_tolerance: f64,
+    tolerance: f64,
+) -> OpsResult<usize> {
+    build_loop_from_polygon(
+        brep,
+        surface,
+        polygon,
+        kind,
+        None,
+        chord_tolerance,
+        tolerance,
+    )
+}
+
 /// 构建完整面（单个外环 + 可选内环）。
 #[allow(clippy::too_many_arguments)]
 fn build_face(
