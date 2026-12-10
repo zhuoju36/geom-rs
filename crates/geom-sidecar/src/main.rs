@@ -11,6 +11,7 @@
 //! 网格模式支持 `--deflection` / `--angle` / `--max-triangles` / 焊接容差，
 //! 便于 LOD 与批量基准；统计仍走 `--stats`（stderr 一行 JSON）。
 
+mod base64;
 mod curve_ops;
 mod model;
 

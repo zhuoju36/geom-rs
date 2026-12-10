@@ -433,3 +433,77 @@ fn capture_errors_keep_session_alive() {
     // 坏请求之后进程仍然能正常 capture（未被杀死）。
     assert_snapshot(&responses[11], "brep.capture");
 }
+
+/* ───────────────────────── capture：body-N / brep-N / surface-N ───────────────────────── */
+
+#[test]
+fn capture_accepts_surface_and_brep_namespaces() {
+    let lines = vec![
+        // surface-1：4×4 平面，表里存的是单面 Brep。
+        json!({
+            "op": "surface.create",
+            "spec": {"kind": "planar", "points": [[0, 0, 0], [4, 0, 0], [4, 4, 0], [0, 4, 0]]},
+        })
+        .to_string(),
+        // surface-N 直接快照：faceCount 恒为 1，area = 单面面积 16。
+        capture_line("surface-1"),
+        // P2 结果：把 surface-1 加厚成 4×4×0.5 实体，进 brep-N 表。
+        json!({"op": "brep.apply", "id": "surface-1", "kind": "thicken", "thickness": 0.5})
+            .to_string(),
+        // brep-N 也能 capture。
+        capture_line("brep-1"),
+        // capture_faces 对 brep-N：取两个面 → faceCount=2。
+        capture_faces_line("brep-1", json!([0, 1])),
+        // surface-N 只有一张面：faces=[1] 越界 → invalid-parameter。
+        capture_faces_line("surface-1", json!([1])),
+        // 不存在的 id：按前缀回对应命名空间的错误码。
+        capture_line("body-9"),
+        capture_line("brep-9"),
+        capture_line("surface-9"),
+        json!({"op": "status"}).to_string(),
+        close_line(),
+    ];
+    let (responses, output) = run_model(&lines);
+    assert!(output.status.success(), "退出码应为 0：{output:?}");
+
+    let surface = &responses[1];
+    assert_snapshot(surface, "brep.capture");
+    assert_eq!(surface["faceCount"], 1, "surface-N 是单面 Brep");
+    assert_eq!(surface["topology"]["solid"], false);
+    close(number(&surface["area"]), 16.0, 1e-9, "surface 面积");
+    // 快照 data 里只有一张面，且面积与响应一致。
+    assert_eq!(
+        array(&surface["topology"]["faceAreas"]),
+        &vec![json!(number(&surface["area"]))],
+        "单面快照的 faceAreas 应只有一项且等于 area"
+    );
+
+    let thicken = &responses[2];
+    assert_ok(thicken, "brep.apply");
+    assert_eq!(thicken["kind"], "thicken");
+    assert_eq!(thicken["id"], "brep-1");
+
+    let brep = &responses[3];
+    assert_snapshot(brep, "brep.capture");
+    assert_eq!(brep["faceCount"], 6, "4×4×0.5 加厚实体是 6 面盒体");
+    close(number(&brep["area"]), 40.0, 1e-9, "brep-N 面积");
+    assert_eq!(brep["valid"], true);
+
+    let faces = &responses[4];
+    assert_snapshot(faces, "brep.capture_faces");
+    assert_eq!(faces["faceCount"], 2, "取两个面必须得到 2 张面");
+    assert_eq!(
+        array(&faces["topology"]["faceAreas"]).len(),
+        2,
+        "两个选中面各一个面积"
+    );
+
+    assert_error(&responses[5], "brep.capture_faces", "invalid-parameter");
+    assert_error(&responses[6], "brep.capture", "body-not-found");
+    assert_error(&responses[7], "brep.capture", "brep-not-found");
+    assert_error(&responses[8], "brep.capture", "surface-not-found");
+
+    assert_ok(&responses[9], "status");
+    assert_eq!(responses[9]["surfaces"], 1);
+    assert_eq!(responses[9]["breps"], 1, "只有 brep.apply 的结果进 brep-N");
+}

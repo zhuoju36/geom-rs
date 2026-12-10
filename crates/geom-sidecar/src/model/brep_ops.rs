@@ -34,8 +34,10 @@
 //! - `trim_by_curves`：闭合实体走"闭合多边形拉成棱柱"的布尔（inside 交 /
 //!   outside 差）；开放单面走 `trim_face` 的闭合区域裁剪（inside=内、outside=外）。
 //! - `chain`：按 bio `GeoBrepChainStep` 重放，中间对象只存在于本次调用（Rust
-//!   所有权自然释放），只有最终结果进 `brep-N`；`brep` 底步骤（codec + bytes）
-//!   本轮不支持（快照 codec 属另一条工作线）→ `unsupported-kind`。
+//!   所有权自然释放），只有最终结果进 `brep-N`。`brep` 底步骤（`codec` +
+//!   `dataBase64`）已接入：base64 解码后走 `snapshot::restore`，作为链起点继续
+//!   重放后续步骤（codec 不是 `geom-brep@1` → `unsupported-codec`，base64/JSON
+//!   坏了 → `invalid-payload`）。
 
 use std::collections::HashSet;
 
@@ -49,7 +51,7 @@ use geom_core::math::{plane_basis, Point3, Transform, Vec3};
 use geom_core::surface::{PlaneSurface, Surface};
 use geom_ops::{
     brep_bounds, edge_face_ids, edge_polyline, offset_surface_default, seam_edge_count, sew_faces,
-    solid_volume, trim_face,
+    snapshot, solid_volume, trim_face,
 };
 use serde_json::{json, Map, Value};
 
@@ -59,8 +61,10 @@ use super::surface_shape::{
 use super::{
     all_planar, error_response, field, measure_tolerance, number_from, required_array3,
     required_number, required_string, Session, BODY_NOT_FOUND, BREP_NOT_FOUND, INVALID_PARAMETER,
-    OPERATION_FAILED, SHAPE_NOT_FOUND, SURFACE_NOT_FOUND, UNSUPPORTED_KIND,
+    INVALID_PAYLOAD, OPERATION_FAILED, SHAPE_NOT_FOUND, SURFACE_NOT_FOUND, UNSUPPORTED_CODEC,
+    UNSUPPORTED_KIND,
 };
+use crate::base64;
 
 /* ───────────────────────── 错误 ───────────────────────── */
 
@@ -596,10 +600,50 @@ impl Session {
                 stack.push(built.brep);
                 Ok(())
             }
-            "brep" => Err(BrepOpError::unsupported(format!(
-                "steps[{index}] 的 brep 底步骤（codec + dataBase64）本轮不支持：\
-                 BREP 快照 codec 属另一条工作线，未接入 brep.chain"
-            ))),
+            "brep" => {
+                let Some(codec) = step.get("codec").and_then(Value::as_str) else {
+                    return Err(BrepOpError::invalid(format!(
+                        "steps[{index}]（brep）需要字符串字段 codec"
+                    )));
+                };
+                // 先判 codec（与 `snapshot::restore` 同口径；空 codec 也是
+                // `unsupported-codec`），再解码 payload。
+                if codec != snapshot::CODEC {
+                    return Err(BrepOpError::new(
+                        UNSUPPORTED_CODEC,
+                        format!(
+                            "steps[{index}] 的 brep 底步骤 codec={codec:?}，\
+                             当前 geom 后端只读 {:?}",
+                            snapshot::CODEC
+                        ),
+                    ));
+                }
+                let Some(encoded) = step.get("dataBase64").and_then(Value::as_str) else {
+                    return Err(BrepOpError::invalid(format!(
+                        "steps[{index}]（brep）需要字符串字段 dataBase64"
+                    )));
+                };
+                let bytes = base64::decode(encoded).map_err(|message| {
+                    BrepOpError::new(
+                        INVALID_PAYLOAD,
+                        format!("steps[{index}] dataBase64 解码失败：{message}"),
+                    )
+                })?;
+                let text = String::from_utf8(bytes).map_err(|error| {
+                    BrepOpError::new(
+                        INVALID_PAYLOAD,
+                        format!("steps[{index}] dataBase64 解码结果不是 UTF-8：{error}"),
+                    )
+                })?;
+                let brep = snapshot::restore(codec, &text).map_err(|error| {
+                    BrepOpError::new(
+                        error.code(),
+                        format!("steps[{index}] brep 底步骤还原失败：{error}"),
+                    )
+                })?;
+                stack.push(brep);
+                Ok(())
+            }
             "trim" => {
                 let top = stack
                     .pop()
@@ -678,7 +722,7 @@ impl Session {
             }
             other => Err(BrepOpError::unsupported(format!(
                 "steps[{index}] 的链步骤类型 {other:?} 不受支持\
-                 （支持 surface/trim/sew/offset/shell/flip；brep 底步骤本轮不支持）"
+                 （支持 brep/surface/trim/sew/offset/shell/flip）"
             ))),
         }
     }

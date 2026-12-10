@@ -13,6 +13,9 @@
 //!   以及 `shape.raycast`（协议 §9）；
 //! - BREP 快照（协议 §10）：`brep.capture` / `brep.capture_faces` /
 //!   `brep.restore`，还原结果进独立的 `brep-N` 表（与 `body-N` 并列）；
+//!   `brep.capture` 的源按 id 前缀解析 `body-N` / `brep-N` / `surface-N`
+//!   （`surface-N` 存的是单面 Brep，快照 `faceCount` 恒为 1），
+//!   `brep.capture_faces` 接受 `body-N` 与 `brep-N`；
 //! - B-rep 编辑（协议 §11）：`brep.sew` / `brep.trim` / `brep.trim_by_curves` /
 //!   `brep.apply` / `brep.chain` / `brep.tessellate` / `brep.dispose`
 //!   （实现见 [`brep_ops`]），`status` 报 `breps` 计数。
@@ -24,7 +27,9 @@
 //!
 //! 快照 op 的错误码：`unsupported-codec`（codec 不是本后端能读的
 //! `geom-brep@1`）/ `invalid-payload`（payload 损坏或反序列化后校验失败）/
-//! `body-not-found` / `invalid-parameter`。
+//! `body-not-found` / `brep-not-found` / `surface-not-found` / `invalid-parameter`
+//! （不存在的 id 按前缀回对应命名空间的 `*-not-found`，其余 id 回
+//! `body-not-found`）。
 //!
 //! 错误码稳定为 `body-not-found` / `curve-not-found` / `surface-not-found` /
 //! `shape-not-found` / `brep-not-found` / `invalid-parameter` / `operation-failed` /
@@ -67,6 +72,8 @@ pub(crate) const BREP_NOT_FOUND: &str = "brep-not-found";
 pub(crate) const INVALID_PARAMETER: &str = "invalid-parameter";
 pub(crate) const OPERATION_FAILED: &str = "operation-failed";
 pub(crate) const UNSUPPORTED_KIND: &str = "unsupported-kind";
+pub(crate) const UNSUPPORTED_CODEC: &str = "unsupported-codec";
+pub(crate) const INVALID_PAYLOAD: &str = "invalid-payload";
 
 type ParamResult<T> = Result<T, String>;
 
@@ -558,15 +565,19 @@ impl Session {
 
     /* ───────────────────────── BREP 快照（协议 §10） ───────────────────────── */
 
-    /// `brep.capture`：把一个已存在的 `body-N` 写成 `geom-brep@1` 快照。
+    /// `brep.capture`：把 `body-N` / `brep-N` / `surface-N` 写成 `geom-brep@1`
+    /// 快照。
+    ///
+    /// `surface-N` 表里存的就是单面 Brep（`build_surface` 已截成一张面），因此
+    /// 直接快照它即可，`faceCount` 为 1；`brep-N` 是 P2 `brep.*` 的结果。
     fn brep_capture(&self, object: &Map<String, Value>) -> Value {
         const OP: &str = "brep.capture";
-        let body = match self.body_by(object, &["id"], OP) {
-            Ok(body) => body,
+        let source = match self.capture_source(object, OP) {
+            Ok(source) => source,
             Err(response) => return response,
         };
-        let tolerance = measure_tolerance(body);
-        match snapshot::capture_with_edge_tolerance(body, tolerance, edge_chord_tolerance()) {
+        let tolerance = measure_tolerance(source);
+        match snapshot::capture_with_edge_tolerance(source, tolerance, edge_chord_tolerance()) {
             Ok(snapshot) => snapshot_response(OP, &snapshot),
             Err(error) => error_response(
                 OP,
@@ -576,20 +587,24 @@ impl Session {
         }
     }
 
-    /// `brep.capture_faces`：把 `body-N` 的选中面重新缝成独立 Brep 再快照。
+    /// `brep.capture_faces`：把 `body-N` / `brep-N` 的选中面重新缝成独立 Brep
+    /// 再快照。
+    ///
+    /// `surface-N` 只有一张面：解析后 `faces` 里的索引（≥1）会按越界回
+    /// `invalid-parameter`，与其它源的越界口径一致。
     fn brep_capture_faces(&self, object: &Map<String, Value>) -> Value {
         const OP: &str = "brep.capture_faces";
-        let body = match self.body_by(object, &["id"], OP) {
-            Ok(body) => body,
+        let source = match self.capture_source(object, OP) {
+            Ok(source) => source,
             Err(response) => return response,
         };
-        let faces = match face_indices(object, body) {
+        let faces = match face_indices(object, source) {
             Ok(faces) => faces,
             Err(message) => return error_response(OP, INVALID_PARAMETER, message),
         };
-        let tolerance = measure_tolerance(body);
+        let tolerance = measure_tolerance(source);
         match snapshot::capture_faces_with_edge_tolerance(
-            body,
+            source,
             &faces,
             tolerance,
             edge_chord_tolerance(),
@@ -601,6 +616,41 @@ impl Session {
                 format!("{}: {}", error.code, error.message),
             ),
         }
+    }
+
+    /// 解析快照源 id：先按 `body-N` 表精确查（兼容 `create` 自定义 id），再按
+    /// 前缀分派 `brep-N` / `surface-N`；不存在的 id 回对应命名空间的错误码，
+    /// 其余（含 `shape-N`）回 `body-not-found`。
+    fn capture_source<'a>(
+        &'a self,
+        object: &Map<String, Value>,
+        op: &str,
+    ) -> Result<&'a Brep, Value> {
+        let id = match required_string(
+            object,
+            &["id"],
+            &format!("{op} 需要非空字符串 id 字段 [\"id\"]"),
+        ) {
+            Ok(id) => id,
+            Err(message) => return Err(error_response(op, INVALID_PARAMETER, message)),
+        };
+        if let Some(body) = self.bodies.get(&id) {
+            return Ok(body);
+        }
+        if id.starts_with("brep-") {
+            return self
+                .breps
+                .get(&id)
+                .ok_or_else(|| error_response(op, BREP_NOT_FOUND, format!("{id} 不存在")));
+        }
+        if id.starts_with("surface-") {
+            return self
+                .surfaces
+                .get(&id)
+                .map(|entry| &entry.brep)
+                .ok_or_else(|| error_response(op, SURFACE_NOT_FOUND, format!("{id} 不存在")));
+        }
+        Err(error_response(op, BODY_NOT_FOUND, format!("{id} 不存在")))
     }
 
     /// `brep.restore`：按 codec 还原一个**新的** `brep-N`（不注册半成品）。
@@ -736,7 +786,7 @@ fn face_indices(object: &Map<String, Value>, body: &Brep) -> ParamResult<Vec<usi
         let index = number as usize;
         if index >= body.faces.len() {
             return Err(format!(
-                "faces[{position}] = {index} 越界（实体面数 {}）；越界不静默丢弃",
+                "faces[{position}] = {index} 越界（源对象面数 {}）；越界不静默丢弃",
                 body.faces.len()
             ));
         }
