@@ -26,6 +26,10 @@
 //!   Newton/LM 投影（3 方程 4 未知 + 最小范数步）→ 拼接/闭环/去重；支持
 //!   NURBS/NURBS、NURBS/解析、旋转/拉伸组合，残差 ≤ `tolerance`（默认 1e-8，
 //!   实测 ~1e-13），相切/重合/退化只给 warning、不伪造曲线。
+//! - 曲线公开 API（R8）：过点**精确**插值（弦长参数化，周期 B 样条）、三点
+//!   圆弧、曲线**紧**包围盒（Line/Polyline 精确、Arc/Ellipse 解析极值角、
+//!   NURBS 采样 + 导数零点细化、PolyCurve 逐段并集；不用控制点凸包）、按
+//!   弧长等分（段数 / 间距 + 余数）、按弦高自适应采样。
 //!
 //! 限制：
 //! - 曲线-曲面求交只枚举离散横截/相切点；曲线整体落在曲面上（重合）不返回
@@ -88,8 +92,11 @@
 #![forbid(unsafe_code)]
 
 pub mod basis;
+pub mod bounds;
+pub mod construct;
 pub mod curve;
 pub mod curve_surface;
+pub mod divide;
 pub mod ellipse;
 pub mod error;
 pub mod gauss;
@@ -97,12 +104,15 @@ pub mod intersect;
 pub mod knot;
 pub mod polycurve;
 pub mod reparam;
+pub mod sampling;
 pub mod surface;
 pub mod surface_surface;
 
 mod ss_numeric;
 pub mod typed;
 
+pub use bounds::curve_bounds;
+pub use construct::{arc_from_three_points, interpolate_points};
 pub use curve::{
     adaptive_polyline, any_domain, arc_length, arc_length_any, arc_length_between, closest_point,
     curve_domain, derivatives, derivatives_any, evaluate, evaluate_any, tangent_any, to_nurbs,
@@ -112,6 +122,7 @@ pub use curve_surface::{
     intersect_curve_surface, intersect_curve_surface_report, CurveSurfaceHit, IntersectError,
     IntersectOptions, IntersectReport,
 };
+pub use divide::{divide_curve_by_count, divide_curve_by_distance};
 pub use error::{NurbsError, NurbsResult};
 pub use intersect::{intersect_curves, CurveCurveHit, IntersectionOptions};
 pub use knot::{insert_knot, insert_knot_times, split};
@@ -120,6 +131,7 @@ pub use reparam::{
     reparameterize_curve_with_plan, reparameterize_surface, reparameterize_surface_with_plan,
     surface_domain_is_natural, ReparameterizePlan,
 };
+pub use sampling::sample_curve_by_chord;
 pub use surface::{
     area, evaluate_surface, surface_derivatives, surface_domain, surface_normal, SurfacePartials,
 };
