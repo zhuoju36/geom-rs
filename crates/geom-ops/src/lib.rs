@@ -7,6 +7,7 @@ pub mod error;
 pub mod face;
 pub mod offset;
 pub mod pipe;
+pub mod raycast;
 pub mod sew;
 pub mod surface_edit;
 pub mod surface_normalize;
@@ -38,6 +39,9 @@ pub use offset::{
     SurfaceOffsetOptions, SurfaceOffsetReport,
 };
 pub use pipe::{pipe_curve, pipe_curve_mitered, ClosedMode, PipeOptions};
+pub use raycast::{
+    raycast_brep, raycast_brep_with_options, RayHit, RaycastError, RaycastOptions, RaycastScene,
+};
 pub use sew::{cap_boundaries, sew_faces, CapOptions};
 pub use surface_edit::{
     curve_to_uv_curve, face_area, face_natural_domain, face_outer_uv_loop, face_uv_loops,

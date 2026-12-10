@@ -10,3 +10,4 @@ authors.workspace = true
 [dependencies]
 geom-core.workspace = true
 geom-nurbs = { path = "../geom-nurbs", version = "0.1.0" }
+geom-mesh = { path = "../geom-mesh", version = "0.1.0" }

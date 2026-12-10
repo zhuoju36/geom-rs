@@ -52,6 +52,7 @@ name = "geom-ops"
 version = "0.1.0"
 dependencies = [
  "geom-core",
+ "geom-mesh",
  "geom-nurbs",
 ]
 
