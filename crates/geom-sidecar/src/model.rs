@@ -10,16 +10,23 @@
 //! - 曲线：`curve.*`（15 个 op，会话表 `curve-N`，见 `crate::curve_ops`）；
 //! - 曲面：`surface.create` / `surface.tessellate` / `surface.dispose`；
 //! - 形状：`shape.create` / `shape.update` / `shape.tessellate` / `shape.dispose`，
-//!   以及 `shape.raycast`（协议 §9）。
+//!   以及 `shape.raycast`（协议 §9）；
+//! - BREP 快照（协议 §10）：`brep.capture` / `brep.capture_faces` /
+//!   `brep.restore`，还原结果进独立的 `brep-N` 表（与 `body-N` 并列；后续 P2
+//!   复用），`status` 报 `breps` 计数。
 //!
 //! 射线 op 按 id 缓存 [`geom_ops::RaycastScene`]，在实体 `create` / `boolean` /
 //! `transform` / `dispose` 与形状 `shape.create` / `shape.update` /
 //! `shape.dispose` 时失效；缓存只影响查询成本，不改变结果语义。实现见
 //! [`raycast_ops`]。
 //!
+//! 快照 op 的错误码：`unsupported-codec`（codec 不是本后端能读的
+//! `geom-brep@1`）/ `invalid-payload`（payload 损坏或反序列化后校验失败）/
+//! `body-not-found` / `invalid-parameter`。
+//!
 //! 错误码稳定为 `body-not-found` / `curve-not-found` / `surface-not-found` /
 //! `shape-not-found` / `invalid-parameter` / `operation-failed` /
-//! `unsupported-kind`。
+//! `unsupported-kind` / `unsupported-codec` / `invalid-payload`。
 //!
 //! 协议细节（与任务书一致，另做两点向后兼容）：
 //! - 布尔 op 名就是 `union` / `intersection` / `difference`；
@@ -44,6 +51,7 @@ use geom_core::brep::Brep;
 use geom_core::math::{Point3, Transform, Vec3};
 use geom_core::surface::Surface;
 use geom_mesh::{tessellate, TessellationOptions};
+use geom_ops::snapshot::{self, BrepSnapshot};
 use geom_ops::{
     box_solid, brep_bounds, cone_solid, cylinder_solid, solid_area, solid_centroid, solid_volume,
     torus_solid, transform_solid,
@@ -65,18 +73,21 @@ mod surface_shape;
 use raycast_ops::RaycastCache;
 use surface_shape::{ShapeEntry, SurfaceEntry};
 
-/// 建模会话：实体 / 曲线 / 曲面 / 形状四张独立 id 表。
+/// 建模会话：实体 / 曲线 / 曲面 / 形状 / 快照五张独立 id 表。
 #[derive(Default)]
 pub(crate) struct Session {
     bodies: HashMap<String, Brep>,
+    /// `brep.restore` 还原出的 BREP（`brep-N`），与 `bodies` 并列；P2 复用。
+    breps: HashMap<String, Brep>,
     surfaces: HashMap<String, SurfaceEntry>,
     shapes: HashMap<String, ShapeEntry>,
     /// 射线场景缓存（协议 §9）：按 body/shape id 复用 `RaycastScene`。
     raycasts: RaycastCache,
     curves: crate::curve_ops::CurveTable,
-    /// `surface-N` / `shape-N` 的单调递增计数器（dispose 后不回收 id）。
+    /// `surface-N` / `shape-N` / `brep-N` 的单调递增计数器（dispose 后不回收 id）。
     surface_next: u64,
     shape_next: u64,
+    brep_next: u64,
 }
 
 /// `--model` 模式入口：读取 `input`（或 stdin）直到 `close` / EOF。
@@ -174,6 +185,10 @@ impl Session {
         if op.starts_with("curve.") {
             return crate::curve_ops::dispatch(&mut self.curves, op, object);
         }
+        // BREP 快照 op 族（协议 §10）。
+        if op.starts_with("brep.") {
+            return self.brep_op(op, object);
+        }
         match op {
             "status" => json!({
                 "ok": true,
@@ -182,6 +197,7 @@ impl Session {
                 "curves": self.curves.len(),
                 "surfaces": self.surfaces.len(),
                 "shapes": self.shapes.len(),
+                "breps": self.breps.len(),
                 "version": env!("CARGO_PKG_VERSION"),
             }),
             "create" => self.create(object),
@@ -214,7 +230,8 @@ impl Session {
                 INVALID_PARAMETER,
                 format!(
                     "未知 op：{other:?}（支持 status/create/boolean/transform/tessellate/\
-                     query/dispose/close / body.raycast 与 curve.*、surface.*、shape.*）"
+                     query/dispose/close / body.raycast 与 curve.*、surface.*、shape.*、\
+                     brep.capture / brep.capture_faces / brep.restore）"
                 ),
             ),
         }
@@ -535,6 +552,123 @@ impl Session {
         })
     }
 
+    /* ───────────────────────── BREP 快照（协议 §10） ───────────────────────── */
+
+    fn brep_op(&mut self, op: &str, object: &Map<String, Value>) -> Value {
+        match op {
+            "brep.capture" => self.brep_capture(object),
+            "brep.capture_faces" => self.brep_capture_faces(object),
+            "brep.restore" => self.brep_restore(object),
+            other => error_response(
+                other,
+                INVALID_PARAMETER,
+                format!(
+                    "未知 op：{other:?}（支持 brep.capture / brep.capture_faces / brep.restore）"
+                ),
+            ),
+        }
+    }
+
+    /// `brep.capture`：把一个已存在的 `body-N` 写成 `geom-brep@1` 快照。
+    fn brep_capture(&self, object: &Map<String, Value>) -> Value {
+        const OP: &str = "brep.capture";
+        let body = match self.body_by(object, &["id"], OP) {
+            Ok(body) => body,
+            Err(response) => return response,
+        };
+        let tolerance = measure_tolerance(body);
+        match snapshot::capture_with_edge_tolerance(body, tolerance, edge_chord_tolerance()) {
+            Ok(snapshot) => snapshot_response(OP, &snapshot),
+            Err(error) => error_response(
+                OP,
+                OPERATION_FAILED,
+                format!("{}: {}", error.code, error.message),
+            ),
+        }
+    }
+
+    /// `brep.capture_faces`：把 `body-N` 的选中面重新缝成独立 Brep 再快照。
+    fn brep_capture_faces(&self, object: &Map<String, Value>) -> Value {
+        const OP: &str = "brep.capture_faces";
+        let body = match self.body_by(object, &["id"], OP) {
+            Ok(body) => body,
+            Err(response) => return response,
+        };
+        let faces = match face_indices(object, body) {
+            Ok(faces) => faces,
+            Err(message) => return error_response(OP, INVALID_PARAMETER, message),
+        };
+        let tolerance = measure_tolerance(body);
+        match snapshot::capture_faces_with_edge_tolerance(
+            body,
+            &faces,
+            tolerance,
+            edge_chord_tolerance(),
+        ) {
+            Ok(snapshot) => snapshot_response(OP, &snapshot),
+            Err(error) => error_response(
+                OP,
+                OPERATION_FAILED,
+                format!("{}: {}", error.code, error.message),
+            ),
+        }
+    }
+
+    /// `brep.restore`：按 codec 还原一个**新的** `brep-N`（不注册半成品）。
+    fn brep_restore(&mut self, object: &Map<String, Value>) -> Value {
+        const OP: &str = "brep.restore";
+        // codec / data 必须是字符串；空字符串交给 restore 按 payload 口径报错
+        // （空 codec → unsupported-codec，空 data → invalid-payload）。
+        let Some(codec) = object.get("codec") else {
+            return error_response(OP, INVALID_PARAMETER, "brep.restore 需要字符串字段 codec");
+        };
+        let Some(codec) = codec.as_str() else {
+            return error_response(OP, INVALID_PARAMETER, "codec 必须是字符串");
+        };
+        let Some(data) = object.get("data") else {
+            return error_response(OP, INVALID_PARAMETER, "brep.restore 需要字符串字段 data");
+        };
+        let Some(data) = data.as_str() else {
+            return error_response(OP, INVALID_PARAMETER, "data 必须是字符串");
+        };
+        let brep = match snapshot::restore(codec, data) {
+            Ok(brep) => brep,
+            Err(error) => return error_response(OP, error.code(), error.message),
+        };
+        let tolerance = measure_tolerance(&brep);
+        let area = match solid_area(&brep, tolerance) {
+            Ok(area) => area,
+            Err(error) => {
+                return error_response(
+                    OP,
+                    OPERATION_FAILED,
+                    format!("还原结果的面积计算失败：{}: {}", error.code, error.message),
+                )
+            }
+        };
+        let bounds = brep_bounds(&brep);
+        let (min, max) = if bounds.is_empty() {
+            ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0])
+        } else {
+            (bounds.min.to_array(), bounds.max.to_array())
+        };
+        let face_count = brep.faces.len();
+        let valid = brep.validate().is_ok();
+        self.brep_next += 1;
+        let id = format!("brep-{}", self.brep_next);
+        self.breps.insert(id.clone(), brep);
+        json!({
+            "ok": true,
+            "op": OP,
+            "id": id,
+            "kind": "polysurface",
+            "area": area,
+            "bounds": { "min": min, "max": max },
+            "faceCount": face_count,
+            "valid": valid,
+        })
+    }
+
     fn dispose(&mut self, object: &Map<String, Value>) -> Value {
         let id = match required_string(object, &["id"], "dispose 需要非空字符串 id") {
             Ok(id) => id,
@@ -563,6 +697,68 @@ impl Session {
             .get(&id)
             .ok_or_else(|| error_response(op, BODY_NOT_FOUND, format!("{id} 不存在")))
     }
+}
+
+/* ───────────────────────── BREP 快照辅助 ───────────────────────── */
+
+/// 把内核快照对象摊平进响应：`{"ok":true,"op":..., codec/data/topology/...}`。
+fn snapshot_response(op: &str, snapshot: &BrepSnapshot) -> Value {
+    let mut value =
+        serde_json::to_value(snapshot).expect("BrepSnapshot 只含可序列化字段，序列化不会失败");
+    if let Value::Object(object) = &mut value {
+        object.insert("ok".to_string(), Value::Bool(true));
+        object.insert("op".to_string(), Value::String(op.to_string()));
+    }
+    value
+}
+
+/// 拓扑摘要边折线的弦高容差。
+///
+/// 取 `tessellate` 的缺省 `deflection`：快照里的 `edges` 是拓扑摘要（bio 侧按
+/// `Float32Array` 存显示折线），与 `faceAreas` 的积分精度需求不同；用
+/// `measure_tolerance`（1e-9 量级）会把圆边采成每边数万点，快照膨胀到 MB 级。
+fn edge_chord_tolerance() -> f64 {
+    TessellationOptions::default().deflection
+}
+
+/// 解析 `brep.capture_faces` 的 `faces`：非空、非负整数、互不重复、不越界。
+fn face_indices(object: &Map<String, Value>, body: &Brep) -> ParamResult<Vec<usize>> {
+    let Some(value) = object.get("faces") else {
+        return Err("brep.capture_faces 需要 faces 数组".to_string());
+    };
+    let Some(items) = value.as_array() else {
+        return Err("faces 必须是数组".to_string());
+    };
+    if items.is_empty() {
+        return Err("faces 不能为空：至少需要 1 个面索引".to_string());
+    }
+    let mut faces = Vec::with_capacity(items.len());
+    for (position, item) in items.iter().enumerate() {
+        let Some(number) = item.as_f64() else {
+            return Err(format!("faces[{position}] 必须是非负整数，实际为 {item}"));
+        };
+        if !number.is_finite()
+            || number < 0.0
+            || number.fract() != 0.0
+            || number > usize::MAX as f64
+        {
+            return Err(format!("faces[{position}] 必须是非负整数，实际为 {item}"));
+        }
+        let index = number as usize;
+        if index >= body.faces.len() {
+            return Err(format!(
+                "faces[{position}] = {index} 越界（实体面数 {}）；越界不静默丢弃",
+                body.faces.len()
+            ));
+        }
+        if faces.contains(&index) {
+            return Err(format!(
+                "faces[{position}] = {index} 重复；faces 要求互不重复"
+            ));
+        }
+        faces.push(index);
+    }
+    Ok(faces)
 }
 
 /* ───────────────────────── 参数解析 ───────────────────────── */

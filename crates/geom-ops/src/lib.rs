@@ -10,6 +10,7 @@ pub mod patch;
 pub mod pipe;
 pub mod raycast;
 pub mod sew;
+pub mod snapshot;
 pub mod surface_edit;
 pub mod surface_normalize;
 pub mod surface_shape;
@@ -44,7 +45,12 @@ pub use pipe::{pipe_curve, pipe_curve_mitered, ClosedMode, PipeOptions};
 pub use raycast::{
     raycast_brep, raycast_brep_with_options, RayHit, RaycastError, RaycastOptions, RaycastScene,
 };
-pub use sew::{cap_boundaries, sew_faces, CapOptions};
+pub use sew::{cap_boundaries, sew_faces, sew_faces_open, CapOptions};
+pub use snapshot::{
+    capture, capture_faces, capture_faces_with_edge_tolerance, capture_with_edge_tolerance,
+    restore, BrepSnapshot, EdgeTopology, RestoreError, RestoreErrorKind, SnapshotBounds,
+    TopologySummary, CODEC,
+};
 pub use surface_edit::{
     curve_to_uv_curve, face_area, face_natural_domain, face_outer_uv_loop, face_uv_loops,
     natural_domain_from_polygon, project_curve_to_surface, project_curve_to_surface_along,

@@ -3032,7 +3032,7 @@ pub fn solid_area(brep: &Brep, tolerance: f64) -> OpsResult<f64> {
 /// 只接受**有显式自然域**的解析面（cylinder/cone/sphere/torus）：这类面在
 /// `geom-adv` 的抽壳/圆角/布尔输出中经常用一条闭合接缝边表示整块参数矩形，
 /// UV 环退化但自然域矩形就是面片本身。自由曲面/平面不在此列。
-fn analytic_seam_area(brep: &Brep, face: usize) -> Option<f64> {
+pub(crate) fn analytic_seam_area(brep: &Brep, face: usize) -> Option<f64> {
     let face_object = brep.faces.get(face)?;
     let surface = brep.surfaces.get(face_object.surface)?;
     if matches!(

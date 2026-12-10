@@ -46,6 +46,8 @@ dependencies = [
  "geom-core",
  "geom-mesh",
  "geom-nurbs",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -1,6 +1,6 @@
 //! M5.4 面缝合与开口边界封盖：`sew_faces` / `cap_boundaries`。
 //!
-//! ## sew_faces
+//! ## sew_faces / sew_faces_open
 //!
 //! 把若干（各自可能开放、也可能闭合的）Brep **合并成一张 B-rep**，再按几何配对
 //! 共享边：
@@ -13,8 +13,11 @@
 //!   `sew.not-closed`；
 //! - 配对后两条 trim 统一引用一条 edge/curve，第二张面的 trim 方向按“与第一张
 //!   面相反”重写，顶点/边做压缩合并；
-//! - 结果必须水密（每条 edge 恰好两条 trim）、`naked_edges = 0`，否则显式错误；
-//!   成功时按共享边连通性重建 shells（`closed = true`）并 `validate`。
+//! - [`sew_faces`] 要求结果水密（每条 edge 恰好两条 trim）、`naked_edges = 0`，
+//!   否则显式错误；成功时按共享边连通性重建 shells（`closed = true`）并 `validate`。
+//! - [`sew_faces_open`] 是同一算法的**开放壳**版本：能配对的边界边照常合并，
+//!   配不上的边界原样保留（`naked_edges` 可能非空），shells 标记 `closed = false`。
+//!   供 BREP 快照的 `capture_faces` 使用（选区可能不含闭合壳）。
 //!
 //! 限制：边界边必须 **1:1 几何对应**（同一条边不能被一侧拆成两段，也不支持
 //! 重新参数化/裁剪过的边）；不做 T 型节点分裂。配对的采样口径是“按各自自然
@@ -69,8 +72,8 @@ use geom_core::{Edge, Face, Loop, Surface, Vertex};
 use geom_nurbs::{any_domain, evaluate_any, evaluate_surface};
 
 use crate::construct::{
-    curve_scale, fit_plane, naked_edges, sample_curve_points, uv_line, validate_solid,
-    CONSTRUCT_TOLERANCE,
+    curve_scale, fit_plane, naked_edges, sample_curve_points, uv_line, validate_constructed,
+    validate_solid, CONSTRUCT_TOLERANCE,
 };
 use crate::curve::reverse_curve;
 use crate::error::{OpsError, OpsResult};
@@ -125,6 +128,25 @@ impl From<&CapOptions> for CapOptions {
 /// 失败路径：空输入、非法容差、非流形、方向冲突、G0 超差、间隙超差、仍有
 /// 未配对边界（不闭合）都会返回稳定错误码（见模块文档）。
 pub fn sew_faces(faces: &[Brep], tolerance: f64) -> OpsResult<Brep> {
+    sew_faces_impl(faces, tolerance, true)
+}
+
+/// 同 [`sew_faces`]，但**允许结果保留开放边界**（不要求水密）。
+///
+/// 能按容差配对的边界边照常合并成内部边，配不上的边界保持原样；壳一律标记
+/// `closed = false`、`flags.closed = false`、`flags.solid = false`，`naked_edges`
+/// 如实非空，**不伪造闭合**。非法输入仍显式报错（空输入 / 非法容差 / 无 edge /
+/// 非流形），但不报 `sew.direction` / `sew.g0` / `sew.gap` / `sew.not-closed`
+/// 这类“必须配满”的错误——开放壳的剩余边界是合法结果。
+///
+/// 用于 BREP 快照 `capture_faces`：`explode` 取出的面子集重新缝合后天然可能是
+/// 开放壳（例如单位盒只取 2 个相邻面）。
+pub fn sew_faces_open(faces: &[Brep], tolerance: f64) -> OpsResult<Brep> {
+    sew_faces_impl(faces, tolerance, false)
+}
+
+/// `sew_faces` / `sew_faces_open` 的唯一实现。
+fn sew_faces_impl(faces: &[Brep], tolerance: f64, require_closed: bool) -> OpsResult<Brep> {
     if faces.is_empty() {
         return Err(OpsError::new("sew.empty", "sew_faces 至少需要 1 个 Brep"));
     }
@@ -180,7 +202,8 @@ pub fn sew_faces(faces: &[Brep], tolerance: f64) -> OpsResult<Brep> {
         // 已经水密：直接清理并返回（若仍有 count=1 的边则上面已不在 boundary 判空，
         // 这里只可能是全部 count=2）。
         compact_edges_and_vertices(&mut merged);
-        rebuild_shells(&mut merged)?;
+        // 合并后没有任何 count=1 的边：输入本身已经水密（与 require_closed 无关）。
+        rebuild_shells(&mut merged, true)?;
         validate_solid(&merged, "sew")?;
         return Ok(merged);
     }
@@ -205,21 +228,35 @@ pub fn sew_faces(faces: &[Brep], tolerance: f64) -> OpsResult<Brep> {
         })
         .collect::<OpsResult<Vec<_>>>()?;
 
-    let pairs = match_boundaries(&uses, tolerance, scale)?;
+    let pairs = match_boundaries(&uses, tolerance, scale, require_closed)?;
     apply_pairs(&mut merged, &uses, &pairs);
     compact_edges_and_vertices(&mut merged);
     merge_duplicate_vertices(&mut merged, tolerance);
     compact_edges_and_vertices(&mut merged);
 
     let (usage, _) = edge_usage(&merged);
-    if let Some((edge, count)) = usage.iter().enumerate().find(|(_, count)| **count != 2) {
-        return Err(OpsError::new(
-            "sew.not-closed",
-            format!("缝合后 edge {edge} 使用次数为 {count}（水密实体要求恰好 2）；拒绝伪造闭合"),
-        ));
+    if require_closed {
+        if let Some((edge, count)) = usage.iter().enumerate().find(|(_, count)| **count != 2) {
+            return Err(OpsError::new(
+                "sew.not-closed",
+                format!(
+                    "缝合后 edge {edge} 使用次数为 {count}（水密实体要求恰好 2）；拒绝伪造闭合"
+                ),
+            ));
+        }
+        rebuild_shells(&mut merged, true)?;
+        validate_solid(&merged, "sew")?;
+    } else {
+        // 开放壳：配对后仍可能留下 1 次的边界（合法）；>2 次说明非流形，必须拒绝。
+        if let Some((edge, count)) = usage.iter().enumerate().find(|(_, count)| **count > 2) {
+            return Err(OpsError::new(
+                "sew.non-manifold",
+                format!("缝合后 edge {edge} 被 {count} 条 trim 使用（>2），非流形"),
+            ));
+        }
+        rebuild_shells(&mut merged, false)?;
+        validate_constructed(&merged, "sew")?;
     }
-    rebuild_shells(&mut merged)?;
-    validate_solid(&merged, "sew")?;
     Ok(merged)
 }
 
@@ -258,7 +295,7 @@ pub fn cap_boundaries(brep: &Brep, options: impl Into<CapOptions>) -> OpsResult<
     remove_degenerate_boundary_trims(&mut work, options.tolerance)?;
     prune_unreferenced(&mut work);
     if work.edges.is_empty() {
-        rebuild_shells(&mut work)?;
+        rebuild_shells(&mut work, true)?;
         validate_solid(&work, "cap")?;
         return Ok(work);
     }
@@ -278,7 +315,7 @@ pub fn cap_boundaries(brep: &Brep, options: impl Into<CapOptions>) -> OpsResult<
         .collect();
     if boundary.is_empty() {
         // 已闭合：清理后重建 shell，验证并返回。
-        rebuild_shells(&mut work)?;
+        rebuild_shells(&mut work, true)?;
         validate_solid(&work, "cap")?;
         return Ok(work);
     }
@@ -331,7 +368,7 @@ pub fn cap_boundaries(brep: &Brep, options: impl Into<CapOptions>) -> OpsResult<
             format!("封盖后 edge {edge} 使用次数为 {count}（水密实体要求恰好 2）；拒绝伪造闭合"),
         ));
     }
-    rebuild_shells(&mut work)?;
+    rebuild_shells(&mut work, true)?;
     validate_solid(&work, "cap")?;
     let naked = naked_edges(&work);
     if !naked.is_empty() {
@@ -1059,7 +1096,7 @@ fn compact_edges_and_vertices(brep: &mut Brep) {
 }
 
 /// 按共享边的连通性重建 shells，并置 `closed/solid`。
-fn rebuild_shells(brep: &mut Brep) -> OpsResult<()> {
+fn rebuild_shells(brep: &mut Brep, closed: bool) -> OpsResult<()> {
     let trim_face = trim_face_map(brep)?;
     let mut parent: Vec<usize> = (0..brep.faces.len()).collect();
     fn find(parent: &mut [usize], index: usize) -> usize {
@@ -1105,14 +1142,11 @@ fn rebuild_shells(brep: &mut Brep) -> OpsResult<()> {
     }
     brep.shells = groups
         .into_values()
-        .map(|faces| geom_core::brep::Shell {
-            faces,
-            closed: true,
-        })
+        .map(|faces| geom_core::brep::Shell { faces, closed })
         .collect();
     brep.flags.topology_complete = true;
-    brep.flags.closed = true;
-    brep.flags.solid = true;
+    brep.flags.closed = closed;
+    brep.flags.solid = closed;
     Ok(())
 }
 
@@ -1226,7 +1260,12 @@ impl EdgeUse {
 /// 配对结果：`(第一个 use 下标, 第二个 use 下标)`。
 type Pair = (usize, usize);
 
-fn match_boundaries(uses: &[EdgeUse], tolerance: f64, scale: f64) -> OpsResult<Vec<Pair>> {
+fn match_boundaries(
+    uses: &[EdgeUse],
+    tolerance: f64,
+    scale: f64,
+    require_closed: bool,
+) -> OpsResult<Vec<Pair>> {
     let count = uses.len();
     let mut opposite_candidates: Vec<(f64, Pair)> = Vec::new();
     for first in 0..count {
@@ -1255,6 +1294,11 @@ fn match_boundaries(uses: &[EdgeUse], tolerance: f64, scale: f64) -> OpsResult<V
         paired[first] = true;
         paired[second] = true;
         pairs.push((first, second));
+    }
+
+    if !require_closed {
+        // 开放壳：配不上的边界保持开放（合法），不报“必须配满”的错误。
+        return Ok(pairs);
     }
 
     // 未配对：方向冲突 / G0 超差 / 间隙 / 不闭合。
