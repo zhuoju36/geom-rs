@@ -113,13 +113,17 @@ impl Session {
             "brep.chain" => self.brep_chain(object),
             "brep.tessellate" => self.brep_tessellate(object),
             "brep.dispose" => self.brep_dispose(object),
+            // 求交产品化（协议 §12，实现见 model::intersect_ops）
+            "brep.section_curves" => self.brep_section_curves(object),
+            "brep.section" => self.brep_section(object),
             other => error_response(
                 other,
                 INVALID_PARAMETER,
                 format!(
                     "未知 op：{other:?}（支持 brep.capture/brep.capture_faces/\
                      brep.restore/brep.sew/brep.trim/brep.trim_by_curves/brep.apply/\
-                     brep.chain/brep.tessellate/brep.dispose）"
+                     brep.chain/brep.tessellate/brep.dispose/brep.section_curves/\
+                     brep.section）"
                 ),
             ),
         }

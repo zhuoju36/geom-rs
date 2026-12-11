@@ -31,9 +31,10 @@ use std::f64::consts::TAU;
 
 use geom_core::{plane_basis, ArcCurve, Box3, Curve, EllipseCurve, NurbsCurve, Point3, Vec3};
 use geom_nurbs::{
-    any_domain, arc_from_three_points, arc_length_any, curve_bounds, derivatives_any,
-    divide_curve_by_count, divide_curve_by_distance, evaluate_any, insert_knot_times,
-    interpolate_points, intersect_curves, sample_curve_by_chord, to_nurbs, IntersectionOptions,
+    any_domain, arc_from_three_points, arc_length_any, curve_bounds, curve_domain,
+    curve_self_intersections, derivatives_any, divide_curve_by_count, divide_curve_by_distance,
+    evaluate_any, insert_knot_times, interpolate_points, intersect_curves, sample_curve_by_chord,
+    to_nurbs, IntersectionOptions, SelfIntersectOptions,
 };
 use geom_ops::{
     offset_curve, split_curve_with_domains, trim_curve_with_domains, OffsetSide, TrimMode,
@@ -103,6 +104,7 @@ pub(crate) fn dispatch(table: &mut CurveTable, op: &str, object: &Map<String, Va
         "curve.tessellate" => tessellate(table, object),
         "curve.project" => project(table, object),
         "curve.intersect" => intersect(table, object),
+        "curve.self_intersect" => self_intersect(table, object),
         "curve.divide" => divide(table, object),
         "curve.split" => split(table, object),
         "curve.trim" => trim(table, object),
@@ -113,7 +115,7 @@ pub(crate) fn dispatch(table: &mut CurveTable, op: &str, object: &Map<String, Va
             format!(
                 "未知 curve op：{other:?}（支持 curve.create/nurbs_create/control_points/\
                  set_poles/set_weights/insert_knot/remove_knot/dispose/tessellate/project/\
-                 intersect/divide/split/trim/offset）"
+                 intersect/self_intersect/divide/split/trim/offset）"
             ),
         ),
     }
@@ -1195,6 +1197,77 @@ fn intersect(table: &CurveTable, object: &Map<String, Value>) -> Value {
 /// 从响应 JSON 里取一个数值字段（只用于 `curve.intersect` 的去重）。
 fn number_of(value: &Value, name: &str) -> f64 {
     value.get(name).and_then(Value::as_f64).unwrap_or(f64::NAN)
+}
+
+/* ───────────────────────── curve.self_intersect（协议 §12 / P5） ───────────────────────── */
+
+/// `curve.self_intersect`：一条曲线的零维自交点（P5）。
+///
+/// 内核 [`curve_self_intersections`] 返回的参数在 `to_nurbs(curve)` 的**自然
+/// 参数域**里（例如圆弧转 NURBS 后是 `[0, 段数]`，不是角度域），而 sidecar
+/// 对外的曲线参数口径统一是归一化 `[0,1]`（协议 §2，`curve.intersect` 的
+/// `parameterA/parameterB` 也是归一化后的值）。这里按同一 `to_nurbs` 参数域
+/// 线性归一，保证两处字段口径一致。
+///
+/// 错误：id 不存在 → `curve-not-found`；`tolerance` 非有限/≤0 →
+/// `invalid-parameter`；内核结构错误 → `operation-failed`（message 透传）。
+fn self_intersect(table: &CurveTable, object: &Map<String, Value>) -> Value {
+    const OP: &str = "curve.self_intersect";
+    let (entry, _) = match lookup(table, object, &["id"], OP) {
+        Ok(found) => found,
+        Err(response) => return response,
+    };
+    let tolerance = match field(object, &["tolerance"]) {
+        Some(value) => match number_from(value, "tolerance") {
+            Ok(tolerance) => tolerance,
+            Err(message) => return invalid(OP, message),
+        },
+        None => 1e-9,
+    };
+    if tolerance <= 0.0 {
+        return invalid(OP, format!("tolerance 必须是有限正数，实际为 {tolerance}"));
+    }
+    // 归一化基准必须与内核一致：内核在 `to_nurbs(curve)` 上求参数。
+    let nurbs = match to_nurbs(&entry.curve) {
+        Ok(nurbs) => nurbs,
+        Err(error) => return failed(OP, nurbs_message(error)),
+    };
+    let domain = match curve_domain(&nurbs) {
+        Ok(domain) => domain,
+        Err(error) => return failed(OP, nurbs_message(error)),
+    };
+    let span = domain[1] - domain[0];
+    if !span.is_finite() || span <= 0.0 {
+        return failed(OP, format!("曲线参数域长度非法（{span}）"));
+    }
+    let report = match curve_self_intersections(&entry.curve, &SelfIntersectOptions { tolerance }) {
+        Ok(report) => report,
+        Err(error) => return failed(OP, nurbs_message(error)),
+    };
+    let points: Vec<Value> = report
+        .points
+        .iter()
+        .map(|point| {
+            json!({
+                "point": point.point.to_array(),
+                "parameterA": (point.parameter_a - domain[0]) / span,
+                "parameterB": (point.parameter_b - domain[0]) / span,
+                "transverse": point.transverse,
+            })
+        })
+        .collect();
+    let curves: Vec<Value> = report
+        .curves
+        .iter()
+        .map(crate::model::intersection_curve_json)
+        .collect();
+    json!({
+        "ok": true,
+        "op": OP,
+        "points": points,
+        "curves": curves,
+        "warnings": report.warnings,
+    })
 }
 
 /// 曲线 A 是否在一段**连续参数区间**上与 B 重合（用于 `curve.intersect`）。

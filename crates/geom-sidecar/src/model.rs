@@ -7,7 +7,7 @@
 //! 支持的 op：
 //! - 实体：`status` / `create` / `boolean` / `transform` / `tessellate` /
 //!   `query` / `dispose` / `close` / `body.raycast`；
-//! - 曲线：`curve.*`（15 个 op，会话表 `curve-N`，见 `crate::curve_ops`）；
+//! - 曲线：`curve.*`（16 个 op，会话表 `curve-N`，见 `crate::curve_ops`）；
 //! - 曲面：`surface.create` / `surface.tessellate` / `surface.dispose`；
 //! - 形状：`shape.create` / `shape.update` / `shape.tessellate` / `shape.dispose`，
 //!   以及 `shape.raycast`（协议 §9）；
@@ -19,6 +19,11 @@
 //! - B-rep 编辑（协议 §11）：`brep.sew` / `brep.trim` / `brep.trim_by_curves` /
 //!   `brep.apply` / `brep.chain` / `brep.tessellate` / `brep.dispose`
 //!   （实现见 [`brep_ops`]），`status` 报 `breps` 计数。
+//! - 求交产品化（协议 §12，实现见 [`intersect_ops`]）：`brep.section_curves`
+//!   （P1 两实体表面-表面交线，`curves[]` + `warnings[]`）与 `brep.section`
+//!   （同一结果装配成**边-only Brep**，注册为 `brep-N`；`area` / `faceCount`
+//!   恒 0，`valid` 由 `Brep::validate` 实测）；曲线自交 `curve.self_intersect`
+//!   （P5，`points[]` + `curves:[]` + `warnings[]`）在 `curve.*` 分派表里。
 //!
 //! 射线 op 按 id 缓存 [`geom_ops::RaycastScene`]，在实体 `create` / `boolean` /
 //! `transform` / `dispose` 与形状 `shape.create` / `shape.update` /
@@ -78,6 +83,7 @@ pub(crate) const INVALID_PAYLOAD: &str = "invalid-payload";
 type ParamResult<T> = Result<T, String>;
 
 mod brep_ops;
+mod intersect_ops;
 mod raycast_ops;
 mod surface_shape;
 
@@ -175,6 +181,23 @@ pub(crate) fn error_response(op: &str, code: &str, message: impl Into<String>) -
     })
 }
 
+/// 把 P0 统一出口的交线类型摊平成协议 §12 的 `curves[]` 元素：
+/// `points` / `closed` / `approximate` / `analytic` / `provenance:[a,b]|null`。
+///
+/// `brep.section_curves` 与 `curve.self_intersect`（`curves` 恒为空）共用，
+/// 保证两处的曲线字段字面一致。
+pub(crate) fn intersection_curve_json(
+    curve: &geom_nurbs::intersect_types::IntersectionCurve,
+) -> Value {
+    json!({
+        "points": curve.points.iter().map(|point| point.to_array()).collect::<Vec<[f64; 3]>>(),
+        "closed": curve.closed,
+        "approximate": curve.approximate,
+        "analytic": curve.analytic,
+        "provenance": curve.provenance.map(|(first, second)| [first, second]),
+    })
+}
+
 impl Session {
     pub(crate) fn handle(&mut self, request: &Value) -> Value {
         let Some(object) = request.as_object() else {
@@ -242,7 +265,8 @@ impl Session {
                 format!(
                     "未知 op：{other:?}（支持 status/create/boolean/transform/tessellate/\
                      query/dispose/close / body.raycast 与 curve.*、surface.*、shape.*、\
-                     brep.capture / brep.capture_faces / brep.restore）"
+                     brep.capture / brep.capture_faces / brep.restore / brep.section_curves /\
+                     brep.section）"
                 ),
             ),
         }
