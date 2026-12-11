@@ -29,6 +29,11 @@
 //! - P0：**统一求交出口**（[`intersect_types::IntersectionReport`] + 三个
 //!   `*_report` 适配器）把上述三种求交的异构输出收敛到同一组类型；只做类型
 //!   适配，不改数值，旧函数保持原样、语义不变。
+//! - P5：**曲线自交检测**（[`curve_self_intersections`]）：复用自适应折线化 +
+//!   [`curve_surface::Bvh`] 粗筛 + [`intersect_curves`] 子曲线精化（相切时退到
+//!   距离极小化）；`curves` 恒空，`points` 给同一曲线上的两个参数且
+//!   `parameter_a < parameter_b`，相切自触标 `transverse=false` 并给 warning，
+//!   完全重合区间只给 warning，闭环接缝不算自交。
 //! - 曲线公开 API（R8）：过点**精确**插值（弦长参数化，周期 B 样条）、三点
 //!   圆弧、曲线**紧**包围盒（Line/Polyline 精确、Arc/Ellipse 解析极值角、
 //!   NURBS 采样 + 导数零点细化、PolyCurve 逐段并集；不用控制点凸包）、按
@@ -109,6 +114,7 @@ pub mod knot;
 pub mod polycurve;
 pub mod reparam;
 pub mod sampling;
+pub mod self_intersect;
 pub mod surface;
 pub mod surface_patch;
 pub mod surface_surface;
@@ -145,6 +151,7 @@ pub use reparam::{
     surface_domain_is_natural, ReparameterizePlan,
 };
 pub use sampling::sample_curve_by_chord;
+pub use self_intersect::{curve_self_intersections, SelfIntersectOptions};
 pub use surface::{
     area, evaluate_surface, surface_derivatives, surface_domain, surface_normal, SurfacePartials,
 };

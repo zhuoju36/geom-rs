@@ -162,7 +162,12 @@ fn boxes_overlap(min_a: Point3, max_a: Point3, min_b: Point3, max_b: Point3, mar
 }
 
 /// 3D 两线段最近点参数 `(s, t)` 与距离。
-fn closest_segment_parameters(p1: Point3, q1: Point3, p2: Point3, q2: Point3) -> (f64, f64, f64) {
+pub(crate) fn closest_segment_parameters(
+    p1: Point3,
+    q1: Point3,
+    p2: Point3,
+    q2: Point3,
+) -> (f64, f64, f64) {
     let d1 = q1 - p1;
     let d2 = q2 - p2;
     let r = p1 - p2;
