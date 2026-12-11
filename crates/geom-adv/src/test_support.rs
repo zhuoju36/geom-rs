@@ -665,8 +665,7 @@ pub(crate) fn nurbs_cylinder_brep(radius: f64, height: f64) -> Brep {
     let lateral = 0usize;
     brep.surfaces[brep.faces[lateral].surface] = surface;
     // 自然域改成 NURBS 参数域（u ∈ [0,1] 绕圆周，v ∈ [0,1] 沿轴）。
-    brep.ensure_face_attributes();
-    brep.face_attributes[lateral].natural_domain = Some(NaturalDomain::new([0.0, 1.0], [0.0, 1.0]));
+    brep.set_face_natural_domain(lateral, NaturalDomain::new([0.0, 1.0], [0.0, 1.0]));
     // 侧面 4 条 pcurve 改成 NURBS UV 下的直线（底圆 v=0、顶圆 v=1、接缝 u=0/1）。
     let loop_index = brep.faces[lateral].loops[0];
     let trim_indices = brep.loops[loop_index].trims.clone();

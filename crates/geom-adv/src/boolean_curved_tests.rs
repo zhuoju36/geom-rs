@@ -1437,7 +1437,7 @@ fn numeric_surface_breps_measure_like_geom_ops() {
 /// 兜底改走**记录的自然域矩形**后应为 3π 与 8π。
 #[test]
 fn seam_ring_cylinder_uses_recorded_natural_domain_fallback() {
-    use geom_core::brep::{Face, FaceAttributes, Loop, LoopKind, NaturalDomain, Shell, Trim};
+    use geom_core::brep::{Face, Loop, LoopKind, NaturalDomain, Shell, Trim};
     use geom_core::curve::LineCurve;
     use geom_core::surface::{CylinderSurface, PlaneSurface, Surface};
 
@@ -1504,6 +1504,8 @@ fn seam_ring_cylinder_uses_recorded_natural_domain_fallback() {
         surface: 0,
         loops: vec![0],
         reversed: false,
+        natural_domain: Some(NaturalDomain::new([0.0, TAU], [0.0, height])),
+        trim_history: None,
     });
     // 底盘外法向 -Z：3D 圆在平面 (u,v) 里是顺时针，trim 反向才是环方向。
     brep.trims.push(trim(1, true, None, None));
@@ -1511,26 +1513,13 @@ fn seam_ring_cylinder_uses_recorded_natural_domain_fallback() {
         kind: LoopKind::Outer,
         trims: vec![1],
     });
-    brep.faces.push(Face {
-        surface: 1,
-        loops: vec![1],
-        reversed: false,
-    });
+    brep.faces.push(Face::new(1, vec![1], false));
     brep.trims.push(trim(2, false, None, None));
     brep.loops.push(Loop {
         kind: LoopKind::Outer,
         trims: vec![2],
     });
-    brep.faces.push(Face {
-        surface: 2,
-        loops: vec![2],
-        reversed: false,
-    });
-    brep.ensure_face_attributes();
-    brep.face_attributes[0] = FaceAttributes {
-        natural_domain: Some(NaturalDomain::new([0.0, TAU], [0.0, height])),
-        trim_history: None,
-    };
+    brep.faces.push(Face::new(2, vec![2], false));
     brep.shells.push(Shell {
         faces: vec![0, 1, 2],
         closed: true,
@@ -1560,7 +1549,7 @@ fn seam_ring_cylinder_uses_recorded_natural_domain_fallback() {
 /// 退化无法定向）；兜底后应得到整球体积/面积。
 #[test]
 fn sphere_seam_ring_uses_recorded_natural_domain_fallback() {
-    use geom_core::brep::{Face, FaceAttributes, Loop, LoopKind, NaturalDomain, Shell, Trim};
+    use geom_core::brep::{Face, Loop, LoopKind, NaturalDomain, Shell, Trim};
     use geom_core::surface::{SphereSurface, Surface};
 
     let radius = 0.75_f64;
@@ -1600,13 +1589,9 @@ fn sphere_seam_ring_uses_recorded_natural_domain_fallback() {
             surface: 0,
             loops: vec![loop_index],
             reversed: false,
-        });
-        brep.ensure_face_attributes();
-        let face = brep.faces.len() - 1;
-        brep.face_attributes[face] = FaceAttributes {
             natural_domain: Some(NaturalDomain::new([0.0, TAU], v)),
             trim_history: None,
-        };
+        });
     }
     brep.shells.push(Shell {
         faces: vec![0, 1],
@@ -1721,8 +1706,8 @@ fn pole_sphere_without_natural_domain_errors_explicitly() {
     // 去掉自然域后，半球面的极点侧无法从几何唯一判定：必须显式报错，
     // 不能依赖切片 phase 猜。
     let mut brep = analytic_sphere_brep(0.75);
-    for attributes in brep.face_attributes.iter_mut() {
-        attributes.natural_domain = None;
+    for face in &mut brep.faces {
+        face.natural_domain = None;
     }
     let boxb = box_brep(Point3::new(-1.0, -1.0, -1.0), Point3::new(1.0, 1.0, 1.0));
     let error = intersection_curved(&brep, &boxb, &CurvedBooleanOptions::default())

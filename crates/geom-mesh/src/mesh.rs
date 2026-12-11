@@ -100,13 +100,22 @@ impl Mesh {
     ///
     /// 退化输入（候选对爆炸/顶点很少）自动回退到顺序路径。
     pub(crate) fn weld_with_threads(&mut self, tolerance: f64, threads: usize) -> WeldOutcome {
+        self.weld_with_threads_and_faces(tolerance, threads, None)
+    }
+
+    pub(crate) fn weld_with_threads_and_faces(
+        &mut self,
+        tolerance: f64,
+        threads: usize,
+        face_of_triangle: Option<&mut Vec<usize>>,
+    ) -> WeldOutcome {
         if tolerance <= 0.0 || self.positions.is_empty() {
             return WeldOutcome::default();
         }
         let count = self.positions.len();
         let threads = parallel::clamp_threads(threads).min((count / WELD_POINTS_PER_THREAD).max(1));
         if threads <= 1 || count < MIN_PARALLEL_WELD_VERTICES {
-            return self.weld_serial(tolerance);
+            return self.weld_serial_and_faces(tolerance, face_of_triangle);
         }
         let cell = tolerance.max(1e-12);
         let grid = VertexGrid::new(&self.positions, cell);
@@ -142,7 +151,7 @@ impl Mesh {
         for segment in &segments {
             if segment.overflow {
                 // 退化输入（大量重合点）：并行候选表过大，回退顺序路径。
-                return self.weld_serial(tolerance);
+                return self.weld_serial_and_faces(tolerance, face_of_triangle);
             }
             for count in &segment.counts {
                 offsets.push(offsets[offsets.len() - 1] + *count as usize);
@@ -150,7 +159,7 @@ impl Mesh {
         }
         let total = *offsets.last().expect("offsets 非空");
         if total > MAX_WELD_PAIRS {
-            return self.weld_serial(tolerance);
+            return self.weld_serial_and_faces(tolerance, face_of_triangle);
         }
         pairs.reserve(total);
         for segment in segments {
@@ -181,11 +190,15 @@ impl Mesh {
                 }
             }
         }
-        self.apply_weld(&merged_positions, &remap, merged)
+        self.apply_weld(&merged_positions, &remap, merged, face_of_triangle)
     }
 
     /// 顺序贪心焊接（参考实现，也是小模型/退化输入的路径）。
-    fn weld_serial(&mut self, tolerance: f64) -> WeldOutcome {
+    fn weld_serial_and_faces(
+        &mut self,
+        tolerance: f64,
+        face_of_triangle: Option<&mut Vec<usize>>,
+    ) -> WeldOutcome {
         let cell = tolerance.max(1e-12);
         let mut buckets: FxHashMap<(i64, i64, i64), Vec<u32>> = FxHashMap::default();
         let mut remap: Vec<u32> = Vec::with_capacity(self.positions.len());
@@ -224,7 +237,7 @@ impl Mesh {
                 }
             }
         }
-        self.apply_weld(&merged_positions, &remap, merged)
+        self.apply_weld(&merged_positions, &remap, merged, face_of_triangle)
     }
 
     /// 用映射表重写顶点/三角形并重算法向；`merged == 0` 时保持网格原样。
@@ -233,24 +246,38 @@ impl Mesh {
         merged_positions: &[Point3],
         remap: &[u32],
         merged: usize,
+        face_of_triangle: Option<&mut Vec<usize>>,
     ) -> WeldOutcome {
         if merged == 0 {
             return WeldOutcome::default();
         }
         self.positions = merged_positions.to_vec();
         let mut indices = Vec::with_capacity(self.indices.len());
+        let mut next_faces = face_of_triangle
+            .as_ref()
+            .map(|faces| Vec::with_capacity(faces.len()));
         let mut dropped = 0usize;
-        for triangle in &self.indices {
+        for (tri_idx, triangle) in self.indices.iter().enumerate() {
             let a = remap[triangle[0] as usize];
             let b = remap[triangle[1] as usize];
             let c = remap[triangle[2] as usize];
             if a != b && b != c && a != c {
                 indices.push([a, b, c]);
+                if let (Some(out_faces), Some(in_faces)) =
+                    (next_faces.as_mut(), face_of_triangle.as_ref())
+                {
+                    if let Some(&face) = in_faces.get(tri_idx) {
+                        out_faces.push(face);
+                    }
+                }
             } else {
                 dropped += 1;
             }
         }
         self.indices = indices;
+        if let (Some(faces), Some(out_faces)) = (face_of_triangle, next_faces) {
+            *faces = out_faces;
+        }
         self.recompute_normals();
         WeldOutcome { merged, dropped }
     }
@@ -356,6 +383,14 @@ impl VertexGrid {
 impl Mesh {
     /// 返回插入的 T 顶点次数。
     pub fn stitch_t_junctions(&mut self, tolerance: f64) -> usize {
+        self.stitch_t_junctions_with_faces(tolerance, None)
+    }
+
+    pub(crate) fn stitch_t_junctions_with_faces(
+        &mut self,
+        tolerance: f64,
+        mut face_of_triangle: Option<&mut Vec<usize>>,
+    ) -> usize {
         if tolerance <= 0.0 || self.indices.len() < 2 {
             return 0;
         }
@@ -464,9 +499,18 @@ impl Mesh {
                 break;
             }
             let mut indices = Vec::with_capacity(self.indices.len() + insertions.len());
+            let mut next_faces = face_of_triangle
+                .as_ref()
+                .map(|faces| Vec::with_capacity(faces.len() + insertions.len()));
             for (index, triangle) in self.indices.iter().enumerate() {
+                let face = face_of_triangle
+                    .as_ref()
+                    .and_then(|faces| faces.get(index).copied());
                 let Some((a, b, w)) = insertions.get(&(index as u32)) else {
                     indices.push(*triangle);
+                    if let (Some(out_faces), Some(face)) = (next_faces.as_mut(), face) {
+                        out_faces.push(face);
+                    }
                     continue;
                 };
                 let split = |first: u32, second: u32, other: u32| -> ([u32; 3], [u32; 3]) {
@@ -480,16 +524,26 @@ impl Mesh {
                         let (left, right) = split(first, second, triangle[(position + 2) % 3]);
                         indices.push(left);
                         indices.push(right);
+                        if let (Some(out_faces), Some(face)) = (next_faces.as_mut(), face) {
+                            out_faces.push(face);
+                            out_faces.push(face);
+                        }
                         found = true;
                         break;
                     }
                 }
                 if !found {
                     indices.push(*triangle);
+                    if let (Some(out_faces), Some(face)) = (next_faces.as_mut(), face) {
+                        out_faces.push(face);
+                    }
                 }
             }
             inserted += insertions.len();
             self.indices = indices;
+            if let (Some(faces), Some(out_faces)) = (face_of_triangle.as_deref_mut(), next_faces) {
+                *faces = out_faces;
+            }
         }
         inserted
     }
@@ -582,10 +636,12 @@ impl Default for TessellationOptions {
     }
 }
 
-/// 三角化结果：网格 + 统计 + 逐面状态 + 警告。
+/// 三角化结果：网格 + 逐三角形所属面索引 + 统计 + 逐面状态 + 警告。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TessellationResult {
     pub mesh: Mesh,
+    /// 与 `mesh.indices` 等长：每个三角形对应的 `Brep::faces` 下标。
+    pub face_of_triangle: Vec<usize>,
     pub stats: MeshStats,
     pub face_stats: Vec<FaceStats>,
     pub warnings: Vec<String>,
@@ -789,5 +845,45 @@ mod tests {
         assert_eq!(parallel.positions.len(), 1);
         assert!(parallel.indices.is_empty());
         assert_eq!(serial, parallel);
+    }
+
+    #[test]
+    fn weld_and_stitch_preserve_face_of_triangle_alignment() {
+        // 退化三角形被焊接剔除时，face_of_triangle 必须同步删除对应下标。
+        let mut mesh = Mesh {
+            positions: vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.0, 0.0, 0.0),
+                Point3::new(0.0, 1.0, 0.0),
+                Point3::new(0.0, 0.0, 1e-8),
+                Point3::new(1.0, 0.0, 0.0),
+            ],
+            normals: Vec::new(),
+            indices: vec![[0, 3, 4], [0, 1, 2]],
+        };
+        let mut faces = vec![7usize, 3usize];
+        let outcome = mesh.weld_with_threads_and_faces(1e-6, 1, Some(&mut faces));
+        assert_eq!(outcome.dropped, 1);
+        assert_eq!(mesh.indices.len(), 1);
+        assert_eq!(faces, vec![3usize]);
+
+        // T 型接缝二分原三角形时，两个子三角形都必须继承原面号。
+        let mut tmesh = Mesh {
+            positions: vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(2.0, 0.0, 0.0),
+                Point3::new(0.0, 2.0, 0.0),
+                Point3::new(1.0, 0.0, 0.0),
+                Point3::new(1.0, -1.0, 0.0),
+            ],
+            normals: Vec::new(),
+            indices: vec![[0, 1, 2], [0, 4, 3], [3, 4, 1]],
+        };
+        let mut tfaces = vec![5usize, 9usize, 9usize];
+        let inserted = tmesh.stitch_t_junctions_with_faces(1e-6, Some(&mut tfaces));
+        assert_eq!(inserted, 1);
+        assert_eq!(tmesh.indices.len(), tfaces.len());
+        assert_eq!(tfaces.iter().filter(|&&f| f == 5).count(), 2);
+        assert_eq!(tfaces.iter().filter(|&&f| f == 9).count(), 2);
     }
 }

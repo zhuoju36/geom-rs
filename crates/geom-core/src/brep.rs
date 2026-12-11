@@ -7,7 +7,10 @@
 //!   `edges/vertices/shells` 为空、`flags.topologyComplete=false`；
 //! - 新行（有 `topology`）：全局索引表，导入后完整填充并置 `topologyComplete=true`。
 
-use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+use serde::ser::SerializeSeq;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::error::ValidationErrors;
 use crate::math::Point3;
@@ -67,11 +70,8 @@ pub struct Trim {
     pub end: Option<Point3>,
 }
 
-/// 面：一张曲面 + 若干环。
-///
-/// M4.1 的未修剪自然域与 trim 历史**不放在本结构体**，而在 [`Brep::face_attributes`]
-/// 平行表里（语义等价于给面加可选 `naturalDomain`，但不破坏外部结构体字面量）。
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// 面：一张曲面 + 若干环 + 可选自然域与裁剪历史。
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Face {
     /// `surfaces` 表下标。
@@ -81,6 +81,25 @@ pub struct Face {
     /// 面方向是否与曲面法向相反。
     #[serde(default)]
     pub reversed: bool,
+    /// 底层曲面的未修剪域（可能来自曲面自然域，也可能由原外环包围盒推导）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub natural_domain: Option<NaturalDomain>,
+    /// 裁剪历史；未裁剪的面为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trim_history: Option<TrimHistory>,
+}
+
+impl Face {
+    /// 构造不带附加域与裁剪历史的平面/拓扑面。
+    pub fn new(surface: usize, loops: Vec<usize>, reversed: bool) -> Self {
+        Self {
+            surface,
+            loops,
+            reversed,
+            natural_domain: None,
+            trim_history: None,
+        }
+    }
 }
 
 /// 曲面自然参数域（面未修剪时的 `(u, v)` 矩形域）。
@@ -127,22 +146,15 @@ impl NaturalDomain {
 ///
 /// `original_loops` 是**裁剪前** `loops` 表下标的集合（按面原来的环顺序）；
 /// trim 会保留这些环对象，因此历史在同一个 Brep 内（含 JSON round-trip）
-/// 仍然有效。`natural_domain` 与 [`FaceAttributes::natural_domain`] 冗余保存，
-/// 便于单独消费历史。
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// 仍然有效。未修剪自然域直接保存在 [`Face::natural_domain`]。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrimHistory {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub original_loops: Vec<Vec<usize>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub natural_domain: Option<NaturalDomain>,
 }
 
-/// 面级附加属性（M4.1，加法式）：未修剪自然域 + trim 历史。
-///
-/// 为了不破坏 `geom-mesh`（并行 M3.5c 修复中）与既有 `Face` 结构体字面量，
-/// 属性放在 `Brep` 的平行表 [`Brep::face_attributes`] 里，而不是给 `Face`
-/// 增加字段；语义等价于「面增加可选 `naturalDomain`」。
+/// 面级附加属性视图（便于整体读写 [`Face::natural_domain`] 与 [`Face::trim_history`]）。
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FaceAttributes {
@@ -154,22 +166,30 @@ pub struct FaceAttributes {
     pub trim_history: Option<TrimHistory>,
 }
 
-/// 曲线级附加属性（R7，加法式）：类型化曲线**原始参数域**。
-///
-/// R3 的类型化曲线只保留类型自然参数化（line `[0,1]`、arc 角度、polyline
-/// `[0,1]`），丢掉了源 NURBS 的结点域。3dm 契约用可选 `sourceDomain` 把这份
-/// 信息带回来；为不破坏 `Curve` 各变体的结构体字面量，属性放进 `Brep` 的平行表
-/// [`Brep::curve_attributes`]，与 [`FaceAttributes`] 同一种加法式设计。
+/// v1 历史 JSON 迁移用中间结构（v2 直接把 `naturalDomain`/`trimHistory` 内聚在 `Face` 上）。
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CurveAttributes {
-    /// 源曲线参数域（typed 曲线的 NURBS 原始域）；`None` 表示未记录。
-    ///
-    /// 只有类型化曲线需要它：NURBS 曲线的参数域由结点向量本身给出。
-    /// 回写 3dm 时作为 `sourceDomain` 输出；无法在类型自然域中表达时由消费方
-    /// 明确 warning，而不是伪造一个域。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source_domain: Option<[f64; 2]>,
+struct LegacyFaceAttributes {
+    #[serde(default)]
+    natural_domain: Option<NaturalDomain>,
+    #[serde(default)]
+    trim_history: Option<LegacyTrimHistory>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LegacyTrimHistory {
+    #[serde(default)]
+    original_loops: Vec<Vec<usize>>,
+    #[serde(default)]
+    natural_domain: Option<NaturalDomain>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LegacyCurveAttributes {
+    #[serde(default)]
+    source_domain: Option<[f64; 2]>,
 }
 
 /// 边：一条 3D 曲线 + 可选起止顶点。
@@ -274,34 +294,178 @@ pub struct BrepCounts {
 }
 
 /// 中性 B-Rep。
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Brep {
     pub surfaces: Vec<crate::surface::Surface>,
     pub curves: Vec<crate::curve::Curve>,
     pub trims: Vec<Trim>,
     pub loops: Vec<Loop>,
     pub faces: Vec<Face>,
-    #[serde(default)]
     pub edges: Vec<Edge>,
-    #[serde(default)]
     pub vertices: Vec<Vertex>,
     /// 壳表；没有 `topology` 的旧 3dm 行为空（空表不序列化，保持旧 JSON 不变）。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shells: Vec<Shell>,
-    /// 面级附加属性表，与 `faces` 平行（长度为空表示所有面都没有附加属性）。
-    ///
-    /// 空表不序列化，保证 M0/M1/M4.0 的旧 JSON 完全不变。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub face_attributes: Vec<FaceAttributes>,
-    /// 曲线级附加属性表，与 `curves` 平行（R7；空表不序列化）。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub curve_attributes: Vec<CurveAttributes>,
+    /// 稀疏曲线源参数域映射（`curve_index -> sourceDomain`），序列化时内联到 `curves[i].sourceDomain`。
+    pub curve_source_domains: BTreeMap<usize, [f64; 2]>,
     /// 全局建模容差。
-    #[serde(default = "default_tolerance")]
     pub tolerance: f64,
-    #[serde(default)]
     pub flags: BrepFlags,
+}
+
+struct CurvesOut<'a> {
+    curves: &'a [crate::curve::Curve],
+    source_domains: &'a BTreeMap<usize, [f64; 2]>,
+}
+
+impl Serialize for CurvesOut<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut seq = serializer.serialize_seq(Some(self.curves.len()))?;
+        for (index, curve) in self.curves.iter().enumerate() {
+            if let Some(domain) = self.source_domains.get(&index) {
+                let mut value = serde_json::to_value(curve).map_err(serde::ser::Error::custom)?;
+                if let Some(map) = value.as_object_mut() {
+                    map.insert(
+                        "sourceDomain".to_string(),
+                        serde_json::json!([domain[0], domain[1]]),
+                    );
+                }
+                seq.serialize_element(&value)?;
+            } else {
+                seq.serialize_element(curve)?;
+            }
+        }
+        seq.end()
+    }
+}
+
+impl Serialize for Brep {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct BrepOut<'a> {
+            surfaces: &'a [crate::surface::Surface],
+            curves: CurvesOut<'a>,
+            trims: &'a [Trim],
+            loops: &'a [Loop],
+            faces: &'a [Face],
+            edges: &'a [Edge],
+            vertices: &'a [Vertex],
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            shells: &'a Vec<Shell>,
+            tolerance: f64,
+            flags: BrepFlags,
+        }
+
+        BrepOut {
+            surfaces: &self.surfaces,
+            curves: CurvesOut {
+                curves: &self.curves,
+                source_domains: &self.curve_source_domains,
+            },
+            trims: &self.trims,
+            loops: &self.loops,
+            faces: &self.faces,
+            edges: &self.edges,
+            vertices: &self.vertices,
+            shells: &self.shells,
+            tolerance: self.tolerance,
+            flags: self.flags,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Brep {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct BrepIn {
+            surfaces: Vec<crate::surface::Surface>,
+            curves: Vec<serde_json::Value>,
+            trims: Vec<Trim>,
+            loops: Vec<Loop>,
+            faces: Vec<Face>,
+            #[serde(default)]
+            edges: Vec<Edge>,
+            #[serde(default)]
+            vertices: Vec<Vertex>,
+            #[serde(default)]
+            shells: Vec<Shell>,
+            /// v1 历史平行表兼容读取。
+            #[serde(default)]
+            face_attributes: Vec<LegacyFaceAttributes>,
+            /// v1 历史平行表兼容读取。
+            #[serde(default)]
+            curve_attributes: Vec<LegacyCurveAttributes>,
+            #[serde(default = "default_tolerance")]
+            tolerance: f64,
+            #[serde(default)]
+            flags: BrepFlags,
+        }
+
+        let input = BrepIn::deserialize(deserializer)?;
+        let mut curves = Vec::with_capacity(input.curves.len());
+        let mut curve_source_domains = BTreeMap::new();
+        for (index, mut item) in input.curves.into_iter().enumerate() {
+            if let Some(map) = item.as_object_mut() {
+                if let Some(domain_val) = map.remove("sourceDomain") {
+                    if !domain_val.is_null() {
+                        let domain: [f64; 2] =
+                            serde_json::from_value(domain_val).map_err(serde::de::Error::custom)?;
+                        curve_source_domains.insert(index, domain);
+                    }
+                }
+            }
+            let curve: crate::curve::Curve =
+                serde_json::from_value(item).map_err(serde::de::Error::custom)?;
+            curves.push(curve);
+        }
+
+        let mut faces = input.faces;
+        for (index, legacy) in input.face_attributes.into_iter().enumerate() {
+            let Some(face) = faces.get_mut(index) else {
+                break;
+            };
+            if face.natural_domain.is_none() {
+                face.natural_domain = legacy.natural_domain.or_else(|| {
+                    legacy
+                        .trim_history
+                        .as_ref()
+                        .and_then(|history| history.natural_domain)
+                });
+            }
+            if face.trim_history.is_none() {
+                if let Some(history) = legacy.trim_history {
+                    if !history.original_loops.is_empty() {
+                        face.trim_history = Some(TrimHistory {
+                            original_loops: history.original_loops,
+                        });
+                    }
+                }
+            }
+        }
+        for (index, legacy) in input.curve_attributes.into_iter().enumerate() {
+            if index < curves.len() {
+                if let Some(domain) = legacy.source_domain {
+                    curve_source_domains.entry(index).or_insert(domain);
+                }
+            }
+        }
+
+        Ok(Self {
+            surfaces: input.surfaces,
+            curves,
+            trims: input.trims,
+            loops: input.loops,
+            faces,
+            edges: input.edges,
+            vertices: input.vertices,
+            shells: input.shells,
+            curve_source_domains,
+            tolerance: input.tolerance,
+            flags: input.flags,
+        })
+    }
 }
 
 impl Default for Brep {
@@ -315,8 +479,7 @@ impl Default for Brep {
             edges: Vec::new(),
             vertices: Vec::new(),
             shells: Vec::new(),
-            face_attributes: Vec::new(),
-            curve_attributes: Vec::new(),
+            curve_source_domains: BTreeMap::new(),
             tolerance: default_tolerance(),
             flags: BrepFlags::default(),
         }
@@ -348,62 +511,42 @@ impl Brep {
         crate::validate::validate_brep(self)
     }
 
-    /// 取面级附加属性；表为空或索引越界时返回 `None`。
-    pub fn face_attributes(&self, face: usize) -> Option<&FaceAttributes> {
-        self.face_attributes.get(face)
+    /// 取面级附加属性视图；索引越界时返回 `None`。
+    pub fn face_attributes(&self, face: usize) -> Option<FaceAttributes> {
+        let face = self.faces.get(face)?;
+        Some(FaceAttributes {
+            natural_domain: face.natural_domain,
+            trim_history: face.trim_history.clone(),
+        })
     }
 
     /// 取面的未修剪自然域（没有记录时返回 `None`，由调用方推导）。
     pub fn face_natural_domain(&self, face: usize) -> Option<NaturalDomain> {
-        self.face_attributes(face)
-            .and_then(|attributes| attributes.natural_domain)
+        self.faces.get(face)?.natural_domain
     }
 
-    /// 把平行表补齐到 `faces.len()`（只增不减；删除面时应由调用方同步收缩）。
-    pub fn ensure_face_attributes(&mut self) {
-        if self.face_attributes.len() < self.faces.len() {
-            self.face_attributes
-                .resize(self.faces.len(), FaceAttributes::default());
-        }
-    }
-
-    /// 写入面级附加属性；必要时先补齐平行表。面索引越界时返回 `false`。
+    /// 写入面级附加属性；面索引越界时返回 `false`。
     pub fn set_face_attributes(&mut self, face: usize, attributes: FaceAttributes) -> bool {
-        if face >= self.faces.len() {
+        let Some(target) = self.faces.get_mut(face) else {
             return false;
-        }
-        self.ensure_face_attributes();
-        self.face_attributes[face] = attributes;
+        };
+        target.natural_domain = attributes.natural_domain;
+        target.trim_history = attributes.trim_history;
         true
     }
 
-    /// 取曲线级附加属性；表为空或索引越界时返回 `None`。
-    pub fn curve_attributes(&self, curve: usize) -> Option<&CurveAttributes> {
-        self.curve_attributes.get(curve)
+    /// 写入面的未修剪自然域；面索引越界时返回 `false`。
+    pub fn set_face_natural_domain(&mut self, face: usize, domain: NaturalDomain) -> bool {
+        let Some(target) = self.faces.get_mut(face) else {
+            return false;
+        };
+        target.natural_domain = Some(domain);
+        true
     }
 
     /// 取类型化曲线的源参数域（未记录时返回 `None`）。
     pub fn curve_source_domain(&self, curve: usize) -> Option<[f64; 2]> {
-        self.curve_attributes(curve)
-            .and_then(|attributes| attributes.source_domain)
-    }
-
-    /// 把曲线平行表补齐到 `curves.len()`（只增不减）。
-    pub fn ensure_curve_attributes(&mut self) {
-        if self.curve_attributes.len() < self.curves.len() {
-            self.curve_attributes
-                .resize(self.curves.len(), CurveAttributes::default());
-        }
-    }
-
-    /// 写入曲线级附加属性；必要时先补齐平行表。曲线索引越界时返回 `false`。
-    pub fn set_curve_attributes(&mut self, curve: usize, attributes: CurveAttributes) -> bool {
-        if curve >= self.curves.len() {
-            return false;
-        }
-        self.ensure_curve_attributes();
-        self.curve_attributes[curve] = attributes;
-        true
+        self.curve_source_domains.get(&curve).copied()
     }
 
     /// 记录类型化曲线的源参数域；曲线索引越界或域非法时返回 `false`。
@@ -414,9 +557,22 @@ impl Brep {
         if curve >= self.curves.len() {
             return false;
         }
-        self.ensure_curve_attributes();
-        self.curve_attributes[curve].source_domain = Some(domain);
+        self.curve_source_domains.insert(curve, domain);
         true
+    }
+
+    /// 清除曲线的源参数域记录。
+    pub fn clear_curve_source_domain(&mut self, curve: usize) {
+        self.curve_source_domains.remove(&curve);
+    }
+
+    /// 从另一个 Brep 复制指定曲线的源参数域记录（若存在）。
+    pub fn copy_curve_source_domain(&mut self, dst: usize, src_brep: &Brep, src: usize) {
+        if let Some(domain) = src_brep.curve_source_domain(src) {
+            if dst < self.curves.len() {
+                self.curve_source_domains.insert(dst, domain);
+            }
+        }
     }
 
     /// 取 trim 的 3D 起点。
@@ -512,28 +668,53 @@ mod tests {
     }
 
     #[test]
-    fn face_attributes_are_skipped_when_absent() {
+    fn face_attributes_are_skipped_when_absent_and_v1_migrates() {
         let brep = Brep::default();
         let value = serde_json::to_value(&brep).unwrap();
         assert!(
             value.get("faceAttributes").is_none(),
-            "空追加属性表不应出现在旧 JSON 里：{value}"
+            "v2 不应再输出平行表 faceAttributes：{value}"
+        );
+        assert!(
+            value.get("curveAttributes").is_none(),
+            "v2 不应再输出平行表 curveAttributes：{value}"
         );
 
-        // 旧 JSON（没有 faceAttributes）仍可解析。
         let parsed: Brep = serde_json::from_value(value).unwrap();
-        assert!(parsed.face_attributes.is_empty());
         assert_eq!(parsed.face_natural_domain(0), None);
+
+        // v1 历史 JSON 仍能迁移读取到 Face / curve_source_domains。
+        let legacy = serde_json::json!({
+            "surfaces": [],
+            "curves": [{ "kind": "line", "start": [0.0, 0.0, 0.0], "end": [1.0, 0.0, 0.0] }],
+            "trims": [],
+            "loops": [],
+            "faces": [{ "surface": 0, "loops": [3], "reversed": false }],
+            "faceAttributes": [{
+                "naturalDomain": { "u": [0.0, 4.0], "v": [0.0, 3.0] },
+                "trimHistory": { "originalLoops": [[3]], "naturalDomain": { "u": [0.0, 4.0], "v": [0.0, 3.0] } }
+            }],
+            "curveAttributes": [{ "sourceDomain": [2.0, 5.0] }]
+        });
+        let migrated: Brep = serde_json::from_value(legacy).unwrap();
+        assert_eq!(
+            migrated.face_natural_domain(0),
+            Some(NaturalDomain::new([0.0, 4.0], [0.0, 3.0]))
+        );
+        assert_eq!(
+            migrated.faces[0]
+                .trim_history
+                .as_ref()
+                .map(|h| h.original_loops.clone()),
+            Some(vec![vec![3]])
+        );
+        assert_eq!(migrated.curve_source_domain(0), Some([2.0, 5.0]));
     }
 
     #[test]
-    fn face_attributes_serialize_camel_case_domain_and_history() {
+    fn face_attributes_serialize_inline_camel_case_domain_and_history() {
         let mut brep = Brep::default();
-        brep.faces.push(Face {
-            surface: 0,
-            loops: vec![3],
-            reversed: false,
-        });
+        brep.faces.push(Face::new(0, vec![3], false));
         let domain = NaturalDomain::new([0.0, 4.0], [0.0, 3.0]);
         assert!(brep.set_face_attributes(
             0,
@@ -541,29 +722,25 @@ mod tests {
                 natural_domain: Some(domain),
                 trim_history: Some(TrimHistory {
                     original_loops: vec![vec![3]],
-                    natural_domain: Some(domain),
                 }),
             }
         ));
         assert_eq!(brep.face_natural_domain(0), Some(domain));
 
         let value = serde_json::to_value(&brep).unwrap();
-        let attributes = &value["faceAttributes"][0];
+        assert!(value.get("faceAttributes").is_none());
+        let face_json = &value["faces"][0];
         assert_eq!(
-            attributes["naturalDomain"]["u"],
+            face_json["naturalDomain"]["u"],
             serde_json::json!([0.0, 4.0])
         );
         assert_eq!(
-            attributes["naturalDomain"]["v"],
+            face_json["naturalDomain"]["v"],
             serde_json::json!([0.0, 3.0])
         );
         assert_eq!(
-            attributes["trimHistory"]["originalLoops"],
+            face_json["trimHistory"]["originalLoops"],
             serde_json::json!([[3]])
-        );
-        assert_eq!(
-            attributes["trimHistory"]["naturalDomain"]["u"],
-            serde_json::json!([0.0, 4.0])
         );
 
         let parsed: Brep = serde_json::from_value(value).unwrap();
@@ -571,7 +748,7 @@ mod tests {
     }
 
     #[test]
-    fn curve_attributes_are_skipped_when_absent_and_roundtrip() {
+    fn curve_source_domains_serialize_inline_and_roundtrip() {
         let mut brep = Brep::default();
         brep.curves
             .push(crate::curve::Curve::Line(crate::curve::LineCurve {
@@ -579,9 +756,9 @@ mod tests {
                 start: Point3::ORIGIN,
                 end: Point3::new(1.0, 0.0, 0.0),
             }));
-        // 空表不落盘（旧 JSON 不变）。
         let value = serde_json::to_value(&brep).unwrap();
         assert!(value.get("curveAttributes").is_none());
+        assert!(value["curves"][0].get("sourceDomain").is_none());
         assert_eq!(brep.curve_source_domain(0), None);
 
         assert!(brep.set_curve_source_domain(0, [2.0, 5.0]));
@@ -592,8 +769,9 @@ mod tests {
         assert_eq!(brep.curve_source_domain(0), Some([2.0, 5.0]));
 
         let value = serde_json::to_value(&brep).unwrap();
+        assert!(value.get("curveAttributes").is_none());
         assert_eq!(
-            value["curveAttributes"][0]["sourceDomain"],
+            value["curves"][0]["sourceDomain"],
             serde_json::json!([2.0, 5.0])
         );
         let parsed: Brep = serde_json::from_value(value).unwrap();
@@ -621,15 +799,10 @@ mod tests {
     }
 
     #[test]
-    fn curve_attributes_accessors_ensure_set_and_line_edge() {
+    fn curve_source_domain_accessors_and_line_edge() {
         let mut brep = Brep::default();
-        assert_eq!(brep.curve_attributes(0), None);
-        assert!(!brep.set_curve_attributes(
-            0,
-            CurveAttributes {
-                source_domain: Some([0.0, 1.0]),
-            },
-        ));
+        assert_eq!(brep.curve_source_domain(0), None);
+        assert!(!brep.set_curve_source_domain(0, [0.0, 1.0]));
 
         let edge_curve = line_edge(Point3::ORIGIN, Point3::new(3.0, 4.0, 0.0));
         assert!(!edge_curve.reversed);
@@ -641,19 +814,11 @@ mod tests {
             Point3::new(3.0, 0.0, 0.0),
         )));
 
-        brep.ensure_curve_attributes();
-        assert_eq!(brep.curve_attributes.len(), 2);
-        assert_eq!(brep.curve_attributes(0), Some(&CurveAttributes::default()));
-        assert_eq!(brep.curve_attributes(2), None);
-
-        assert!(brep.set_curve_attributes(
-            1,
-            CurveAttributes {
-                source_domain: Some([10.0, 20.0]),
-            },
-        ));
+        assert!(brep.set_curve_source_domain(1, [10.0, 20.0]));
         assert_eq!(brep.curve_source_domain(0), None);
         assert_eq!(brep.curve_source_domain(1), Some([10.0, 20.0]));
-        assert!(!brep.set_curve_attributes(2, CurveAttributes::default()));
+        assert!(!brep.set_curve_source_domain(2, [0.0, 1.0]));
+        brep.clear_curve_source_domain(1);
+        assert_eq!(brep.curve_source_domain(1), None);
     }
 }

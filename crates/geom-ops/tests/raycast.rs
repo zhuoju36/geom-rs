@@ -297,11 +297,8 @@ fn skipped_face_does_not_shift_face_ids() {
     let mut brep = unit_box();
     let broken = brep.faces.len();
     // surface 索引越界的面：两条路径都无法构建几何，必须被跳过。
-    brep.faces.push(Face {
-        surface: brep.surfaces.len(),
-        loops: Vec::new(),
-        reversed: false,
-    });
+    brep.faces
+        .push(Face::new(brep.surfaces.len(), Vec::new(), false));
     let scene = RaycastScene::new(&brep);
     assert_eq!(scene.skipped_faces(), &[broken]);
     let hit = scene

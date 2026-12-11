@@ -56,11 +56,8 @@ fn add_face(
             trims: trim_indices,
         });
     }
-    brep.faces.push(Face {
-        surface: surface_index,
-        loops: loop_indices,
-        reversed,
-    });
+    brep.faces
+        .push(Face::new(surface_index, loop_indices, reversed));
 }
 
 fn rectangle(umin: f64, umax: f64, vmin: f64, vmax: f64, clockwise: bool) -> Vec<(f64, f64)> {
@@ -524,11 +521,7 @@ fn skipped_face_sets_incomplete_and_preserves_valid_faces() {
         Vec::new(),
     );
     // 追加一张缺少外环的非法面：必须被跳过，但不影响第一张面。
-    brep.faces.push(Face {
-        surface: 0,
-        loops: Vec::new(),
-        reversed: false,
-    });
+    brep.faces.push(Face::new(0, Vec::new(), false));
 
     let result = tessellate(&brep, options(0.01));
     assert!(!result.is_complete());

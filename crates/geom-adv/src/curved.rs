@@ -18,7 +18,7 @@ use geom_core::codes;
 use std::collections::HashMap;
 
 use geom_core::brep::{
-    Brep, BrepFlags, Edge, Face, FaceAttributes, Loop, LoopKind, NaturalDomain, Shell, Trim, Vertex,
+    Brep, BrepFlags, Edge, Face, Loop, LoopKind, NaturalDomain, Shell, Trim, Vertex,
 };
 use geom_core::curve::{ArcCurve, Curve, LineCurve};
 use geom_core::math::{Point3, Vec3};
@@ -296,7 +296,6 @@ pub(crate) struct CurvedSolidBuilder {
     trims: Vec<Trim>,
     loops: Vec<Loop>,
     faces: Vec<Face>,
-    attributes: Vec<FaceAttributes>,
     uses: Vec<Vec<(usize, usize)>>,
 }
 
@@ -314,7 +313,6 @@ impl CurvedSolidBuilder {
             trims: Vec::new(),
             loops: Vec::new(),
             faces: Vec::new(),
-            attributes: Vec::new(),
             uses: Vec::new(),
         }
     }
@@ -529,8 +527,6 @@ impl CurvedSolidBuilder {
             surface: surface_index,
             loops: loop_indices,
             reversed,
-        });
-        self.attributes.push(FaceAttributes {
             natural_domain: natural_domain.or_else(|| self.natural_domain(&surface, &all_segments)),
             trim_history: None,
         });
@@ -680,7 +676,6 @@ impl CurvedSolidBuilder {
                 domain: None,
             })
             .collect();
-        brep.face_attributes = self.attributes;
         brep.shells.push(Shell {
             faces: (0..face_count).collect(),
             closed,

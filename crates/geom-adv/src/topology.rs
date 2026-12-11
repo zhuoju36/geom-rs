@@ -758,11 +758,7 @@ mod tests {
     #[test]
     fn duplicate_face_is_non_manifold() {
         let mut brep = unit_box_brep();
-        let duplicate = Face {
-            surface: brep.faces[0].surface,
-            loops: brep.faces[0].loops.clone(),
-            reversed: false,
-        };
+        let duplicate = Face::new(brep.faces[0].surface, brep.faces[0].loops.clone(), false);
         brep.faces.push(duplicate);
         assert_eq!(
             error_code(PlanarInput::extract(&brep)),

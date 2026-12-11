@@ -116,6 +116,10 @@ fn assert_same_geometry(label: &str, serial: &TessellationResult, parallel: &Tes
         serial.face_stats, parallel.face_stats,
         "{label}：逐面统计不一致"
     );
+    assert_eq!(
+        serial.face_of_triangle, parallel.face_of_triangle,
+        "{label}：三角形面归属与串行不一致"
+    );
     // 警告内容应是同一组（面级并行后逐面警告的拼接顺序可能不同：串行全局
     // 队列跨面交错，并行按 face 顺序收集；这里只要求集合一致，不改语义）。
     let mut serial_warnings = serial.warnings.clone();

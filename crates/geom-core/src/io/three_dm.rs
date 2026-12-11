@@ -280,15 +280,8 @@ fn import_faces_only(line: &ThreeDmLine) -> Result<ImportedBrep, ThreeDmError> {
             });
         }
 
-        brep.faces.push(Face {
-            surface: surface_index,
-            loops: loop_indices,
-            reversed,
-        });
-    }
-
-    if !brep.curve_attributes.is_empty() {
-        brep.ensure_curve_attributes();
+        brep.faces
+            .push(Face::new(surface_index, loop_indices, reversed));
     }
 
     Ok(ImportedBrep {
@@ -487,7 +480,7 @@ fn import_topology(topology: &Value, warnings: &[String]) -> Result<ImportedBrep
     }
     if typed_source_mismatch > 0 {
         warnings.push(format!(
-            "有 {typed_source_mismatch} 条类型化曲线的源参数域与类型自然域不同：             中性层按类型自然域求值、并在 curveAttributes.sourceDomain 记录源域，             3dm 回写保留 sourceDomain"
+            "有 {typed_source_mismatch} 条类型化曲线的源参数域与类型自然域不同：             中性层按类型自然域求值、并在曲线 sourceDomain 记录源域，             3dm 回写保留 sourceDomain"
         ));
     }
     // edge.domain 切到与曲线一致的参数域（NURBS → typed 时换成 typedDomain）。
@@ -645,11 +638,8 @@ fn import_topology(topology: &Value, warnings: &[String]) -> Result<ImportedBrep
             }
         }
         let reversed = parse_orientation(&value.orientation, &format!("{path}.orientation"))?;
-        brep.faces.push(Face {
-            surface: value.surface,
-            loops: value.loops.clone(),
-            reversed,
-        });
+        brep.faces
+            .push(Face::new(value.surface, value.loops.clone(), reversed));
     }
 
     for (index, value) in dto.shells.iter().enumerate() {
@@ -677,10 +667,6 @@ fn import_topology(topology: &Value, warnings: &[String]) -> Result<ImportedBrep
         brep.flags.closed = flags.closed.unwrap_or(false);
         brep.flags.periodic_u = flags.periodic_u;
         brep.flags.periodic_v = flags.periodic_v;
-    }
-
-    if !brep.curve_attributes.is_empty() {
-        brep.ensure_curve_attributes();
     }
 
     Ok(ImportedBrep {
@@ -2375,7 +2361,7 @@ fn typed_ellipse_to_value(
 
 /// 曲线 → 3dm JSON。
 ///
-/// `source_domain` 是曲线级附加属性（[`crate::brep::CurveAttributes`]）里的
+/// `source_domain` 是曲线源参数域表（[`crate::brep::Brep::curve_source_domains`]）里的
 /// 类型化曲线原始域；NURBS 由结点向量本身表达，忽略该参数。
 fn curve_to_value(curve: &Curve, dimension: usize, path: &str) -> Result<Value, ThreeDmError> {
     curve_to_value_with_source(curve, None, dimension, path)

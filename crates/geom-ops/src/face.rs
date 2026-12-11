@@ -19,7 +19,7 @@
 use std::collections::HashMap;
 
 use geom_core::brep::{
-    Brep, Face, FaceAttributes, Loop, LoopKind, NaturalDomain, Shell, Trim, TrimHistory, Vertex,
+    Brep, Face, Loop, LoopKind, NaturalDomain, Shell, Trim, TrimHistory, Vertex,
 };
 use geom_core::curve::{ArcCurve, Curve, PolylineCurve};
 use geom_core::math::{Point3, Vec3};
@@ -346,9 +346,7 @@ fn record_face_attributes(
     natural_domain: NaturalDomain,
     history: Option<Vec<Vec<usize>>>,
 ) {
-    brep.ensure_face_attributes();
-    let existing = brep.face_attributes[face_index].clone();
-    let previous_history = existing.trim_history.clone();
+    let previous_history = brep.faces[face_index].trim_history.clone();
     let original_loops = match (&previous_history, history) {
         (Some(previous), _) if !previous.original_loops.is_empty() => {
             previous.original_loops.clone()
@@ -356,21 +354,13 @@ fn record_face_attributes(
         (_, Some(loops)) => loops,
         _ => Vec::new(),
     };
-    brep.face_attributes[face_index] = FaceAttributes {
-        natural_domain: Some(natural_domain),
-        trim_history: Some(TrimHistory {
-            original_loops,
-            natural_domain: Some(natural_domain),
-        }),
-    };
+    brep.faces[face_index].natural_domain = Some(natural_domain);
+    brep.faces[face_index].trim_history = Some(TrimHistory { original_loops });
 }
 
 fn set_natural_domain(brep: &mut Brep, face_index: usize, domain: NaturalDomain) {
-    brep.ensure_face_attributes();
-    let mut attributes = brep.face_attributes[face_index].clone();
-    attributes.natural_domain = Some(domain);
-    attributes.trim_history = None;
-    brep.face_attributes[face_index] = attributes;
+    brep.faces[face_index].natural_domain = Some(domain);
+    brep.faces[face_index].trim_history = None;
 }
 
 /* ───────────────────────── 2D 切割 ───────────────────────── */
@@ -963,11 +953,8 @@ fn build_face(
         )?);
     }
     let face_index = brep.faces.len();
-    brep.faces.push(Face {
-        surface: surface_index,
-        loops,
-        reversed: surface_reversed,
-    });
+    brep.faces
+        .push(Face::new(surface_index, loops, surface_reversed));
     Ok(face_index)
 }
 
@@ -1163,22 +1150,19 @@ pub fn untrim_face(brep: &Brep, face_index: usize, tolerance: f64) -> OpsResult<
     let chord_tolerance = (tolerance * 1e-3).max(1e-6);
     let area_before = face_area(brep, face_index, tolerance)?;
     let natural = face_natural_domain(brep, face_index, chord_tolerance)?;
-    let history_outer = brep
-        .face_attributes(face_index)
-        .and_then(|attributes| attributes.trim_history.as_ref())
-        .and_then(|history| {
-            history
-                .original_loops
-                .iter()
-                .flatten()
-                .copied()
-                .find(|loop_index| {
-                    brep.loops
-                        .get(*loop_index)
-                        .map(|loop_| loop_.kind == LoopKind::Outer)
-                        .unwrap_or(false)
-                })
-        });
+    let history_outer = face.trim_history.as_ref().and_then(|history| {
+        history
+            .original_loops
+            .iter()
+            .flatten()
+            .copied()
+            .find(|loop_index| {
+                brep.loops
+                    .get(*loop_index)
+                    .map(|loop_| loop_.kind == LoopKind::Outer)
+                    .unwrap_or(false)
+            })
+    });
 
     let surface_index = face.surface;
     let reversed = face.reversed;
@@ -1325,15 +1309,10 @@ pub fn split_face(
     brep.faces[face_index] = face_a_object;
     let face_b_result = brep.faces.len();
     brep.faces.push(face_b_object);
-    brep.ensure_face_attributes();
-    brep.face_attributes[face_index] = FaceAttributes {
-        natural_domain: Some(domain_left),
-        trim_history: None,
-    };
-    brep.face_attributes[face_b_result] = FaceAttributes {
-        natural_domain: Some(domain_right),
-        trim_history: None,
-    };
+    brep.faces[face_index].natural_domain = Some(domain_left);
+    brep.faces[face_index].trim_history = None;
+    brep.faces[face_b_result].natural_domain = Some(domain_right);
+    brep.faces[face_b_result].trim_history = None;
     synchronize_face_edit_topology(&mut brep);
     validate_result(&brep, "split")?;
     Ok(SplitReport {
@@ -1561,13 +1540,6 @@ fn remove_face(brep: &mut Brep, index: usize) -> OpsResult<()> {
         ));
     }
     brep.faces.remove(index);
-    if !brep.face_attributes.is_empty() {
-        if index < brep.face_attributes.len() {
-            brep.face_attributes.remove(index);
-        }
-        brep.face_attributes
-            .resize(brep.faces.len(), FaceAttributes::default());
-    }
     for shell in &mut brep.shells {
         shell.faces.retain(|face| *face != index);
         for face in &mut shell.faces {
@@ -1641,6 +1613,7 @@ fn extract_face(brep: &Brep, face_index: usize) -> OpsResult<Brep> {
             .ok_or_else(|| OpsError::new("curve.index", format!("曲线索引 {index} 越界")))?;
         let mapped = extracted.curves.len();
         extracted.curves.push(curve);
+        extracted.copy_curve_source_domain(mapped, brep, index);
         map.insert(index, mapped);
         Ok(mapped)
     };
@@ -1753,18 +1726,10 @@ fn extract_face(brep: &Brep, face_index: usize) -> OpsResult<Brep> {
         surface: 0,
         loops: (0..loops.len()).collect(),
         reversed: face.reversed,
+        natural_domain: face.natural_domain,
+        trim_history: None,
     });
     extracted.loops = loops;
-    let natural = brep
-        .face_attributes(face_index)
-        .and_then(|attributes| attributes.natural_domain);
-    if let Some(domain) = natural {
-        extracted.ensure_face_attributes();
-        extracted.face_attributes[0] = FaceAttributes {
-            natural_domain: Some(domain),
-            trim_history: None,
-        };
-    }
     extracted.shells.push(Shell {
         faces: vec![0],
         closed: false,
@@ -1931,12 +1896,9 @@ pub fn add_hole(
     });
     brep.faces[face_index].loops.push(inner_loop);
     // 加孔只补自然域，不清 trim 历史：带孔面仍可用历史外环 untrim（随后丢掉孔）。
-    brep.ensure_face_attributes();
-    let mut attributes = brep.face_attributes[face_index].clone();
-    if attributes.natural_domain.is_none() {
-        attributes.natural_domain = Some(natural);
+    if brep.faces[face_index].natural_domain.is_none() {
+        brep.faces[face_index].natural_domain = Some(natural);
     }
-    brep.face_attributes[face_index] = attributes;
     synchronize_face_edit_topology(&mut brep);
     validate_result(&brep, "hole")?;
     Ok(brep)

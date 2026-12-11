@@ -132,20 +132,19 @@ pub fn planar_face_from_polygon(points: &[Point3], tolerance: f64) -> OpsResult<
         chord_tolerance,
         tolerance,
     )?;
-    let face_index = brep.faces.len();
-    brep.faces.push(Face {
-        surface: surface_index,
-        loops: vec![loop_index],
-        reversed: false,
-    });
     let domain = natural_domain_from_polygon(&profile.uv).ok_or_else(|| {
         OpsError::new(
             "polygon.domain",
             "多边形投影到参数域后包围盒退化，无法确定自然域",
         )
     })?;
-    brep.ensure_face_attributes();
-    brep.face_attributes[face_index].natural_domain = Some(domain);
+    brep.faces.push(Face {
+        surface: surface_index,
+        loops: vec![loop_index],
+        reversed: false,
+        natural_domain: Some(domain),
+        trim_history: None,
+    });
     brep.validate().map_err(|errors| {
         OpsError::new(
             "polygon.topology",

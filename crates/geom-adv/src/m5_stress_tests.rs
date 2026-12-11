@@ -823,7 +823,6 @@ fn remove_face_complete(brep: &mut Brep, face_index: usize) {
         });
     }
     let mut faces = Vec::new();
-    let mut attributes = Vec::new();
     for (index, other) in brep.faces.iter().enumerate() {
         if index == face_index {
             continue;
@@ -836,15 +835,13 @@ fn remove_face_complete(brep: &mut Brep, face_index: usize) {
                 .map(|loop_index| loop_map[*loop_index])
                 .collect(),
             reversed: other.reversed,
+            natural_domain: other.natural_domain,
+            trim_history: None,
         });
-        let mut attribute = brep.face_attributes.get(index).cloned().unwrap_or_default();
-        attribute.trim_history = None;
-        attributes.push(attribute);
     }
     brep.trims = trims;
     brep.loops = loops;
     brep.faces = faces;
-    brep.face_attributes = attributes;
     brep.shells.clear();
     brep.flags.closed = false;
     brep.flags.solid = false;

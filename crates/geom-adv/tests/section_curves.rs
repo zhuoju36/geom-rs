@@ -12,7 +12,7 @@ use geom_adv::{
     intersection_curved, section_curves, CurvedBooleanOptions, PlanarSolid, SectionCurvesOptions,
 };
 use geom_core::brep::{
-    Brep, BrepFlags, Edge, Face, FaceAttributes, Loop, LoopKind, NaturalDomain, Shell, Trim, Vertex,
+    Brep, BrepFlags, Edge, Face, Loop, LoopKind, NaturalDomain, Shell, Trim, Vertex,
 };
 use geom_core::curve::{ArcCurve, Curve};
 use geom_core::math::{Point3, Vec3};
@@ -62,7 +62,6 @@ fn sphere_slices_brep(center: Point3, radius: f64) -> Brep {
     let mut trims: Vec<Trim> = Vec::new();
     let mut loops: Vec<Loop> = Vec::new();
     let mut faces: Vec<Face> = Vec::new();
-    let mut attributes: Vec<FaceAttributes> = Vec::new();
     for slice in 0..4 {
         // 右边界：经线 slice+1，南极 → 北极（正向用）。
         let right = trims.len();
@@ -90,13 +89,11 @@ fn sphere_slices_brep(center: Point3, radius: f64) -> Brep {
             kind: LoopKind::Outer,
             trims: vec![right, left],
         });
+        let u_left = meridian_angle(slice);
         faces.push(Face {
             surface: 0,
             loops: vec![loops.len() - 1],
             reversed: false,
-        });
-        let u_left = meridian_angle(slice);
-        attributes.push(FaceAttributes {
             natural_domain: Some(NaturalDomain::new(
                 [u_left, u_left + FRAC_PI_2],
                 [-FRAC_PI_2, FRAC_PI_2],
@@ -125,8 +122,6 @@ fn sphere_slices_brep(center: Point3, radius: f64) -> Brep {
             faces: (0..4).collect(),
             closed: true,
         }],
-        face_attributes: attributes,
-        curve_attributes: Vec::new(),
         tolerance,
         flags: BrepFlags {
             solid: true,
@@ -135,6 +130,7 @@ fn sphere_slices_brep(center: Point3, radius: f64) -> Brep {
             periodic_u: Some(true),
             periodic_v: None,
         },
+        ..Brep::default()
     }
 }
 
@@ -561,11 +557,15 @@ fn sphere_hemispheres_brep(center: Point3, radius: f64) -> Brep {
                 surface: 0,
                 loops: vec![0],
                 reversed: false,
+                natural_domain: Some(NaturalDomain::new([0.0, TAU], [0.0, FRAC_PI_2])),
+                trim_history: None,
             },
             Face {
                 surface: 0,
                 loops: vec![1],
                 reversed: false,
+                natural_domain: Some(NaturalDomain::new([0.0, TAU], [-FRAC_PI_2, 0.0])),
+                trim_history: None,
             },
         ],
         edges: vec![Edge {
@@ -583,17 +583,6 @@ fn sphere_hemispheres_brep(center: Point3, radius: f64) -> Brep {
             faces: vec![0, 1],
             closed: true,
         }],
-        face_attributes: vec![
-            FaceAttributes {
-                natural_domain: Some(NaturalDomain::new([0.0, TAU], [0.0, FRAC_PI_2])),
-                trim_history: None,
-            },
-            FaceAttributes {
-                natural_domain: Some(NaturalDomain::new([0.0, TAU], [-FRAC_PI_2, 0.0])),
-                trim_history: None,
-            },
-        ],
-        curve_attributes: Vec::new(),
         tolerance,
         flags: BrepFlags {
             solid: true,
@@ -602,6 +591,7 @@ fn sphere_hemispheres_brep(center: Point3, radius: f64) -> Brep {
             periodic_u: Some(true),
             periodic_v: None,
         },
+        ..Brep::default()
     }
 }
 

@@ -185,11 +185,7 @@ fn face_brep(surface: Surface, loops: Vec<(LoopKind, Vec<Curve>)>) -> Brep {
         loop_indices.push(brep.loops.len());
         brep.loops.push(Loop { kind, trims });
     }
-    brep.faces.push(Face {
-        surface: 0,
-        loops: loop_indices,
-        reversed: false,
-    });
+    brep.faces.push(Face::new(0, loop_indices, false));
     brep
 }
 
@@ -218,11 +214,7 @@ fn face_brep_3d(surface: Surface, curves: Vec<Curve>) -> Brep {
         kind: LoopKind::Outer,
         trims,
     });
-    brep.faces.push(Face {
-        surface: 0,
-        loops: vec![loop_index],
-        reversed: false,
-    });
+    brep.faces.push(Face::new(0, vec![loop_index], false));
     brep
 }
 

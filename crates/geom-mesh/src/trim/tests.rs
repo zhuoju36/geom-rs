@@ -119,11 +119,7 @@ fn flat_nurbs_surface() -> Surface {
 fn empty_face_brep(surface: Surface) -> Brep {
     let mut brep = Brep::new(1e-6);
     brep.surfaces.push(surface);
-    brep.faces.push(Face {
-        surface: 0,
-        loops: vec![0],
-        reversed: false,
-    });
+    brep.faces.push(Face::new(0, vec![0], false));
     brep.loops.push(Loop {
         kind: LoopKind::Outer,
         trims: Vec::new(),
@@ -1290,11 +1286,7 @@ fn polygon_brep(outer: &[(f64, f64)], inners: &[Vec<(f64, f64)>], reversed: bool
     for hole in inners {
         loops.push(add_polygon_loop(&mut brep, LoopKind::Inner, hole));
     }
-    brep.faces.push(Face {
-        surface: 0,
-        loops,
-        reversed,
-    });
+    brep.faces.push(Face::new(0, loops, reversed));
     brep
 }
 
@@ -1378,11 +1370,7 @@ fn extract_face_reports_invalid_indices_and_degenerate_loops() {
         LoopKind::Outer,
         &[(0.0, 0.0), (1.0, 0.0), (2.0, 0.0)],
     );
-    brep.faces.push(Face {
-        surface: 0,
-        loops: vec![loop_index],
-        reversed: false,
-    });
+    brep.faces.push(Face::new(0, vec![loop_index], false));
     let error = extract_face(&brep, 0, 0.01, &[], 1.0).unwrap_err();
     assert!(error.contains("面积退化"), "{error}");
 
@@ -1499,11 +1487,7 @@ fn topology_square_brep() -> Brep {
         kind: LoopKind::Outer,
         trims: vec![0, 1, 2, 3],
     });
-    brep.faces.push(Face {
-        surface: 0,
-        loops: vec![0],
-        reversed: false,
-    });
+    brep.faces.push(Face::new(0, vec![0], false));
     brep
 }
 
@@ -1900,11 +1884,7 @@ fn seam_brep() -> Brep {
         kind: LoopKind::Outer,
         trims: vec![0, 1, 2, 3],
     });
-    brep.faces.push(Face {
-        surface: 0,
-        loops: vec![0],
-        reversed: true,
-    });
+    brep.faces.push(Face::new(0, vec![0], true));
     brep
 }
 

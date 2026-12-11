@@ -54,7 +54,6 @@ M1-A 相对 M0 的变化（**加法式**，旧 JSON 仍可解析）：
   "edges": [ ... ],
   "vertices": [ ... ],
   "shells": [ ... ],
-  "faceAttributes": [ ... ],
   "tolerance": 1e-6,
   "flags": {
     "solid": true, "closed": true, "topologyComplete": true,
@@ -73,7 +72,6 @@ M1-A 相对 M0 的变化（**加法式**，旧 JSON 仍可解析）：
 | `edges` | `Edge[]` | `m_E` | 旧 3dm 行为空；`topology` 行为 1:1 子集 |
 | `vertices` | `Vertex[]` | `m_V` | 旧 3dm 行为空；`topology` 行为 1:1 子集 |
 | `shells` | `Shell[]` | 无（由 face 连通分量推导） | 空表不序列化（保持旧 JSON 不变） |
-| `faceAttributes` | `FaceAttributes[]` | 无（M4.1 面级附加属性） | 与 `faces` 平行的可选表；空表不序列化（保持旧 JSON 不变） |
 | `tolerance` | f64 | `m_tolerance` | 全局建模容差 |
 | `flags.solid` | bool | `ON_Brep::IsSolid()` | 是否闭合实体 |
 | `flags.closed` | bool | 由 shells 推导 | 是否闭合（实体/壳） |
@@ -117,7 +115,7 @@ M1-A 相对 M0 的变化（**加法式**，旧 JSON 仍可解析）：
 | 结构 | 字段 | 对应 ON_Brep |
 |---|---|---|
 | `Loop` | `kind` (`outer`/`inner`), `trims: usize[]` | `m_type`, `m_ti` |
-| `Face` | `surface`, `loops: usize[]`, `reversed` | `m_si`, `m_li`, `m_bRev` |
+| `Face` | `surface`, `loops: usize[]`, `reversed`, `naturalDomain?`, `trimHistory?` | `m_si`, `m_li`, `m_bRev` |
 | `Edge` | `curve`, `vertexStart?`, `vertexEnd?`, `tolerance`, `domain?: [t0,t1]` | `m_c3i`, `m_vi[2]`, `m_tolerance` |
 | `Vertex` | `point`, `tolerance` | `m_V`, `m_tolerance` |
 | `Shell` | `faces: usize[]`, `closed: bool` | 无（face 连通分量） |
@@ -154,37 +152,31 @@ dir = trim.reversed XOR edge.reversed_relative_to_curve() XOR face.reversed
 因此 `Shell.closed=true` 的壳必须真的“每条边两次使用、一正一反”；开放壳
 （`closed=false`）不适用该检查。
 
-### 2.3 FaceAttributes（M4.1，加法式）
+### 2.3 Face 的内联扩展属性（`naturalDomain` / `trimHistory`，ADR-0001 Phase 1）
 
-`FaceAttributes` 是**与 `faces` 平行**的可选表（长度要么为 0，要么等于面数）。
-把它放在 Brep 级而不是给 `Face` 加字段，是为了不破坏既有 `Face` 结构体字面量
-（`geom-mesh` 测试仍按 M0 三字段构造），语义等价于“面增加可选 `naturalDomain`”。
+历史版本（v1 JSON）曾使用与 `faces` 平行的顶层可选表 `faceAttributes`；Phase 1 起直接内联到 `Face` 字段，缺省时不序列化，从而保持 M0/M1/M4.0 的旧 JSON 逐字节兼容，并消除平行表长度错位问题：
 
 ```json
-"faceAttributes": [
-  {
-    "naturalDomain": { "u": [0.0, 4.0], "v": [0.0, 3.0] },
-    "trimHistory": {
-      "originalLoops": [[0]],
-      "naturalDomain": { "u": [0.0, 4.0], "v": [0.0, 3.0] }
-    }
+{
+  "surface": 0,
+  "loops": [0],
+  "reversed": false,
+  "naturalDomain": { "u": [0.0, 4.0], "v": [0.0, 3.0] },
+  "trimHistory": {
+    "originalLoops": [[0]]
   }
-]
+}
 ```
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `naturalDomain` | `{u:[low,high], v:[low,high]}`? | 底层曲面未修剪域；有限且递增。缺省表示未记录，可由曲面自然域 + 外环包围盒推导 |
 | `trimHistory.originalLoops` | `usize[][]`? | 裁剪前的环索引（每个元素是一条环的 trim 列表下标）；供 untrim 精确恢复 |
-| `trimHistory.naturalDomain` | 同 `naturalDomain` | 与面级 `naturalDomain` 冗余保存，便于只读历史 |
 
 约定：
 
-- trim 在裁剪前把自然域和原环写进 `trimHistory`；untrim 优先用历史外环恢复，
-  否则用自然域矩形重建；
-- 空表/`null` 字段不序列化，M0/M1/M4.0 的旧 JSON 保持逐字节兼容；
-- 校验码：`face-attributes.count`（平行表长度不一致）、`natural-domain.invalid`
-  （非有限/非递增区间）、`trim-history` 里的 loop 索引越界沿用 `index.out-of-range`。
+- trim 在裁剪前把自然域与原环分别写入 `face.natural_domain` 和 `face.trim_history`（不再在 `trimHistory` 中重复冗余 `naturalDomain`）；untrim 优先用历史外环恢复，否则用自然域矩形重建；
+- 读取兼容：反序列化仍兼容旧 `faceAttributes` 平行表以及旧 `trimHistory.naturalDomain`（若 `face.naturalDomain` 为空则回填），并保留旧错误码语义：`natural-domain.invalid`（非有限/非递增区间）、`trim-history` loop 索引越界（`index.out-of-range`），以及旧 v1 `faceAttributes` 长度不匹配时的 `face-attributes.count`。
 
 ## 3. 曲线
 
@@ -606,7 +598,7 @@ R7 起 3dm 契约与中性模型**显式**携带参数域/周期/接缝（缺省
 | `curveType` / `typedCurve` | typed（R3） | 不变 |
 | `typedDomain`（edge） | typed edge（R3） | 不变 |
 
-中性层对应 `Brep.curve_attributes[i].sourceDomain`（平行表，空表不序列化）。
+中性层内部用稀疏表 `Brep.curve_source_domains: BTreeMap<usize, [f64; 2]>` 存储，序列化时直接内联为 `curves[i].sourceDomain`（缺省时不写），反序列化同时兼容旧 v1 平行表 `curveAttributes`。
 `sourceDomain` 与类型自然域不同时，`import_value` 追加一条聚合 warning，但域不丢。
 
 ### 10.2 曲面
@@ -642,3 +634,14 @@ R7 起 3dm 契约与中性模型**显式**携带参数域/周期/接缝（缺省
 `domain_info()`；重参数化与规范域见 `geom-nurbs::reparam`
 （`reparameterize_curve/surface`、`normalize_domain`、`domain_is_natural`）。
 详见 `docs/r7-parameterization.md`。
+
+## 11. Model NDJSON 协议收口（ADR-0001 Phase 1）
+
+外层传输保持 `geom-sidecar --model` NDJSON，对象与快照契约在 Phase 1 做了以下轻量收口（所有旧名与 `@1` 格式继续双读兼容）：
+
+- **快照编解码 `geom-brep@2`**：
+  - `capture_snapshot` / `brep.capture` 默认输出 `codec: "geom-brep@2"`，其中 `data` 为结构化 `Brep` JSON 对象（不再对 JSON 再做 Base64 套壳；`dataBase64` / `geom-brep@1` 双读兼容）；
+  - 可选参数 `includeSummary: false` 可跳过附带的 `topology` 摘要计算（如仅持久化快照时节省一次三角化）。
+- **统一基础操作**：
+  - 统一 `tessellate`（支持 `id` 跨 `body`/`brep`/`surface`/`shape`、`flat: true` 返回一维数组、`includeEdges: true` 携带 `edges`、输出 `faceCount` 与原生 `faceOfTriangle`）、统一 `raycast`、统一 `dispose`；
+  - 既有 `body.tessellate` / `brep.tessellate` / `surface.tessellate` / `shape.tessellate` 及各命名空间 `raycast` / `dispose` 继续保留为别名。

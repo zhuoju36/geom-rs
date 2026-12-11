@@ -354,6 +354,58 @@ fn tessellate_returns_finite_positions_and_face_of_triangle() {
         let face = face.as_u64().expect("faceOfTriangle") as usize;
         assert!(face < 6, "面归属越界：{face}");
     }
+    assert_eq!(mesh["faceCount"].as_u64(), Some(6));
+}
+
+#[test]
+fn unified_tessellate_flat_raycast_and_dispose_work_across_namespaces() {
+    let lines = [
+        box_line("b1", [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]),
+        "{\"op\":\"surface.create\",\"spec\":{\"kind\":\"planar\",\"points\":[[0,0,0],[2,0,0],[2,2,0],[0,2,0]]}}".to_string(),
+        "{\"op\":\"tessellate\",\"id\":\"b1\",\"flat\":true,\"includeEdges\":true}".to_string(),
+        "{\"op\":\"tessellate\",\"id\":\"surface-1\",\"flat\":true}".to_string(),
+        "{\"op\":\"raycast\",\"id\":\"surface-1\",\"origin\":[1,1,2],\"direction\":[0,0,-1]}".to_string(),
+        "{\"op\":\"dispose\",\"id\":\"surface-1\"}".to_string(),
+        "{\"op\":\"dispose\",\"id\":\"b1\"}".to_string(),
+        "{\"op\":\"status\"}".to_string(),
+        "{\"op\":\"close\"}".to_string(),
+    ];
+    let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let (responses, output) = run_model(&refs);
+    assert!(output.status.success());
+
+    let flat_body = &responses[2];
+    assert_ok(flat_body, "tessellate");
+    assert_eq!(flat_body["flat"], true);
+    assert_eq!(flat_body["faceCount"], 6);
+    assert!(flat_body["edges"].as_array().is_some());
+    let flat_pos = flat_body["positions"].as_array().unwrap();
+    let flat_norm = flat_body["normals"].as_array().unwrap();
+    let flat_idx = flat_body["indices"].as_array().unwrap();
+    let flat_faces = flat_body["faceOfTriangle"].as_array().unwrap();
+    assert_eq!(flat_pos.len() % 3, 0);
+    assert_eq!(flat_pos.len(), flat_norm.len());
+    assert_eq!(flat_idx.len(), flat_faces.len() * 3);
+
+    let flat_surf = &responses[3];
+    assert_ok(flat_surf, "tessellate");
+    assert_eq!(flat_surf["flat"], true);
+    assert_eq!(flat_surf["faceCount"], 1);
+
+    let hit = &responses[4];
+    assert_ok(hit, "raycast");
+    assert_eq!(hit["hit"]["face"], 0);
+    assert_relative(
+        number(&hit["hit"]["distance"]),
+        2.0,
+        1e-9,
+        "raycast distance",
+    );
+
+    assert_eq!(responses[5]["freed"], true);
+    assert_eq!(responses[6]["freed"], true);
+    assert_eq!(responses[7]["bodies"], 0);
+    assert_eq!(responses[7]["surfaces"], 0);
 }
 
 /* ───────────────────────── 验收 9：错误矩阵与存活 ───────────────────────── */

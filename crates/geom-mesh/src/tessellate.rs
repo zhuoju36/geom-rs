@@ -333,7 +333,7 @@ fn tessellate_impl(
     // 3D 映射同理：每线程至少 ~4096 个三角形（含一次曲面法向求值）。
     let map_threads =
         parallel::map_stage_threads(threads, final_triangles).min((final_triangles / 4096).max(1));
-    let (positions, indices, mapped_stats) = map_faces(states, map_threads);
+    let (positions, indices, mut face_of_triangle, mapped_stats) = map_faces(states, map_threads);
     let tessellated_faces = mapped_stats.len();
     result.stats.tessellated_faces = tessellated_faces;
     face_stats.extend(mapped_stats);
@@ -348,14 +348,15 @@ fn tessellate_impl(
         .weld_tolerance
         .unwrap_or_else(|| (brep.tolerance * 10.0).max(1e-9 * scale));
     // 焊接：并行候选收集 + 顺序贪心决策（与顺序实现逐位一致，见 `Mesh::weld`）。
-    let weld_outcome = mesh.weld_with_threads(weld_tolerance, threads);
+    let weld_outcome =
+        mesh.weld_with_threads_and_faces(weld_tolerance, threads, Some(&mut face_of_triangle));
     let welded = weld_outcome.merged;
     // T 接缝只修“相邻面在共享边上的细分级别不一致”。只有一张面参与三角化时
     // 面内二分是共形的，且没有跨面接缝；只要焊接没有删掉退化三角形（删了才会
     // 出现新的单侧边），缝合必然是空操作——直接跳过整轮边表构建。
     // 多面网格或焊接有删除时仍走完整缝合（语义不变）。
     let stitched = if tessellated_faces > 1 || weld_outcome.dropped > 0 {
-        mesh.stitch_t_junctions(weld_tolerance)
+        mesh.stitch_t_junctions_with_faces(weld_tolerance, Some(&mut face_of_triangle))
     } else {
         0
     };
@@ -382,6 +383,7 @@ fn tessellate_impl(
     result.face_stats.extend(face_stats);
     result.face_stats.sort_by_key(|stats| stats.face);
     result.warnings.extend(warnings);
+    result.face_of_triangle = face_of_triangle;
     result.mesh = mesh;
     Ok(result)
 }
@@ -684,7 +686,7 @@ fn orient_triangle(
 fn map_faces(
     states: Vec<Option<FaceRefinement>>,
     threads: usize,
-) -> (Vec<Point3>, Vec<[u32; 3]>, Vec<FaceStats>) {
+) -> (Vec<Point3>, Vec<[u32; 3]>, Vec<usize>, Vec<FaceStats>) {
     let mut meshes: Vec<FaceMesh> = Vec::new();
     let mut offset = 0u32;
     for (face_index, state) in states.into_iter().enumerate() {
@@ -749,6 +751,7 @@ fn map_faces(
     let mut positions: Vec<Point3> =
         Vec::with_capacity(meshes.iter().map(|mesh| mesh.positions.len()).sum());
     let mut indices: Vec<[u32; 3]> = Vec::with_capacity(total_triangles);
+    let mut face_of_triangle: Vec<usize> = Vec::with_capacity(total_triangles);
     let mut stats: Vec<FaceStats> = Vec::with_capacity(meshes.len());
     let mut cursor = 0usize;
     for mesh in meshes {
@@ -756,6 +759,7 @@ fn map_faces(
         for triangle in 0..mesh.triangles.len() {
             if let Some(index) = results[cursor + triangle] {
                 indices.push(index);
+                face_of_triangle.push(mesh.face);
                 kept += 1;
             }
         }
@@ -769,7 +773,7 @@ fn map_faces(
             reason: None,
         });
     }
-    (positions, indices, stats)
+    (positions, indices, face_of_triangle, stats)
 }
 
 /// 基础三角化（未细分）的 3D 面积之和：用作边界面积收敛的目标尺度。

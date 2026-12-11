@@ -309,36 +309,14 @@ fn validate_topology_into(brep: &Brep, errors: &mut Vec<ValidationError>) {
     validate_topology_attributes_into(brep, errors);
 }
 
-/// 面级附加属性校验：平行表长度、自然域、trim 历史引用。
+/// 面级附加属性校验：自然域、trim 历史引用（直接保存在 `faces` 上）。
 fn validate_face_attributes(brep: &Brep, errors: &mut Vec<ValidationError>) {
-    if brep.face_attributes.is_empty() {
-        return;
-    }
-    if brep.face_attributes.len() != brep.faces.len() {
-        push(
-            errors,
-            "face-attributes.count",
-            "faceAttributes",
-            format!(
-                "面级附加属性表长度 {} 与面数 {} 不一致（要么为空，要么与 faces 平行）",
-                brep.face_attributes.len(),
-                brep.faces.len()
-            ),
-        );
-    }
-    for (index, attributes) in brep.face_attributes.iter().enumerate() {
-        let path = format!("faceAttributes[{index}]");
-        if let Some(domain) = attributes.natural_domain {
+    for (index, face) in brep.faces.iter().enumerate() {
+        let path = format!("faces[{index}]");
+        if let Some(domain) = face.natural_domain {
             validate_natural_domain(domain, &format!("{path}.naturalDomain"), errors);
         }
-        if let Some(history) = &attributes.trim_history {
-            if let Some(domain) = history.natural_domain {
-                validate_natural_domain(
-                    domain,
-                    &format!("{path}.trimHistory.naturalDomain"),
-                    errors,
-                );
-            }
+        if let Some(history) = &face.trim_history {
             for (position, loops) in history.original_loops.iter().enumerate() {
                 for (slot, loop_index) in loops.iter().enumerate() {
                     check_index(
@@ -372,36 +350,22 @@ fn validate_natural_domain(
     }
 }
 
-/// 曲线级附加属性校验：平行表长度、源参数域合法性。
+/// 曲线源参数域校验：下标有效性、有限递增区间。
 fn validate_curve_attributes(brep: &Brep, errors: &mut Vec<ValidationError>) {
-    if brep.curve_attributes.is_empty() {
-        return;
-    }
-    if brep.curve_attributes.len() != brep.curves.len() {
-        push(
-            errors,
-            "curve-attributes.count",
-            "curveAttributes",
-            format!(
-                "曲线级附加属性表长度 {} 与曲线数 {} 不一致（要么为空，要么与 curves 平行）",
-                brep.curve_attributes.len(),
-                brep.curves.len()
-            ),
-        );
-    }
-    for (index, attributes) in brep.curve_attributes.iter().enumerate() {
-        if let Some(domain) = attributes.source_domain {
-            if !domain[0].is_finite() || !domain[1].is_finite() || domain[0] >= domain[1] {
-                push(
-                    errors,
-                    "source-domain.invalid",
-                    format!("curveAttributes[{index}].sourceDomain"),
-                    format!(
-                        "曲线源参数域必须是有限递增区间，实际为 [{}, {}]",
-                        domain[0], domain[1]
-                    ),
-                );
-            }
+    for (&index, &domain) in &brep.curve_source_domains {
+        let path = format!("curves[{index}].sourceDomain");
+        if check_index(index, brep.curves.len(), &path, "curve", errors)
+            && (!domain[0].is_finite() || !domain[1].is_finite() || domain[0] >= domain[1])
+        {
+            push(
+                errors,
+                "source-domain.invalid",
+                path,
+                format!(
+                    "曲线源参数域必须是有限递增区间，实际为 [{}, {}]",
+                    domain[0], domain[1]
+                ),
+            );
         }
     }
 }
@@ -1498,11 +1462,7 @@ mod tests {
             kind: LoopKind::Outer,
             trims: vec![0, 1, 2, 3],
         });
-        brep.faces.push(Face {
-            surface: 0,
-            loops: vec![0],
-            reversed: false,
-        });
+        brep.faces.push(Face::new(0, vec![0], false));
         brep
     }
 
@@ -1751,11 +1711,8 @@ mod tests {
                 kind: LoopKind::Outer,
                 trims: trim_indices,
             });
-            brep.faces.push(Face {
-                surface: surface_index,
-                loops: vec![loop_index],
-                reversed: false,
-            });
+            brep.faces
+                .push(Face::new(surface_index, vec![loop_index], false));
         }
         brep.shells.push(crate::brep::Shell {
             faces: vec![0, 1, 2, 3, 4, 5],
@@ -1896,23 +1853,12 @@ mod tests {
     }
 
     #[test]
-    fn face_attributes_parallel_table_is_validated() {
+    fn face_attributes_inline_are_validated() {
         let mut brep = square_brep();
-        brep.ensure_face_attributes();
-        assert_eq!(brep.face_attributes.len(), brep.faces.len());
         assert_eq!(brep.face_natural_domain(0), None);
         assert_eq!(brep.validate(), Ok(()));
 
-        // 长度不一致。
-        brep.face_attributes.push(Default::default());
-        let errors = brep.validate().unwrap_err();
-        assert!(errors
-            .as_slice()
-            .iter()
-            .any(|error| error.code == "face-attributes.count"));
-
         // 自然域非法。
-        let mut brep = square_brep();
         assert!(brep.set_face_attributes(
             0,
             crate::brep::FaceAttributes {
@@ -1920,11 +1866,7 @@ mod tests {
                 trim_history: None,
             }
         ));
-        let errors = brep.validate().unwrap_err();
-        assert!(errors
-            .as_slice()
-            .iter()
-            .any(|error| error.code == "natural-domain.invalid"));
+        assert_error(&brep, "natural-domain.invalid", "faces[0].naturalDomain");
 
         // trim 历史引用越界。
         assert!(brep.set_face_attributes(
@@ -1933,7 +1875,6 @@ mod tests {
                 natural_domain: None,
                 trim_history: Some(crate::brep::TrimHistory {
                     original_loops: vec![vec![99]],
-                    natural_domain: None,
                 }),
             }
         ));
@@ -1941,25 +1882,28 @@ mod tests {
         assert!(errors
             .as_slice()
             .iter()
-            .any(|error| error.code == crate::codes::INDEX_OUT_OF_RANGE));
+            .any(|error| error.code == crate::codes::INDEX_OUT_OF_RANGE
+                && error.path == "faces[0].trimHistory.originalLoops[0][0]"));
     }
 
     #[test]
-    fn curve_attributes_parallel_table_is_validated() {
+    fn curve_source_domains_are_validated() {
         let mut brep = square_brep();
-        brep.ensure_curve_attributes();
-        assert_eq!(brep.curve_attributes.len(), brep.curves.len());
         assert_eq!(brep.curve_source_domain(0), None);
         assert_eq!(brep.validate(), Ok(()));
 
-        // 长度不一致。
-        brep.curve_attributes.push(Default::default());
-        assert_error(&brep, "curve-attributes.count", "curveAttributes");
+        // 越界下标。
+        brep.curve_source_domains.insert(99, [0.0, 1.0]);
+        assert_error(
+            &brep,
+            crate::codes::INDEX_OUT_OF_RANGE,
+            "curves[99].sourceDomain",
+        );
         assert!(validate_topology(&brep)
             .unwrap_err()
             .as_slice()
             .iter()
-            .any(|error| error.code == "curve-attributes.count"));
+            .any(|error| error.code == crate::codes::INDEX_OUT_OF_RANGE));
 
         // source_domain 非法（零长度、逆序、NaN、Inf）。
         for invalid in [
@@ -1969,17 +1913,8 @@ mod tests {
             [0.0, f64::INFINITY],
         ] {
             let mut brep = square_brep();
-            assert!(brep.set_curve_attributes(
-                0,
-                crate::brep::CurveAttributes {
-                    source_domain: Some(invalid),
-                }
-            ));
-            assert_error(
-                &brep,
-                "source-domain.invalid",
-                "curveAttributes[0].sourceDomain",
-            );
+            brep.curve_source_domains.insert(0, invalid);
+            assert_error(&brep, "source-domain.invalid", "curves[0].sourceDomain");
             assert!(validate_topology(&brep)
                 .unwrap_err()
                 .as_slice()
@@ -2252,23 +2187,11 @@ mod tests {
     }
 
     #[test]
-    fn trim_history_natural_domain_is_validated() {
+    fn face_natural_domain_invalid_path() {
         let mut brep = square_brep();
-        assert!(brep.set_face_attributes(
-            0,
-            crate::brep::FaceAttributes {
-                natural_domain: None,
-                trim_history: Some(crate::brep::TrimHistory {
-                    original_loops: vec![vec![0]],
-                    natural_domain: Some(crate::brep::NaturalDomain::new([0.0, 1.0], [2.0, 1.0])),
-                }),
-            }
-        ));
-        assert_error(
-            &brep,
-            "natural-domain.invalid",
-            "faceAttributes[0].trimHistory.naturalDomain",
-        );
+        assert!(brep
+            .set_face_natural_domain(0, crate::brep::NaturalDomain::new([0.0, 1.0], [2.0, 1.0]),));
+        assert_error(&brep, "natural-domain.invalid", "faces[0].naturalDomain");
     }
 
     #[test]
@@ -3026,8 +2949,8 @@ mod tests {
         brep.edges[0].vertex_start = Some(99);
         brep.vertices[0].tolerance = 0.0;
         brep.shells[0].closed = true;
-        brep.ensure_face_attributes();
-        brep.face_attributes.push(Default::default());
+        brep.faces[0].natural_domain =
+            Some(crate::brep::NaturalDomain::new([1.0, 1.0], [0.0, 1.0]));
         brep.trims[0].start = Some(Point3::new(0.5, 0.5, 0.0));
         brep
     }
@@ -3107,7 +3030,7 @@ mod tests {
             ("shell.edge-use-count", "shells[0]"),
             ("shell.edge-use-count", "shells[0]"),
             ("flags.closed-mismatch", "flags.closed"),
-            ("face-attributes.count", "faceAttributes"),
+            ("natural-domain.invalid", "faces[0].naturalDomain"),
             ("loop.not-closed", "faces[0].loops[0].trims[3]"),
         ];
         let expected: Vec<(String, String)> = expected

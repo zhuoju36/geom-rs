@@ -11,7 +11,7 @@
 
 use std::f64::consts::TAU;
 
-use geom_core::brep::{Brep, Face, FaceAttributes, Loop, LoopKind, NaturalDomain, Trim};
+use geom_core::brep::{Brep, Face, Loop, LoopKind, NaturalDomain, Trim};
 use geom_core::curve::{Curve, LineCurve, PolylineCurve};
 use geom_core::{NurbsSurface, Point3, Surface, Vec3};
 use geom_ops::{extrude_solid, face_area, solid_volume};
@@ -180,8 +180,6 @@ fn single_face_rectangle(surface: Surface, u: [f64; 2], v: [f64; 2]) -> Brep {
         surface: 0,
         loops: vec![loop_index],
         reversed: false,
-    });
-    brep.face_attributes.push(FaceAttributes {
         natural_domain: Some(NaturalDomain::new(u, v)),
         trim_history: None,
     });
@@ -353,11 +351,7 @@ fn triangular_uv_loop_uses_triangle_adaptive_path() {
         kind: LoopKind::Outer,
         trims,
     });
-    brep.faces.push(Face {
-        surface: 0,
-        loops: vec![0],
-        reversed: false,
-    });
+    brep.faces.push(Face::new(0, vec![0], false));
     let area = face_area(&brep, 0, 1e-9).expect("三角形面面积");
     assert_close(area, 0.5, 1e-12, "三角形 UV 环面积");
 }

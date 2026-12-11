@@ -196,46 +196,35 @@ impl Session {
     }
 
     fn surface_tessellate(&self, object: &Map<String, Value>) -> Value {
-        let id = match required_string(object, &["id"], "surface.tessellate 需要非空字符串 id")
-        {
+        self.tessellate_surface_by_op("surface.tessellate", object)
+    }
+
+    pub(crate) fn tessellate_surface_by_op(&self, op: &str, object: &Map<String, Value>) -> Value {
+        let id = match required_string(object, &["id"], &format!("{op} 需要非空字符串 id")) {
             Ok(id) => id,
-            Err(message) => {
-                return error_response("surface.tessellate", INVALID_PARAMETER, message)
-            }
+            Err(message) => return error_response(op, INVALID_PARAMETER, message),
         };
         let Some(entry) = self.surfaces.get(&id) else {
-            return error_response(
-                "surface.tessellate",
-                SURFACE_NOT_FOUND,
-                format!("{id} 不存在"),
-            );
+            return error_response(op, SURFACE_NOT_FOUND, format!("{id} 不存在"));
         };
         let options = match mesh_options(object) {
             Ok(options) => options,
-            Err(message) => {
-                return error_response("surface.tessellate", INVALID_PARAMETER, message)
-            }
+            Err(message) => return error_response(op, INVALID_PARAMETER, message),
         };
         let mesh = tessellate_faces(&entry.brep, options.mesh);
         let edges = match edges_json(&entry.brep, options.chord) {
             Ok(edges) => edges,
-            Err(message) => {
-                return error_response("surface.tessellate", OPERATION_FAILED, message);
-            }
+            Err(message) => return error_response(op, OPERATION_FAILED, message),
         };
         let seam_count = seam_edge_count(&entry.brep);
-        json!({
-            "ok": true,
-            "op": "surface.tessellate",
-            "id": id,
-            "positions": mesh.positions,
-            "normals": mesh.normals,
-            "indices": mesh.indices,
-            "faceOfTriangle": mesh.face_of_triangle,
-            "edges": edges,
-            "faceCount": entry.face_count,
-            "seamCount": seam_count,
-        })
+        mesh.to_json(
+            op,
+            &id,
+            options.flat,
+            Some(edges),
+            entry.face_count,
+            Some(seam_count),
+        )
     }
 
     fn surface_dispose(&mut self, object: &Map<String, Value>) -> Value {
@@ -297,37 +286,28 @@ impl Session {
     }
 
     fn shape_tessellate(&self, object: &Map<String, Value>) -> Value {
-        let id = match required_string(object, &["id"], "shape.tessellate 需要非空字符串 id")
-        {
+        self.tessellate_shape_by_op("shape.tessellate", object)
+    }
+
+    pub(crate) fn tessellate_shape_by_op(&self, op: &str, object: &Map<String, Value>) -> Value {
+        let id = match required_string(object, &["id"], &format!("{op} 需要非空字符串 id")) {
             Ok(id) => id,
-            Err(message) => return error_response("shape.tessellate", INVALID_PARAMETER, message),
+            Err(message) => return error_response(op, INVALID_PARAMETER, message),
         };
         let Some(entry) = self.shapes.get(&id) else {
-            return error_response("shape.tessellate", SHAPE_NOT_FOUND, format!("{id} 不存在"));
+            return error_response(op, SHAPE_NOT_FOUND, format!("{id} 不存在"));
         };
         let options = match mesh_options(object) {
             Ok(options) => options,
-            Err(message) => return error_response("shape.tessellate", INVALID_PARAMETER, message),
+            Err(message) => return error_response(op, INVALID_PARAMETER, message),
         };
         if let Some(brep) = &entry.face {
             let mesh = tessellate_faces(brep, options.mesh);
             let edges = match edges_json(brep, options.chord) {
                 Ok(edges) => edges,
-                Err(message) => {
-                    return error_response("shape.tessellate", OPERATION_FAILED, message);
-                }
+                Err(message) => return error_response(op, OPERATION_FAILED, message),
             };
-            return json!({
-                "ok": true,
-                "op": "shape.tessellate",
-                "id": id,
-                "positions": mesh.positions,
-                "normals": mesh.normals,
-                "indices": mesh.indices,
-                "faceOfTriangle": mesh.face_of_triangle,
-                "edges": edges,
-                "faceCount": entry.face_count,
-            });
+            return mesh.to_json(op, &id, options.flat, Some(edges), entry.face_count, None);
         }
         // 线状 shape：0 三角形 + edges 折线（几何只在 edges 里，positions/normals
         // 为空，`MeshData` 的列式布局仍然自洽）。闭合折线按协议 §2 **不重复首点**。
@@ -339,17 +319,13 @@ impl Session {
                 "faceIds": Vec::<usize>::new(),
             })]
         };
-        json!({
-            "ok": true,
-            "op": "shape.tessellate",
-            "id": id,
-            "positions": Vec::<Point3>::new(),
-            "normals": Vec::<Vec3>::new(),
-            "indices": Vec::<[u32; 3]>::new(),
-            "faceOfTriangle": Vec::<usize>::new(),
-            "edges": edges,
-            "faceCount": entry.face_count,
-        })
+        MeshParts {
+            positions: Vec::new(),
+            normals: Vec::new(),
+            indices: Vec::new(),
+            face_of_triangle: Vec::new(),
+        }
+        .to_json(op, &id, options.flat, Some(edges), entry.face_count, None)
     }
 
     fn shape_dispose(&mut self, object: &Map<String, Value>) -> Value {
@@ -674,49 +650,79 @@ pub(crate) struct MeshParts {
     pub(crate) face_of_triangle: Vec<usize>,
 }
 
-/// 逐面三角化并拼装（与实体 `tessellate` 同口径的 `faceOfTriangle`）。
-pub(crate) fn tessellate_faces(brep: &Brep, options: TessellationOptions) -> MeshParts {
-    let mut parts = MeshParts {
-        positions: Vec::new(),
-        normals: Vec::new(),
-        indices: Vec::new(),
-        face_of_triangle: Vec::new(),
-    };
-    for (face_index, face) in brep.faces.iter().enumerate() {
-        let mut single = brep.clone();
-        single.faces = vec![face.clone()];
-        if !brep.face_attributes.is_empty() {
-            single.face_attributes = vec![brep
-                .face_attributes
-                .get(face_index)
-                .cloned()
-                .unwrap_or_default()];
+impl MeshParts {
+    pub(crate) fn to_json(
+        &self,
+        op: &str,
+        id: &str,
+        flat: bool,
+        edges: Option<Vec<Value>>,
+        face_count: usize,
+        seam_count: Option<usize>,
+    ) -> Value {
+        let mut response = if flat {
+            let flat_positions: Vec<f64> = self
+                .positions
+                .iter()
+                .flat_map(|p| [p.x, p.y, p.z])
+                .collect();
+            let flat_normals: Vec<f64> =
+                self.normals.iter().flat_map(|n| [n.x, n.y, n.z]).collect();
+            let flat_indices: Vec<u32> = self
+                .indices
+                .iter()
+                .flat_map(|t| [t[0], t[1], t[2]])
+                .collect();
+            json!({
+                "ok": true,
+                "op": op,
+                "id": id,
+                "flat": true,
+                "positions": flat_positions,
+                "normals": flat_normals,
+                "indices": flat_indices,
+                "faceOfTriangle": &self.face_of_triangle,
+                "faceCount": face_count,
+            })
+        } else {
+            json!({
+                "ok": true,
+                "op": op,
+                "id": id,
+                "positions": &self.positions,
+                "normals": &self.normals,
+                "indices": &self.indices,
+                "faceOfTriangle": &self.face_of_triangle,
+                "faceCount": face_count,
+            })
+        };
+        if let Some(map) = response.as_object_mut() {
+            if let Some(edges) = edges {
+                map.insert("edges".to_string(), Value::Array(edges));
+            }
+            if let Some(seam_count) = seam_count {
+                map.insert("seamCount".to_string(), json!(seam_count));
+            }
         }
-        let result = tessellate(&single, options);
-        let offset = parts.positions.len() as u32;
-        parts.positions.extend(result.mesh.positions);
-        parts.normals.extend(result.mesh.normals);
-        parts
-            .indices
-            .extend(result.mesh.indices.iter().map(|triangle| {
-                [
-                    triangle[0].saturating_add(offset),
-                    triangle[1].saturating_add(offset),
-                    triangle[2].saturating_add(offset),
-                ]
-            }));
-        parts
-            .face_of_triangle
-            .extend(std::iter::repeat(face_index).take(result.mesh.indices.len()));
+        response
     }
-    parts
+}
+
+/// 单次整体三角化（直接由 `geom-mesh` 输出 `face_of_triangle`，消除逐面克隆拼接）。
+pub(crate) fn tessellate_faces(brep: &Brep, options: TessellationOptions) -> MeshParts {
+    let result = tessellate(brep, options);
+    MeshParts {
+        positions: result.mesh.positions,
+        normals: result.mesh.normals,
+        indices: result.mesh.indices,
+        face_of_triangle: result.face_of_triangle,
+    }
 }
 
 pub(crate) fn edges_json(brep: &Brep, chord: f64) -> Result<Vec<Value>, String> {
     let mut edges = Vec::with_capacity(brep.edges.len());
     for edge in 0..brep.edges.len() {
-        let points = edge_polyline(brep, edge, chord)
-            .map_err(|error| format!("边 {edge} 采样失败：{}: {}", error.code, error.message))?;
+        let points = safe_edge_polyline(brep, edge, chord)?;
         if points.is_empty() {
             continue;
         }
@@ -728,15 +734,41 @@ pub(crate) fn edges_json(brep: &Brep, chord: f64) -> Result<Vec<Value>, String> 
     Ok(edges)
 }
 
+fn safe_edge_polyline(brep: &Brep, edge: usize, chord: f64) -> Result<Vec<Point3>, String> {
+    match edge_polyline(brep, edge, chord) {
+        Ok(points) => Ok(points),
+        Err(error) if matches!(error.code, "curve.arc-domain" | "curve.ellipse-domain") => {
+            let mut fixed = brep.clone();
+            let Some(source) = fixed.edges.get(edge) else {
+                return Err(format!("边 {edge} 越界"));
+            };
+            let Some(curve) = fixed.curves.get(source.curve).cloned() else {
+                return Err(format!("边 {edge} 的曲线索引越界"));
+            };
+            let (start, end) = match &curve {
+                Curve::Arc(arc) => (arc.start_angle, arc.end_angle),
+                Curve::Ellipse(ellipse) => (ellipse.start_angle, ellipse.end_angle),
+                _ => return Err(format!("{}: {}", error.code, error.message)),
+            };
+            fixed.edges[edge].domain = Some([start, end]);
+            edge_polyline(&fixed, edge, chord)
+                .map_err(|error| format!("{}: {}", error.code, error.message))
+        }
+        Err(error) => Err(format!("{}: {}", error.code, error.message)),
+    }
+}
+
 /* ───────────────────────── 参数解析 ───────────────────────── */
 
 pub(crate) struct MeshOptions {
     pub(crate) mesh: TessellationOptions,
     pub(crate) chord: f64,
+    pub(crate) flat: bool,
 }
 
 pub(crate) fn mesh_options(object: &Map<String, Value>) -> Result<MeshOptions, String> {
     let mut mesh = TessellationOptions::default();
+    let mut flat = object.get("flat").and_then(Value::as_bool).unwrap_or(false);
     if let Some(value) = field(object, &["options"]) {
         let Some(options) = value.as_object() else {
             return Err("options 必须是 JSON 对象".to_string());
@@ -754,10 +786,16 @@ pub(crate) fn mesh_options(object: &Map<String, Value>) -> Result<MeshOptions, S
             }
             mesh.max_triangles = number as usize;
         }
+        if let Some(value) = options.get("flat") {
+            flat = value
+                .as_bool()
+                .ok_or_else(|| "options.flat 必须是布尔值".to_string())?;
+        }
     }
     Ok(MeshOptions {
         chord: mesh.deflection,
         mesh,
+        flat,
     })
 }
 

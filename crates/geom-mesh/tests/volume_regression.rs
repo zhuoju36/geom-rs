@@ -180,11 +180,8 @@ fn prism_brep(polygon: &[(f64, f64)], z0: f64, z1: f64) -> Brep {
             kind: LoopKind::Outer,
             trims,
         });
-        brep.faces.push(Face {
-            surface: side[index],
-            loops: vec![loop_index],
-            reversed: false,
-        });
+        brep.faces
+            .push(Face::new(side[index], vec![loop_index], false));
     }
 
     // 顶盖：uv = (x, y)，与多边形同向（逆时针）。
@@ -203,11 +200,8 @@ fn prism_brep(polygon: &[(f64, f64)], z0: f64, z1: f64) -> Brep {
         kind: LoopKind::Outer,
         trims: top_trims,
     });
-    brep.faces.push(Face {
-        surface: top_surface,
-        loops: vec![top_loop],
-        reversed: false,
-    });
+    brep.faces
+        .push(Face::new(top_surface, vec![top_loop], false));
 
     // 底盖：平面法向 -z，uv = (x, -y)，因此沿多边形反向遍历才是逆时针。
     let mut bottom_trims = Vec::new();
@@ -227,11 +221,8 @@ fn prism_brep(polygon: &[(f64, f64)], z0: f64, z1: f64) -> Brep {
         kind: LoopKind::Outer,
         trims: bottom_trims,
     });
-    brep.faces.push(Face {
-        surface: bottom_surface,
-        loops: vec![bottom_loop],
-        reversed: false,
-    });
+    brep.faces
+        .push(Face::new(bottom_surface, vec![bottom_loop], false));
 
     brep.flags.solid = true;
     brep.flags.closed = true;

@@ -62,7 +62,7 @@ use geom_adv::{
 use geom_core::brep::Brep;
 use geom_core::math::{Point3, Transform, Vec3};
 use geom_core::surface::Surface;
-use geom_mesh::{tessellate, TessellationOptions};
+use geom_mesh::TessellationOptions;
 use geom_ops::snapshot::{self, BrepSnapshot};
 use geom_ops::{
     box_solid, brep_bounds, cone_solid, cylinder_solid, solid_area, solid_centroid, solid_volume,
@@ -256,6 +256,7 @@ impl Session {
             "transform" => self.transform(object),
             "tessellate" => self.tessellate(object),
             "query" => self.query(object),
+            "raycast" => self.raycast(object),
             "body.raycast" => self.body_raycast(object),
             "dispose" => self.dispose(object),
             "close" => json!({ "ok": true, "op": "close" }),
@@ -264,7 +265,7 @@ impl Session {
                 INVALID_PARAMETER,
                 format!(
                     "未知 op：{other:?}（支持 status/create/boolean/transform/tessellate/\
-                     query/dispose/close / body.raycast 与 curve.*、surface.*、shape.*、\
+                     query/raycast/dispose/close / body.raycast 与 curve.*、surface.*、shape.*、\
                      brep.capture / brep.capture_faces / brep.restore / brep.section_curves /\
                      brep.section）"
                 ),
@@ -468,55 +469,56 @@ impl Session {
     }
 
     fn tessellate(&self, object: &Map<String, Value>) -> Value {
+        const OP: &str = "tessellate";
         let id = match required_string(object, &["id"], "tessellate 需要非空字符串 id") {
             Ok(id) => id,
-            Err(message) => return error_response("tessellate", INVALID_PARAMETER, message),
+            Err(message) => return error_response(OP, INVALID_PARAMETER, message),
         };
-        let Some(body) = self.bodies.get(&id) else {
-            return error_response("tessellate", BODY_NOT_FOUND, format!("{id} 不存在"));
-        };
-        let options = match tessellation_options(object) {
-            Ok(options) => options,
-            Err(message) => return error_response("tessellate", INVALID_PARAMETER, message),
-        };
-        let mut positions: Vec<Point3> = Vec::new();
-        let mut normals: Vec<Vec3> = Vec::new();
-        let mut indices: Vec<[u32; 3]> = Vec::new();
-        let mut face_of_triangle: Vec<usize> = Vec::new();
-        for (face_index, face) in body.faces.iter().enumerate() {
-            // `geom_mesh::tessellate` 不输出 faceOfTriangle；逐面三角化后拼装，
-            // 面归属精确（代价是跨面顶点不焊接，协议只要求渲染网格）。
-            let mut single = body.clone();
-            single.faces = vec![face.clone()];
-            if !body.face_attributes.is_empty() {
-                single.face_attributes = vec![body
-                    .face_attributes
-                    .get(face_index)
-                    .cloned()
-                    .unwrap_or_default()];
-            }
-            let result = tessellate(&single, options);
-            let offset = positions.len() as u32;
-            positions.extend(result.mesh.positions);
-            normals.extend(result.mesh.normals);
-            indices.extend(result.mesh.indices.iter().map(|triangle| {
-                [
-                    triangle[0].saturating_add(offset),
-                    triangle[1].saturating_add(offset),
-                    triangle[2].saturating_add(offset),
-                ]
-            }));
-            face_of_triangle.extend(std::iter::repeat(face_index).take(result.mesh.indices.len()));
+        if let Some(body) = self.bodies.get(&id) {
+            let options = match tessellation_options(object) {
+                Ok(options) => options,
+                Err(message) => return error_response(OP, INVALID_PARAMETER, message),
+            };
+            let flat = object.get("flat").and_then(Value::as_bool).unwrap_or(false);
+            let include_edges = object
+                .get("includeEdges")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let parts = surface_shape::tessellate_faces(body, options);
+            let edges = if include_edges {
+                match surface_shape::edges_json(body, options.deflection) {
+                    Ok(edges) => Some(edges),
+                    Err(message) => return error_response(OP, OPERATION_FAILED, message),
+                }
+            } else {
+                None
+            };
+            return parts.to_json(OP, &id, flat, edges, body.faces.len(), None);
         }
-        json!({
-            "ok": true,
-            "op": "tessellate",
-            "id": id,
-            "positions": positions,
-            "indices": indices,
-            "normals": normals,
-            "faceOfTriangle": face_of_triangle,
-        })
+        if self.breps.contains_key(&id) {
+            return self.tessellate_brep_by_op(OP, object);
+        }
+        if self.surfaces.contains_key(&id) {
+            return self.tessellate_surface_by_op(OP, object);
+        }
+        if self.shapes.contains_key(&id) {
+            return self.tessellate_shape_by_op(OP, object);
+        }
+        if self.curves.contains_key(&id) {
+            return crate::curve_ops::tessellate_curve_op(&self.curves, object, OP);
+        }
+        let code = if id.starts_with("brep-") {
+            BREP_NOT_FOUND
+        } else if id.starts_with("surface-") {
+            SURFACE_NOT_FOUND
+        } else if id.starts_with("shape-") {
+            SHAPE_NOT_FOUND
+        } else if id.starts_with("curve-") {
+            "curve-not-found"
+        } else {
+            BODY_NOT_FOUND
+        };
+        error_response(OP, code, format!("{id} 不存在"))
     }
 
     fn query(&self, object: &Map<String, Value>) -> Value {
@@ -600,8 +602,17 @@ impl Session {
             Ok(source) => source,
             Err(response) => return response,
         };
+        let include_summary = object
+            .get("includeSummary")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
         let tolerance = measure_tolerance(source);
-        match snapshot::capture_with_edge_tolerance(source, tolerance, edge_chord_tolerance()) {
+        match snapshot::capture_with_options(
+            source,
+            tolerance,
+            edge_chord_tolerance(),
+            include_summary,
+        ) {
             Ok(snapshot) => snapshot_response(OP, &snapshot),
             Err(error) => error_response(
                 OP,
@@ -626,12 +637,17 @@ impl Session {
             Ok(faces) => faces,
             Err(message) => return error_response(OP, INVALID_PARAMETER, message),
         };
+        let include_summary = object
+            .get("includeSummary")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
         let tolerance = measure_tolerance(source);
-        match snapshot::capture_faces_with_edge_tolerance(
+        match snapshot::capture_faces_with_options(
             source,
             &faces,
             tolerance,
             edge_chord_tolerance(),
+            include_summary,
         ) {
             Ok(snapshot) => snapshot_response(OP, &snapshot),
             Err(error) => error_response(
@@ -680,8 +696,7 @@ impl Session {
     /// `brep.restore`：按 codec 还原一个**新的** `brep-N`（不注册半成品）。
     fn brep_restore(&mut self, object: &Map<String, Value>) -> Value {
         const OP: &str = "brep.restore";
-        // codec / data 必须是字符串；空字符串交给 restore 按 payload 口径报错
-        // （空 codec → unsupported-codec，空 data → invalid-payload）。
+        // codec 必须是字符串；data 支持 v2 结构化 JSON 对象或 v1 JSON 字符串。
         let Some(codec) = object.get("codec") else {
             return error_response(OP, INVALID_PARAMETER, "brep.restore 需要字符串字段 codec");
         };
@@ -689,12 +704,16 @@ impl Session {
             return error_response(OP, INVALID_PARAMETER, "codec 必须是字符串");
         };
         let Some(data) = object.get("data") else {
-            return error_response(OP, INVALID_PARAMETER, "brep.restore 需要字符串字段 data");
+            return error_response(
+                OP,
+                INVALID_PARAMETER,
+                "brep.restore 需要 data（Brep JSON 对象或字符串）",
+            );
         };
-        let Some(data) = data.as_str() else {
-            return error_response(OP, INVALID_PARAMETER, "data 必须是字符串");
-        };
-        let brep = match snapshot::restore(codec, data) {
+        if !data.is_object() && !data.is_string() {
+            return error_response(OP, INVALID_PARAMETER, "data 必须是 Brep JSON 对象或字符串");
+        }
+        let brep = match snapshot::restore_value(codec, data) {
             Ok(brep) => brep,
             Err(error) => return error_response(OP, error.code(), error.message),
         };
@@ -737,8 +756,20 @@ impl Session {
             Ok(id) => id,
             Err(message) => return error_response("dispose", INVALID_PARAMETER, message),
         };
-        let freed = self.bodies.remove(&id).is_some();
-        self.raycasts.invalidate_body(&id);
+        let freed = if self.bodies.remove(&id).is_some() {
+            self.raycasts.invalidate_body(&id);
+            true
+        } else if self.breps.remove(&id).is_some()
+            || self.surfaces.remove(&id).is_some()
+            || self.curves.remove(&id)
+        {
+            true
+        } else if self.shapes.remove(&id).is_some() {
+            self.raycasts.invalidate_shape(&id);
+            true
+        } else {
+            false
+        };
         json!({ "ok": true, "op": "dispose", "id": id, "freed": freed })
     }
 

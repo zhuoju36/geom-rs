@@ -30,8 +30,8 @@ use serde_json::{json, Map, Value};
 
 use super::surface_shape::ShapeKind;
 use super::{
-    error_response, required_array3, required_string, Session, BODY_NOT_FOUND, INVALID_PARAMETER,
-    OPERATION_FAILED, SHAPE_NOT_FOUND,
+    error_response, required_array3, required_string, Session, BODY_NOT_FOUND, BREP_NOT_FOUND,
+    INVALID_PARAMETER, OPERATION_FAILED, SHAPE_NOT_FOUND, SURFACE_NOT_FOUND,
 };
 
 /// 会话里的射线场景缓存：实体与形状各一张表（两侧 id 命名空间互不影响）。
@@ -54,42 +54,70 @@ impl RaycastCache {
 }
 
 impl Session {
+    /// 统一 `raycast` 入口：按句柄自动分派到 `bodies` / `shapes` / `breps` / `surfaces`。
+    pub(crate) fn raycast(&mut self, object: &Map<String, Value>) -> Value {
+        const OP: &str = "raycast";
+        let id = match required_string(object, &["id"], "raycast 需要非空字符串 id") {
+            Ok(id) => id,
+            Err(message) => return error_response(OP, INVALID_PARAMETER, message),
+        };
+        if self.bodies.contains_key(&id) {
+            return self.raycast_body_by_op(OP, &id, object);
+        }
+        if self.shapes.contains_key(&id) {
+            return self.raycast_shape_by_op(OP, &id, object);
+        }
+        if let Some(brep) = self.breps.get(&id).cloned() {
+            return raycast_brep_by_op(OP, &brep, object);
+        }
+        if let Some(entry) = self.surfaces.get(&id) {
+            let brep = entry.brep.clone();
+            return raycast_brep_by_op(OP, &brep, object);
+        }
+        let code = if id.starts_with("shape-") {
+            SHAPE_NOT_FOUND
+        } else if id.starts_with("brep-") {
+            BREP_NOT_FOUND
+        } else if id.starts_with("surface-") {
+            SURFACE_NOT_FOUND
+        } else {
+            BODY_NOT_FOUND
+        };
+        error_response(OP, code, format!("{id} 不存在"))
+    }
+
     pub(crate) fn body_raycast(&mut self, object: &Map<String, Value>) -> Value {
         let id = match required_string(object, &["id"], "body.raycast 需要非空字符串 id") {
             Ok(id) => id,
             Err(message) => return error_response("body.raycast", INVALID_PARAMETER, message),
         };
-        let Some(body) = self.bodies.get(&id) else {
-            return error_response("body.raycast", BODY_NOT_FOUND, format!("{id} 不存在"));
+        self.raycast_body_by_op("body.raycast", &id, object)
+    }
+
+    fn raycast_body_by_op(&mut self, op: &str, id: &str, object: &Map<String, Value>) -> Value {
+        let Some(body) = self.bodies.get(id) else {
+            return error_response(op, BODY_NOT_FOUND, format!("{id} 不存在"));
         };
-        let (origin, direction) = match ray_parameters(object, "body.raycast") {
+        let (origin, direction) = match ray_parameters(object, op) {
             Ok(ray) => ray,
             Err(response) => return response,
         };
-        if !self.raycasts.bodies.contains_key(&id) {
+        if !self.raycasts.bodies.contains_key(id) {
             // 冷启动：按默认选项（包围盒对角线 1e-3 弦高）建一次场景。
             let scene = RaycastScene::new(body);
-            self.raycasts.bodies.insert(id.clone(), scene);
+            self.raycasts.bodies.insert(id.to_string(), scene);
         }
-        let Some(scene) = self.raycasts.bodies.get(&id) else {
-            return error_response(
-                "body.raycast",
-                OPERATION_FAILED,
-                "射线场景缓存异常：刚插入的场景不可见",
-            );
+        let Some(scene) = self.raycasts.bodies.get(id) else {
+            return error_response(op, OPERATION_FAILED, "射线场景缓存异常：刚插入的场景不可见");
         };
         let hit = match scene.raycast(origin, direction) {
             Ok(hit) => hit,
             Err(_) => {
                 // 方向已在 `ray_parameters` 里校验；这里只做防御性映射。
-                return error_response(
-                    "body.raycast",
-                    INVALID_PARAMETER,
-                    "direction 不能是零向量或非有限向量",
-                );
+                return error_response(op, INVALID_PARAMETER, "direction 不能是零向量或非有限向量");
             }
         };
-        json!({ "ok": true, "op": "body.raycast", "hit": hit_json(hit.as_ref()) })
+        json!({ "ok": true, "op": op, "hit": hit_json(hit.as_ref()) })
     }
 
     pub(crate) fn shape_raycast(&mut self, object: &Map<String, Value>) -> Value {
@@ -97,43 +125,58 @@ impl Session {
             Ok(id) => id,
             Err(message) => return error_response("shape.raycast", INVALID_PARAMETER, message),
         };
-        let Some(entry) = self.shapes.get(&id) else {
-            return error_response("shape.raycast", SHAPE_NOT_FOUND, format!("{id} 不存在"));
+        self.raycast_shape_by_op("shape.raycast", &id, object)
+    }
+
+    fn raycast_shape_by_op(&mut self, op: &str, id: &str, object: &Map<String, Value>) -> Value {
+        let Some(entry) = self.shapes.get(id) else {
+            return error_response(op, SHAPE_NOT_FOUND, format!("{id} 不存在"));
         };
         // 线状 shape 也先校验方向：零方向是参数错误，不是"没命中"（协议 §9）。
-        let (origin, direction) = match ray_parameters(object, "shape.raycast") {
+        let (origin, direction) = match ray_parameters(object, op) {
             Ok(ray) => ray,
             Err(response) => return response,
         };
         if entry.kind != ShapeKind::Face {
-            return json!({ "ok": true, "op": "shape.raycast", "hit": null });
+            return json!({ "ok": true, "op": op, "hit": null });
         }
         let Some(brep) = entry.face.as_ref() else {
-            return json!({ "ok": true, "op": "shape.raycast", "hit": null });
+            return json!({ "ok": true, "op": op, "hit": null });
         };
-        if !self.raycasts.shapes.contains_key(&id) {
+        if !self.raycasts.shapes.contains_key(id) {
             let scene = RaycastScene::new(brep);
-            self.raycasts.shapes.insert(id.clone(), scene);
+            self.raycasts.shapes.insert(id.to_string(), scene);
         }
-        let Some(scene) = self.raycasts.shapes.get(&id) else {
-            return error_response(
-                "shape.raycast",
-                OPERATION_FAILED,
-                "射线场景缓存异常：刚插入的场景不可见",
-            );
+        let Some(scene) = self.raycasts.shapes.get(id) else {
+            return error_response(op, OPERATION_FAILED, "射线场景缓存异常：刚插入的场景不可见");
         };
         let hit = match scene.raycast(origin, direction) {
             Ok(hit) => hit,
             Err(_) => {
-                return error_response(
-                    "shape.raycast",
-                    INVALID_PARAMETER,
-                    "direction 不能是零向量或非有限向量",
-                );
+                return error_response(op, INVALID_PARAMETER, "direction 不能是零向量或非有限向量");
             }
         };
-        json!({ "ok": true, "op": "shape.raycast", "hit": hit_json(hit.as_ref()) })
+        json!({ "ok": true, "op": op, "hit": hit_json(hit.as_ref()) })
     }
+}
+
+fn raycast_brep_by_op(
+    op: &str,
+    brep: &geom_core::brep::Brep,
+    object: &Map<String, Value>,
+) -> Value {
+    let (origin, direction) = match ray_parameters(object, op) {
+        Ok(ray) => ray,
+        Err(response) => return response,
+    };
+    let scene = RaycastScene::new(brep);
+    let hit = match scene.raycast(origin, direction) {
+        Ok(hit) => hit,
+        Err(_) => {
+            return error_response(op, INVALID_PARAMETER, "direction 不能是零向量或非有限向量");
+        }
+    };
+    json!({ "ok": true, "op": op, "hit": hit_json(hit.as_ref()) })
 }
 
 /// 命中 → 协议 §9 的 `hit` 对象；无交 → JSON `null`。

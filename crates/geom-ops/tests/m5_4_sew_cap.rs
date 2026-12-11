@@ -86,7 +86,6 @@ fn remove_face_complete(brep: &mut Brep, face_index: usize) {
         });
     }
     let mut faces = Vec::new();
-    let mut attributes = Vec::new();
     for (index, other) in brep.faces.iter().enumerate() {
         if index == face_index {
             continue;
@@ -99,15 +98,13 @@ fn remove_face_complete(brep: &mut Brep, face_index: usize) {
                 .map(|loop_index| loop_map[*loop_index])
                 .collect(),
             reversed: other.reversed,
+            natural_domain: other.natural_domain,
+            trim_history: None,
         });
-        let mut attribute = brep.face_attributes.get(index).cloned().unwrap_or_default();
-        attribute.trim_history = None;
-        attributes.push(attribute);
     }
     brep.trims = trims;
     brep.loops = loops;
     brep.faces = faces;
-    brep.face_attributes = attributes;
     brep.shells.clear();
     brep.flags.closed = false;
     brep.flags.solid = false;
@@ -184,14 +181,12 @@ fn planar_quad_face(origin: Point3, normal: Vec3, x_axis: Vec3, mut corners: [Po
         kind: geom_core::LoopKind::Outer,
         trims: vec![0, 1, 2, 3],
     });
+    let polygon: Vec<[f64; 2]> = corners.iter().map(|corner| uv(*corner)).collect();
+    let domain = geom_ops::natural_domain_from_polygon(&polygon).expect("natural domain");
     brep.faces.push(Face {
         surface: 0,
         loops: vec![0],
         reversed: false,
-    });
-    let polygon: Vec<[f64; 2]> = corners.iter().map(|corner| uv(*corner)).collect();
-    let domain = geom_ops::natural_domain_from_polygon(&polygon).expect("natural domain");
-    brep.face_attributes.push(geom_core::FaceAttributes {
         natural_domain: Some(NaturalDomain::new(domain.u, domain.v)),
         trim_history: None,
     });
@@ -509,12 +504,8 @@ fn sew_non_manifold_is_explicit() {
         kind: source_loop.kind,
         trims,
     });
-    brep.faces.push(Face {
-        surface: face.surface,
-        loops: vec![loop_index],
-        reversed: face.reversed,
-    });
-    brep.face_attributes.push(Default::default());
+    brep.faces
+        .push(Face::new(face.surface, vec![loop_index], face.reversed));
     assert_eq!(error_code(sew_faces(&[brep], 1e-6)), "sew.non-manifold");
 }
 
@@ -1023,11 +1014,9 @@ fn sew_and_cap_degenerate_and_topology_error_cases() {
             kind: geom_core::LoopKind::Outer,
             trims: vec![trim_idx],
         });
-        nm_brep.faces.push(geom_core::Face {
-            surface: s0,
-            loops: vec![loop_idx],
-            reversed: false,
-        });
+        nm_brep
+            .faces
+            .push(geom_core::Face::new(s0, vec![loop_idx], false));
     }
     assert_eq!(
         error_code(cap_boundaries(&nm_brep, CapOptions::default())),
@@ -1074,11 +1063,9 @@ fn sew_and_cap_degenerate_and_topology_error_cases() {
         kind: geom_core::LoopKind::Outer,
         trims: vec![0],
     });
-    open_chain.faces.push(geom_core::Face {
-        surface: 0,
-        loops: vec![0],
-        reversed: false,
-    });
+    open_chain
+        .faces
+        .push(geom_core::Face::new(0, vec![0], false));
     assert_eq!(
         error_code(cap_boundaries(&open_chain, CapOptions::default())),
         "cap.boundary"

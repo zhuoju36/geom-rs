@@ -21,7 +21,7 @@
 use std::collections::HashMap;
 
 use geom_core::brep::{
-    Brep, BrepFlags, Edge, Face, FaceAttributes, Loop, LoopKind, NaturalDomain, Shell, Trim, Vertex,
+    Brep, BrepFlags, Edge, Face, Loop, LoopKind, NaturalDomain, Shell, Trim, Vertex,
 };
 use geom_core::curve::{Curve, LineCurve};
 use geom_core::math::{Box3, Point3, Vec3};
@@ -666,7 +666,6 @@ pub(crate) struct TopologyBuilder {
     trims: Vec<Trim>,
     loops: Vec<Loop>,
     faces: Vec<Face>,
-    attributes: Vec<FaceAttributes>,
     edge_map: HashMap<(usize, usize), usize>,
     edge_uses: Vec<usize>,
     edge_orientation_conflict: Vec<bool>,
@@ -687,7 +686,6 @@ impl TopologyBuilder {
             trims: Vec::new(),
             loops: Vec::new(),
             faces: Vec::new(),
-            attributes: Vec::new(),
             edge_map: HashMap::new(),
             edge_uses: Vec::new(),
             edge_orientation_conflict: Vec::new(),
@@ -806,15 +804,13 @@ impl TopologyBuilder {
             kind: LoopKind::Outer,
             trims: loop_trims,
         });
+        // 自然参数域（供 M4.2 面积/体积工具采样）。
+        let (minimum, maximum) = bounding_box(&uv).unwrap_or(([0.0, 0.0], [0.0, 0.0]));
+        let domain = NaturalDomain::new([minimum[0], maximum[0]], [minimum[1], maximum[1]]);
         self.faces.push(Face {
             surface: surface_index,
             loops: vec![loop_index],
             reversed: false,
-        });
-        // 自然参数域（供 M4.2 面积/体积工具采样）。
-        let (minimum, maximum) = bounding_box(&uv).unwrap_or(([0.0, 0.0], [0.0, 0.0]));
-        let domain = NaturalDomain::new([minimum[0], maximum[0]], [minimum[1], maximum[1]]);
-        self.attributes.push(FaceAttributes {
             natural_domain: domain.is_valid().then_some(domain),
             trim_history: None,
         });
@@ -938,7 +934,6 @@ impl TopologyBuilder {
             })
             .collect();
         brep.shells = shells;
-        brep.face_attributes = self.attributes;
         brep.flags = BrepFlags {
             solid: watertight,
             closed: watertight,

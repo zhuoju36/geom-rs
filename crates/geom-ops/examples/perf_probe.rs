@@ -777,12 +777,8 @@ fn planar_face(points: &[Point3], normal: Vec3) -> Brep {
         kind: geom_core::brep::LoopKind::Outer,
         trims,
     });
-    brep.faces.push(geom_core::brep::Face {
-        surface: 0,
-        loops: vec![loop_index],
-        reversed: false,
-    });
-    brep.ensure_face_attributes();
+    brep.faces
+        .push(geom_core::brep::Face::new(0, vec![loop_index], false));
     brep
 }
 

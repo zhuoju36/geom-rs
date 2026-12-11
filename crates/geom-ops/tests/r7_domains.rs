@@ -115,11 +115,7 @@ fn plane_rectangle_brep(u: f64, v: f64) -> Brep {
     brep.flags.topology_complete = false;
     brep.surfaces.push(xy_plane());
     let loop_index = push_uv_line_loop(&mut brep, &[[0.0, 0.0], [u, 0.0], [u, v], [0.0, v]]);
-    brep.faces.push(Face {
-        surface: 0,
-        loops: vec![loop_index],
-        reversed: false,
-    });
+    brep.faces.push(Face::new(0, vec![loop_index], false));
     brep
 }
 

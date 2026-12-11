@@ -1,17 +1,16 @@
-//! BREP 快照（协议 §10）：单字段 `codec` 判别后端，geom 后端的 payload 是
-//! [`Brep`] 的 serde JSON 文本。
+//! BREP 快照（协议 §10 + ADR-0001）：单字段 `codec` 判别后端，v2 的 payload 是
+//! 直接内嵌的 [`Brep`] 结构化 JSON（`geom-brep@2`），同时兼容读取旧字符串版 `geom-brep@1`。
 //!
 //! - [`capture`] / [`capture_faces`]：把 Brep（或选中面缝成的独立 Brep）写成
-//!   可持久化快照，附带拓扑摘要；
-//! - [`restore`]：只接受 [`CODEC`]；先判 codec，再反序列化并 `Brep::validate()`，
+//!   可持久化快照，可选附带拓扑摘要（`include_summary`）；
+//! - [`restore`] / [`restore_value`]：接受 [`CODEC`] 与 [`LEGACY_CODEC`]；
+//!   先判 codec，再反序列化（支持结构化 JSON 对象或 JSON 字符串）并 `Brep::validate()`，
 //!   失败分 `unsupported-codec` / `invalid-payload` 两种稳定错误码；
-//! - 快照**不含网格**：bio 侧用既有 `tessellate` / `surface.tessellate` 取网格后
-//!   自己组装 `GeoBrepSnapshot.mesh`（协议 §10 明确）。
+//! - 快照**不含网格**：bio 侧按需取网格或摘要。
 //!
 //! 拓扑摘要口径（协议 §10 逐字）：
 //! - `faceAreas`：`geom_ops::face_area` 逐面；
-//! - `faceTriangleCounts`：逐面单面 Brep 三角化计数（与 sidecar `tessellate`
-//!   的逐面做法一致）；
+//! - `faceTriangleCounts`：单次整体 `tessellate` 后按 `face_of_triangle` 计数；
 //! - `edges`：`edge_polyline` + `edge_face_ids`；
 //! - `solid`：`naked_edges(brep).is_empty()`。
 //!
@@ -25,14 +24,18 @@ use geom_core::brep::Brep;
 use geom_core::math::Point3;
 use geom_mesh::{tessellate, TessellationOptions};
 use serde::Serialize;
+use serde_json::Value;
 
 use crate::construct::{analytic_seam_area, brep_bounds, naked_edges};
 use crate::error::{OpsError, OpsResult};
 use crate::surface_edit::face_area;
 use crate::surface_shape::{edge_face_ids, edge_polyline};
 
-/// 协议 §10 的 geom 后端 codec：`Brep` 的 serde JSON 文本。
-pub const CODEC: &str = "geom-brep@1";
+/// 协议 §10 / ADR-0001 的 geom 后端 codec：结构化 [`Brep`] JSON 对象。
+pub const CODEC: &str = "geom-brep@2";
+
+/// 过渡期兼容读取的旧版 codec：转义 JSON 字符串载荷。
+pub const LEGACY_CODEC: &str = "geom-brep@1";
 
 /// 快照包围盒（`{"min":[x,y,z],"max":[x,y,z]}`，与响应字段一一对应）。
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -59,16 +62,14 @@ pub struct TopologySummary {
     pub edges: Vec<EdgeTopology>,
 }
 
-/// BREP 快照：codec + payload + 拓扑摘要 + 质量属性。
-///
-/// `data` 是 `serde_json::to_string(&brep)` 的 JSON 文本（不是 base64）；bio 侧
-/// 用 `TextEncoder` 转字节、入库时再 base64。`codec` 恒为 [`CODEC`]。
+/// BREP 快照：codec + 结构化 payload + 可选拓扑摘要 + 质量属性。
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BrepSnapshot {
     pub codec: &'static str,
-    pub data: String,
-    pub topology: TopologySummary,
+    pub data: Brep,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub topology: Option<TopologySummary>,
     pub area: f64,
     pub bounds: SnapshotBounds,
     pub valid: bool,
@@ -151,22 +152,33 @@ pub fn capture_with_edge_tolerance(
     tolerance: f64,
     edge_tolerance: f64,
 ) -> OpsResult<BrepSnapshot> {
+    capture_with_options(brep, tolerance, edge_tolerance, true)
+}
+
+/// 完整参数捕获快照：`include_summary` 控制是否计算 `topology`（逐面面积/三角形数/边折线）。
+pub fn capture_with_options(
+    brep: &Brep,
+    tolerance: f64,
+    edge_tolerance: f64,
+    include_summary: bool,
+) -> OpsResult<BrepSnapshot> {
     check_tolerance(tolerance, "snapshot.tolerance", "面积/测量容差")?;
     check_tolerance(edge_tolerance, "snapshot.edge-tolerance", "边折线弦高容差")?;
 
-    let data = serde_json::to_string(brep).map_err(|error| {
-        OpsError::new(
-            "snapshot.serialize",
-            format!("Brep 序列化为 JSON 失败：{error}"),
-        )
-    })?;
-    let topology = topology_summary(brep, tolerance, edge_tolerance)?;
-    // `area` 与 `topology.faceAreas` 同源：总面积 = 逐面面积之和，避免两个字段
-    // 在同一份快照里给出互相矛盾的口径（`solid_area` 的逐面兜底已在本模块复用）。
-    let area = topology.face_areas.iter().sum();
+    let (topology, area) = if include_summary {
+        let summary = topology_summary(brep, tolerance, edge_tolerance)?;
+        let total = summary.face_areas.iter().sum();
+        (Some(summary), total)
+    } else {
+        let mut total = 0.0;
+        for face in 0..brep.faces.len() {
+            total += face_area_with_fallback(brep, face, tolerance)?;
+        }
+        (None, total)
+    };
     Ok(BrepSnapshot {
         codec: CODEC,
-        data,
+        data: brep.clone(),
         topology,
         area,
         bounds: snapshot_bounds(brep),
@@ -184,7 +196,7 @@ pub fn capture_with_edge_tolerance(
 /// 非空、互不重复、每项都 `< brep.faces.len()`；返回按**升序重排**后缝合，结果与
 /// 调用方顺序无关（bio `captureGeoBrepFaces` 契约同口径）。
 pub fn capture_faces(brep: &Brep, faces: &[usize], tolerance: f64) -> OpsResult<BrepSnapshot> {
-    capture_faces_with_edge_tolerance(brep, faces, tolerance, tolerance)
+    capture_faces_with_options(brep, faces, tolerance, tolerance, true)
 }
 
 /// 同 [`capture_faces`]，但边折线采样单独给弦高容差。
@@ -194,23 +206,57 @@ pub fn capture_faces_with_edge_tolerance(
     tolerance: f64,
     edge_tolerance: f64,
 ) -> OpsResult<BrepSnapshot> {
-    let selected = select_faces(brep, faces, tolerance)?;
-    capture_with_edge_tolerance(&selected, tolerance, edge_tolerance)
+    capture_faces_with_options(brep, faces, tolerance, edge_tolerance, true)
 }
 
-/// 从快照 payload 还原一个 Brep（协议 §10 `brep.restore`）。
-///
-/// 先判 `codec`：不是 [`CODEC`] 一律 [`RestoreErrorKind::UnsupportedCodec`]，不
-/// 尝试读取；codec 匹配后 JSON 损坏 / 字段非法 / `Brep::validate()` 失败都是
-/// [`RestoreErrorKind::InvalidPayload`]。任何失败都不返回半成品。
-pub fn restore(codec: &str, data: &str) -> Result<Brep, RestoreError> {
-    if codec != CODEC {
-        return Err(RestoreError::unsupported_codec(format!(
-            "快照 codec={codec:?}，当前 geom 后端只读 {CODEC:?}；跨 codec 不做转换"
-        )));
+/// 完整参数捕获选中面快照。
+pub fn capture_faces_with_options(
+    brep: &Brep,
+    faces: &[usize],
+    tolerance: f64,
+    edge_tolerance: f64,
+    include_summary: bool,
+) -> OpsResult<BrepSnapshot> {
+    let selected = select_faces(brep, faces, tolerance)?;
+    capture_with_options(&selected, tolerance, edge_tolerance, include_summary)
+}
+
+fn check_codec(codec: &str) -> Result<(), RestoreError> {
+    if codec == CODEC || codec == LEGACY_CODEC {
+        return Ok(());
     }
+    Err(RestoreError::unsupported_codec(format!(
+        "快照 codec={codec:?}，当前 geom 后端只读 {CODEC:?} / {LEGACY_CODEC:?}；跨 codec 不做转换"
+    )))
+}
+
+/// 从快照 JSON 文本还原一个 Brep（支持 [`CODEC`] 与 [`LEGACY_CODEC`]）。
+pub fn restore(codec: &str, data: &str) -> Result<Brep, RestoreError> {
+    check_codec(codec)?;
     let brep: Brep = serde_json::from_str(data)
         .map_err(|error| RestoreError::invalid_payload(format!("Brep JSON 解析失败：{error}")))?;
+    brep.validate().map_err(|errors| {
+        RestoreError::invalid_payload(format!("Brep 未通过拓扑/几何校验：{errors}"))
+    })?;
+    Ok(brep)
+}
+
+/// 从结构化 JSON 值或 JSON 字符串还原一个 Brep（支持 [`CODEC`] 与 [`LEGACY_CODEC`]）。
+pub fn restore_value(codec: &str, data: &Value) -> Result<Brep, RestoreError> {
+    check_codec(codec)?;
+    let brep: Brep = match data {
+        Value::Object(_) => serde_json::from_value(data.clone()).map_err(|error| {
+            RestoreError::invalid_payload(format!("Brep JSON 对象解析失败：{error}"))
+        })?,
+        Value::String(text) => serde_json::from_str(text).map_err(|error| {
+            RestoreError::invalid_payload(format!("Brep JSON 解析失败：{error}"))
+        })?,
+        other => {
+            return Err(RestoreError::invalid_payload(format!(
+                "data 必须是 Brep JSON 对象或 JSON 字符串，实际：{other}"
+            )));
+        }
+    };
     brep.validate().map_err(|errors| {
         RestoreError::invalid_payload(format!("Brep 未通过拓扑/几何校验：{errors}"))
     })?;
@@ -250,10 +296,17 @@ fn topology_summary(
     edge_tolerance: f64,
 ) -> OpsResult<TopologySummary> {
     let mut face_areas = Vec::with_capacity(brep.faces.len());
-    let mut face_triangle_counts = Vec::with_capacity(brep.faces.len());
     for face in 0..brep.faces.len() {
         face_areas.push(face_area_with_fallback(brep, face, tolerance)?);
-        face_triangle_counts.push(face_triangle_count(brep, face));
+    }
+    let mut face_triangle_counts = vec![0usize; brep.faces.len()];
+    if !brep.faces.is_empty() {
+        let mesh = tessellate(brep, TessellationOptions::default());
+        for &face in &mesh.face_of_triangle {
+            if let Some(count) = face_triangle_counts.get_mut(face) {
+                *count += 1;
+            }
+        }
     }
     let mut edges = Vec::with_capacity(brep.edges.len());
     for edge in 0..brep.edges.len() {
@@ -284,20 +337,6 @@ fn face_area_with_fallback(brep: &Brep, face: usize, tolerance: f64) -> OpsResul
             None => Err(error),
         },
     }
-}
-
-/// 逐面三角形数：单面 Brep 三角化后取 `indices.len()`（与 sidecar `tessellate`
-/// 的逐面拼装做法一致；缺省三角化选项与 `tessellate` op 相同）。
-fn face_triangle_count(brep: &Brep, face: usize) -> usize {
-    let mut single = brep.clone();
-    single.faces = vec![brep.faces[face].clone()];
-    if !brep.face_attributes.is_empty() {
-        single.face_attributes = vec![brep.face_attributes.get(face).cloned().unwrap_or_default()];
-    }
-    tessellate(&single, TessellationOptions::default())
-        .mesh
-        .indices
-        .len()
 }
 
 fn select_faces(brep: &Brep, faces: &[usize], tolerance: f64) -> OpsResult<Brep> {

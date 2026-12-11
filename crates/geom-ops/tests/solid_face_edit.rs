@@ -552,11 +552,8 @@ fn single_face_trim_still_has_no_shells_and_open_flags() {
         kind: LoopKind::Outer,
         trims,
     });
-    brep.faces.push(geom_core::brep::Face {
-        surface: 0,
-        loops: vec![loop_index],
-        reversed: false,
-    });
+    brep.faces
+        .push(geom_core::brep::Face::new(0, vec![loop_index], false));
 
     let trimmed = trim_face(
         &brep,
@@ -623,11 +620,8 @@ fn single_face_cylinder_trim_matches_analytic_area_and_stays_open() {
         kind: LoopKind::Outer,
         trims,
     });
-    brep.faces.push(geom_core::brep::Face {
-        surface: 0,
-        loops: vec![loop_index],
-        reversed: false,
-    });
+    brep.faces
+        .push(geom_core::brep::Face::new(0, vec![loop_index], false));
 
     let trimmed = trim_face(
         &brep,

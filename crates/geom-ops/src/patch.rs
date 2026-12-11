@@ -246,15 +246,13 @@ pub fn patch_surface(boundaries: &[Vec<Point3>]) -> PatchResult<Brep> {
         tolerance,
     )
     .map_err(|error| PatchError::new("patch.topology", error.to_string()))?;
-    let face_index = brep.faces.len();
     brep.faces.push(Face {
         surface: surface_index,
         loops: vec![loop_index],
         reversed: false,
+        natural_domain: Some(NaturalDomain::new([0.0, 1.0], [0.0, 1.0])),
+        trim_history: None,
     });
-    brep.ensure_face_attributes();
-    brep.face_attributes[face_index].natural_domain =
-        Some(NaturalDomain::new([0.0, 1.0], [0.0, 1.0]));
     brep.validate().map_err(|errors| {
         PatchError::new(
             "patch.topology",

@@ -3,7 +3,7 @@
 
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
-use geom_core::brep::{Brep, FaceAttributes, Loop, LoopKind, NaturalDomain, Trim};
+use geom_core::brep::{Brep, Loop, LoopKind, NaturalDomain, Trim};
 use geom_core::curve::{ArcCurve, Curve, LineCurve, PolylineCurve};
 use geom_core::surface::{RevolutionSurface, SphereSurface};
 use geom_core::{Edge, Face, Point3, Surface, Vec3, Vertex};
@@ -155,18 +155,14 @@ fn sphere_cap_patch(radius: f64, v1: f64) -> Brep {
         kind: LoopKind::Outer,
         trims,
     });
-    let face_index = brep.faces.len();
     brep.faces.push(Face {
         surface: 0,
         loops: vec![loop_index],
         reversed: false,
-    });
-    brep.surfaces.push(surface);
-    brep.ensure_face_attributes();
-    brep.face_attributes[face_index] = FaceAttributes {
         natural_domain: Some(NaturalDomain::new([0.0, TAU], [v0, v1])),
         trim_history: None,
-    };
+    });
+    brep.surfaces.push(surface);
     brep.validate().expect("球缺补片输入必须合法");
     brep
 }
@@ -278,18 +274,14 @@ fn spherical_lune_patch(radius: f64, angle: f64) -> Brep {
         kind: LoopKind::Outer,
         trims,
     });
-    let face_index = brep.faces.len();
     brep.faces.push(Face {
         surface: 0,
         loops: vec![loop_index],
         reversed: false,
-    });
-    brep.surfaces.push(surface);
-    brep.ensure_face_attributes();
-    brep.face_attributes[face_index] = FaceAttributes {
         natural_domain: Some(NaturalDomain::new([0.0, angle], [v0, v1])),
         trim_history: None,
-    };
+    });
+    brep.surfaces.push(surface);
     brep.validate().expect("球面月牙输入必须合法");
     brep
 }

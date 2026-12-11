@@ -85,9 +85,25 @@ impl CurveTable {
         }
     }
 
-    fn remove(&mut self, id: &str) -> bool {
+    pub(crate) fn remove(&mut self, id: &str) -> bool {
         self.entries.remove(id).is_some()
     }
+
+    pub(crate) fn contains_key(&self, id: &str) -> bool {
+        self.entries.contains_key(id)
+    }
+}
+
+pub(crate) fn tessellate_curve_op(
+    table: &CurveTable,
+    object: &Map<String, Value>,
+    op: &str,
+) -> Value {
+    let mut response = tessellate(table, object);
+    if let Some(map) = response.as_object_mut() {
+        map.insert("op".to_string(), Value::String(op.to_string()));
+    }
+    response
 }
 
 /// 曲线 op 的分派入口；未知 `curve.*` → `invalid-parameter`（与契约 §1 一致）。

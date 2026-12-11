@@ -73,11 +73,7 @@ fn plane_rectangle(width: f64, height: f64) -> Brep {
         kind: LoopKind::Outer,
         trims,
     });
-    brep.faces.push(Face {
-        surface: 0,
-        loops: vec![loop_index],
-        reversed: false,
-    });
+    brep.faces.push(Face::new(0, vec![loop_index], false));
     brep
 }
 
@@ -183,7 +179,7 @@ fn trim_face_open_cut_and_history_accumulation() {
     let area = face_area(&trimmed, 0, 1e-9).unwrap();
     assert!((area - 1.0).abs() < 1e-7, "area = {area}");
     assert!(
-        trimmed.face_attributes[0]
+        trimmed.faces[0]
             .trim_history
             .as_ref()
             .is_some_and(|history| !history.original_loops.is_empty()),
@@ -193,7 +189,7 @@ fn trim_face_open_cut_and_history_accumulation() {
     // 第二次 trim（仍有 trim 历史）：original_loops 必须保留第一次的原环，而不是覆盖。
     let second = TrimCurve::Uv(vec![[-0.5, 0.5], [2.5, 0.5]]);
     let twice = trim_face(&trimmed, 0, &second, &TrimOptions::default()).expect("第二次 trim");
-    let history = twice.face_attributes[0].trim_history.as_ref().unwrap();
+    let history = twice.faces[0].trim_history.as_ref().unwrap();
     assert_eq!(history.original_loops.len(), 1);
     // 历史里保存的是“原始外环”的 loop 下标（第一次 trim 前为 0），不是当前环。
     assert_eq!(history.original_loops[0], vec![0]);
@@ -442,11 +438,8 @@ fn two_face_brep(
             // 复用第二个环作为内环（仅用于触发 inner-loops 检查）。
             face_loops.push(loop_indices[1]);
         }
-        brep.faces.push(Face {
-            surface: face_surfaces[index],
-            loops: face_loops,
-            reversed: reversed[index],
-        });
+        brep.faces
+            .push(Face::new(face_surfaces[index], face_loops, reversed[index]));
     }
     brep
 }
@@ -554,17 +547,12 @@ fn join_faces_updates_shell_bookkeeping() {
         });
     }
     for loop_index in loop_indices {
-        brep.faces.push(Face {
-            surface: 0,
-            loops: vec![loop_index],
-            reversed: false,
-        });
+        brep.faces.push(Face::new(0, vec![loop_index], false));
     }
     brep.shells.push(geom_core::brep::Shell {
         faces: vec![0, 1],
         closed: false,
     });
-    brep.ensure_face_attributes();
 
     let report = join_faces(&brep, 0, 1, 1e-9).expect("合并两个共边面");
     assert_eq!(report.brep.faces.len(), 1);

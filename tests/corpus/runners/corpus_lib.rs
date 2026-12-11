@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use geom_core::brep::{
-    Brep, BrepFlags, Edge, Face, FaceAttributes, Loop, LoopKind, NaturalDomain, Shell, Trim, Vertex,
+    Brep, BrepFlags, Edge, Face, Loop, LoopKind, NaturalDomain, Shell, Trim, Vertex,
 };
 use geom_core::curve::{
     ArcCurve, Curve, EllipseCurve, LineCurve, NurbsCurve, PolyCurve, PolylineCurve,
@@ -1111,11 +1111,7 @@ fn plane_rect_brep(u: f64, v: f64) -> Result<Brep, String> {
         kind: LoopKind::Outer,
         trims,
     });
-    brep.faces.push(Face {
-        surface: 0,
-        loops: vec![loop_index],
-        reversed: false,
-    });
+    brep.faces.push(Face::new(0, vec![loop_index], false));
     Ok(brep)
 }
 
@@ -1150,11 +1146,7 @@ fn uv_face_brep(surface: Surface, u: [f64; 2], v: [f64; 2]) -> Result<Brep, Stri
         kind: LoopKind::Outer,
         trims,
     });
-    brep.faces.push(Face {
-        surface: 0,
-        loops: vec![loop_index],
-        reversed: false,
-    });
+    brep.faces.push(Face::new(0, vec![loop_index], false));
     Ok(brep)
 }
 
@@ -1283,7 +1275,6 @@ fn uv_arc(center: [f64; 2], radius: f64, start: f64, end: f64) -> Curve {
 
 struct BrepAssembler {
     brep: Brep,
-    attributes: Vec<FaceAttributes>,
 }
 
 impl BrepAssembler {
@@ -1296,10 +1287,7 @@ impl BrepAssembler {
             periodic_u: None,
             periodic_v: None,
         };
-        Self {
-            attributes: Vec::new(),
-            brep,
-        }
+        Self { brep }
     }
 
     fn vertex(&mut self, point: Point3) -> usize {
@@ -1366,8 +1354,6 @@ impl BrepAssembler {
             surface: surface_index,
             loops: vec![loop_index],
             reversed: false,
-        });
-        self.attributes.push(FaceAttributes {
             natural_domain,
             trim_history: None,
         });
@@ -1377,7 +1363,6 @@ impl BrepAssembler {
     fn finish(self) -> Result<Brep, String> {
         let mut brep = self.brep;
         let face_count = brep.faces.len();
-        brep.face_attributes = self.attributes;
         brep.shells.push(Shell {
             faces: (0..face_count).collect(),
             closed: true,

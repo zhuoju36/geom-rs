@@ -64,7 +64,7 @@
 
 use std::collections::BTreeMap;
 
-use geom_core::brep::{Brep, FaceAttributes, LoopKind, NaturalDomain, Trim};
+use geom_core::brep::{Brep, LoopKind, NaturalDomain, Trim};
 use geom_core::curve::Curve;
 use geom_core::math::{Point3, Vec3};
 use geom_core::surface::PlaneSurface;
@@ -786,17 +786,13 @@ fn add_surface_cap_face(brep: &mut Brep, plan: &SurfaceCapPlan, tolerance: f64) 
         trims.push(append_trim(brep, trim));
     }
     let loop_index = append_loop(brep, LoopKind::Outer, trims);
-    let face = brep.faces.len();
     brep.faces.push(geom_core::Face {
         surface: surface_index,
         loops: vec![loop_index],
         reversed: plan.face_reversed,
-    });
-    brep.ensure_face_attributes();
-    brep.face_attributes[face] = FaceAttributes {
         natural_domain: Some(plan.natural_domain),
         trim_history: None,
-    };
+    });
     Ok(())
 }
 
@@ -817,10 +813,10 @@ fn merge_parts(sources: &[Brep], tolerance: f64) -> OpsResult<(Brep, Vec<usize>)
 
         merged.surfaces.extend(source.surfaces.iter().cloned());
         merged.curves.extend(source.curves.iter().cloned());
-        // 曲线附加属性（源参数域）按曲线下标并行拷贝。
-        let mut curve_attributes = source.curve_attributes.clone();
-        curve_attributes.resize(source.curves.len(), Default::default());
-        merged.curve_attributes.extend(curve_attributes);
+        // 曲线源参数域按偏移后曲线下标拷贝。
+        for &src_curve in source.curve_source_domains.keys() {
+            merged.copy_curve_source_domain(curve_offset + src_curve, source, src_curve);
+        }
 
         merged
             .vertices
@@ -859,26 +855,23 @@ fn merge_parts(sources: &[Brep], tolerance: f64) -> OpsResult<(Brep, Vec<usize>)
                     .collect(),
             });
         }
-        for (face_index, face) in source.faces.iter().enumerate() {
-            merged.faces.push(Face {
-                surface: face.surface + surface_offset,
-                loops: face.loops.iter().map(|index| index + loop_offset).collect(),
-                reversed: face.reversed,
-            });
-            face_part.push(part);
-            let mut attributes = source
-                .face_attributes
-                .get(face_index)
-                .cloned()
-                .unwrap_or_default();
-            if let Some(history) = &mut attributes.trim_history {
+        for face in &source.faces {
+            let mut trim_history = face.trim_history.clone();
+            if let Some(history) = &mut trim_history {
                 for group in &mut history.original_loops {
                     for loop_index in group.iter_mut() {
                         *loop_index += loop_offset;
                     }
                 }
             }
-            merged.face_attributes.push(attributes);
+            merged.faces.push(Face {
+                surface: face.surface + surface_offset,
+                loops: face.loops.iter().map(|index| index + loop_offset).collect(),
+                reversed: face.reversed,
+                natural_domain: face.natural_domain,
+                trim_history,
+            });
+            face_part.push(part);
         }
     }
     Ok((merged, face_part))
@@ -991,8 +984,8 @@ fn prune_unreferenced(brep: &mut Brep) {
     brep.trims = trims;
     brep.loops = loops;
     // trimHistory 失效，清空；naturalDomain 保留。
-    for attributes in &mut brep.face_attributes {
-        attributes.trim_history = None;
+    for face in &mut brep.faces {
+        face.trim_history = None;
     }
     compact_edges_and_vertices(brep);
 }
@@ -1084,15 +1077,6 @@ fn compact_edges_and_vertices(brep: &mut Brep) {
             .and_then(|vertex| vertex_map.get(vertex).copied().filter(|&m| m != usize::MAX));
     }
     brep.vertices = vertices;
-
-    if brep.face_attributes.len() != brep.faces.len() {
-        brep.face_attributes
-            .resize(brep.faces.len(), FaceAttributes::default());
-    }
-    if brep.curve_attributes.len() != brep.curves.len() {
-        brep.curve_attributes
-            .resize(brep.curves.len(), Default::default());
-    }
 }
 
 /// 按共享边的连通性重建 shells，并置 `closed/solid`。
@@ -1892,11 +1876,7 @@ fn add_planar_cap_face(brep: &mut Brep, plan: &LoopPlan, tolerance: f64) -> OpsR
         .ok_or_else(|| OpsError::new("cap.degenerate", "封盖自然域退化"))?;
     let loop_index = append_loop(brep, LoopKind::Outer, trims);
     let face = append_face(brep, surface_index, vec![loop_index]);
-    brep.ensure_face_attributes();
-    brep.face_attributes[face] = FaceAttributes {
-        natural_domain: Some(natural_domain),
-        trim_history: None,
-    };
+    brep.set_face_natural_domain(face, natural_domain);
     Ok(())
 }
 
@@ -1911,10 +1891,6 @@ fn append_surface(brep: &mut Brep, surface: Surface) -> usize {
 fn append_curve(brep: &mut Brep, curve: Curve) -> usize {
     let index = brep.curves.len();
     brep.curves.push(curve);
-    if brep.curve_attributes.len() < brep.curves.len() {
-        brep.curve_attributes
-            .resize(brep.curves.len(), Default::default());
-    }
     index
 }
 
@@ -1932,11 +1908,7 @@ fn append_loop(brep: &mut Brep, kind: LoopKind, trims: Vec<usize>) -> usize {
 
 fn append_face(brep: &mut Brep, surface: usize, loops: Vec<usize>) -> usize {
     let index = brep.faces.len();
-    brep.faces.push(Face {
-        surface,
-        loops,
-        reversed: false,
-    });
+    brep.faces.push(Face::new(surface, loops, false));
     index
 }
 
@@ -2042,11 +2014,7 @@ mod tests {
             kind: LoopKind::Outer,
             trims: vec![0, 1, 2, 3],
         });
-        brep.faces.push(Face {
-            surface: 0,
-            loops: vec![0],
-            reversed: false,
-        });
+        brep.faces.push(Face::new(0, vec![0], false));
         brep
     }
 

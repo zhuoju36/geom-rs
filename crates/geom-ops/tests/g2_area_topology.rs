@@ -12,9 +12,7 @@ use std::f64::consts::TAU;
 use std::fs;
 use std::path::PathBuf;
 
-use geom_core::brep::{
-    Brep, Edge, Face, FaceAttributes, Loop, LoopKind, NaturalDomain, Shell, Trim, Vertex,
-};
+use geom_core::brep::{Brep, Edge, Face, Loop, LoopKind, NaturalDomain, Shell, Trim, Vertex};
 use geom_core::curve::{Curve, LineCurve, PolylineCurve};
 use geom_core::surface::{CylinderSurface, PlaneSurface};
 use geom_core::{Point3, Surface, Vec3};
@@ -84,12 +82,9 @@ fn cylinder_seam_brep(radius: f64, height: f64, flags_closed: bool) -> Brep {
         surface: 0,
         loops: vec![0],
         reversed: false,
-    });
-    brep.ensure_face_attributes();
-    brep.face_attributes[0] = FaceAttributes {
         natural_domain: Some(NaturalDomain::new([0.0, TAU], [0.0, height])),
         trim_history: None,
-    };
+    });
     brep.shells.push(Shell {
         faces: vec![0],
         closed: true,
@@ -160,11 +155,7 @@ fn open_shell_square_brep() -> Brep {
         kind: LoopKind::Outer,
         trims: vec![0, 1, 2, 3],
     });
-    brep.faces.push(Face {
-        surface: 0,
-        loops: vec![0],
-        reversed: false,
-    });
+    brep.faces.push(Face::new(0, vec![0], false));
     brep.shells.push(Shell {
         faces: vec![0],
         closed: false,

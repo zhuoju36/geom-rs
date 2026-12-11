@@ -567,47 +567,56 @@ fn brep_chain_surface_trim_offset() {
 
 #[test]
 fn brep_chain_brep_base_step_trim_offset() {
-    // 阶段一：造一个 4×4 平面并 capture，取 dataBase64 作为 brep 底步骤 payload。
+    // 阶段一：造一个 4×4 平面并 capture，测试 v2 结构化 data 与兼容 dataBase64 两种 brep 底步骤。
     let (captured, output) = run_model(&[
         "{\"op\":\"surface.create\",\"spec\":{\"kind\":\"planar\",\"points\":[[0,0,0],[4,0,0],[4,4,0],[0,4,0]]}}",
         "{\"op\":\"brep.capture\",\"id\":\"surface-1\"}",
         "{\"op\":\"close\"}",
     ]);
     assert!(output.status.success(), "退出码应为 0：{output:?}");
-    let data = captured[1]["data"]
-        .as_str()
-        .expect("brep.capture 应返回 JSON 文本 data");
-    let encoded = base64_encode(data.as_bytes());
+    let data = &captured[1]["data"];
+    assert!(
+        data.is_object(),
+        "geom-brep@2 的 brep.capture 应返回结构化 JSON 对象 data"
+    );
+    let data_text = serde_json::to_string(data).expect("序列化 Brep JSON");
+    let encoded = base64_encode(data_text.as_bytes());
 
-    let base = |codec: &str, payload: &str| {
+    let base_b64 = |codec: &str, payload: &str| {
         format!("{{\"type\":\"brep\",\"codec\":\"{codec}\",\"dataBase64\":\"{payload}\"}}")
     };
-    // 合法底步骤：capture 的 data（base64）→ trim 保留 2×2 → offset 0.5。
-    let good = format!(
+    let good_v2 = format!(
+        "{{\"op\":\"brep.chain\",\"steps\":[{{\"type\":\"brep\",\"codec\":\"geom-brep@2\",\"data\":{data_text}}},{{\"type\":\"trim\",\"keep\":\"inside\",\
+         \"cutters\":[{{\"points\":[[1,1,0],[3,1,0],[3,3,0],[1,3,0]]}}]}},\
+         {{\"type\":\"offset\",\"distance\":0.5}}]}}"
+    );
+    // 旧口径兼容：codec=geom-brep@1 + dataBase64 同样可执行。
+    let good_legacy = format!(
         "{{\"op\":\"brep.chain\",\"steps\":[{},{{\"type\":\"trim\",\"keep\":\"inside\",\
          \"cutters\":[{{\"points\":[[1,1,0],[3,1,0],[3,3,0],[1,3,0]]}}]}},\
          {{\"type\":\"offset\",\"distance\":0.5}}]}}",
-        base("geom-brep@1", &encoded)
+        base_b64("geom-brep@1", &encoded)
     );
     let bad_codec = format!(
         "{{\"op\":\"brep.chain\",\"steps\":[{}]}}",
-        base("geom-brep@0", &encoded)
+        base_b64("geom-brep@0", &encoded)
     );
     let bad_base64 = format!(
         "{{\"op\":\"brep.chain\",\"steps\":[{}]}}",
-        base("geom-brep@1", "!!!!")
+        base_b64("geom-brep@1", "!!!!")
     );
     let bad_payload = format!(
         "{{\"op\":\"brep.chain\",\"steps\":[{}]}}",
-        base("geom-brep@1", "AAAA")
+        base_b64("geom-brep@1", "AAAA")
     );
     let missing_payload =
-        "{\"op\":\"brep.chain\",\"steps\":[{\"type\":\"brep\",\"codec\":\"geom-brep@1\"}]}";
+        "{\"op\":\"brep.chain\",\"steps\":[{\"type\":\"brep\",\"codec\":\"geom-brep@2\"}]}";
     // 空 codec 与 `brep.restore` 同口径：unsupported-codec。
     let empty_codec = "{\"op\":\"brep.chain\",\"steps\":[{\"type\":\"brep\",\"codec\":\"\",\"dataBase64\":\"AAAA\"}]}";
 
     let (responses, output) = run_model(&[
-        good.as_str(),
+        good_v2.as_str(),
+        good_legacy.as_str(),
         bad_codec.as_str(),
         bad_base64.as_str(),
         bad_payload.as_str(),
@@ -617,22 +626,27 @@ fn brep_chain_brep_base_step_trim_offset() {
     ]);
     assert!(output.status.success(), "退出码应为 0：{output:?}");
 
-    let chain = &responses[0];
-    assert_ok(chain, "brep.chain");
-    assert_eq!(chain["kind"], "offset", "链的结果 kind = 最后一个编辑步骤");
-    assert_eq!(chain["valid"], true);
-    close(
-        number(&chain["area"]),
-        4.0,
-        1e-9,
-        "brep 底步骤 → trim → offset 面积",
-    );
+    for (slot, label) in [(0, "v2 结构化 data"), (1, "v1 dataBase64 兼容")] {
+        let chain = &responses[slot];
+        assert_ok(chain, "brep.chain");
+        assert_eq!(
+            chain["kind"], "offset",
+            "{label}: 链的结果 kind = 最后一个编辑步骤"
+        );
+        assert_eq!(chain["valid"], true);
+        close(
+            number(&chain["area"]),
+            4.0,
+            1e-9,
+            &format!("{label}: brep 底步骤 → trim → offset 面积"),
+        );
+    }
 
-    assert_error(&responses[1], "brep.chain", "unsupported-codec");
-    assert_error(&responses[2], "brep.chain", "invalid-payload");
+    assert_error(&responses[2], "brep.chain", "unsupported-codec");
     assert_error(&responses[3], "brep.chain", "invalid-payload");
-    assert_error(&responses[4], "brep.chain", "invalid-parameter");
-    assert_error(&responses[5], "brep.chain", "unsupported-codec");
+    assert_error(&responses[4], "brep.chain", "invalid-payload");
+    assert_error(&responses[5], "brep.chain", "invalid-parameter");
+    assert_error(&responses[6], "brep.chain", "unsupported-codec");
 }
 
 /// 测试用标准 base64 编码器（生产端只带解码器，见 `src/base64.rs`）。

@@ -9,7 +9,10 @@
 
 use geom_core::brep::Brep;
 use geom_core::math::{Point3, Vec3};
-use geom_ops::snapshot::{capture, capture_faces, restore, RestoreErrorKind, CODEC};
+use geom_ops::snapshot::{
+    capture, capture_faces, capture_with_options, restore, restore_value, RestoreErrorKind, CODEC,
+    LEGACY_CODEC,
+};
 use geom_ops::{box_solid, naked_edges};
 
 fn unit_box() -> Brep {
@@ -29,40 +32,51 @@ fn capture_restore_roundtrip_is_bitwise_identical() {
     let brep = unit_box();
     let snapshot = capture(&brep, 1e-9).expect("capture 失败");
     assert_eq!(snapshot.codec, CODEC);
-    assert!(!snapshot.data.is_empty(), "data 不能为空");
+    assert_eq!(snapshot.data, brep);
 
-    let restored = restore(CODEC, &snapshot.data).expect("restore 失败");
+    // 序列化后 data 应直接为 JSON 对象（不再双重转义为字符串）。
+    let snapshot_json = serde_json::to_value(&snapshot).expect("snapshot 序列化失败");
+    assert!(snapshot_json["data"].is_object());
+    let restored = restore_value(CODEC, &snapshot_json["data"]).expect("restore_value 失败");
     // PartialEq 覆盖 Brep 全家族：f64 逐位相等。
     assert_eq!(restored, brep, "往返后 Brep 必须与原始逐位一致");
     restored.validate().expect("往返结果必须通过 validate()");
 
+    // 旧 geom-brep@1 字符串形式也必须兼容还原。
+    let text = serde_json::to_string(&snapshot.data).expect("序列化");
+    assert_eq!(restore(LEGACY_CODEC, &text).expect("v1 restore 失败"), brep);
+
     // 再捕获一次，JSON 文本也必须逐字一致（serde_json 字段顺序稳定）。
     let again = capture(&restored, 1e-9).expect("二次 capture 失败");
-    assert_eq!(again.data, snapshot.data, "往返数据的 JSON 文本必须一致");
+    assert_eq!(again.data, snapshot.data, "往返数据必须一致");
+
+    // 按需关闭 topology 摘要时省略 topology 字段。
+    let light = capture_with_options(&brep, 1e-9, 0.01, false).expect("light capture");
+    assert!(light.topology.is_none());
+    let light_json = serde_json::to_value(&light).expect("light json");
+    assert!(light_json.get("topology").is_none());
 }
 
 #[test]
 fn unit_box_topology_summary_matches_contract_numbers() {
     let snapshot = capture(&unit_box(), 1e-9).expect("capture 失败");
+    let topology = snapshot.topology.as_ref().expect("含摘要");
     assert_eq!(snapshot.face_count, 6);
     assert_eq!(snapshot.edge_count, 12);
     assert_eq!(snapshot.vertex_count, 8);
     assert!(snapshot.valid, "单位盒必须 valid=true");
-    assert!(
-        snapshot.topology.solid,
-        "单位盒 naked_edges 为空 → solid=true"
-    );
-    assert_eq!(snapshot.topology.face_areas.len(), 6);
-    for (face, area) in snapshot.topology.face_areas.iter().enumerate() {
+    assert!(topology.solid, "单位盒 naked_edges 为空 → solid=true");
+    assert_eq!(topology.face_areas.len(), 6);
+    for (face, area) in topology.face_areas.iter().enumerate() {
         close(*area, 1.0, 1e-9, &format!("faceAreas[{face}]"));
     }
     assert_eq!(
-        snapshot.topology.face_triangle_counts,
+        topology.face_triangle_counts,
         vec![2usize; 6],
         "每张平面四边形面应三角化成 2 个三角形"
     );
-    assert_eq!(snapshot.topology.edges.len(), 12);
-    for (edge, info) in snapshot.topology.edges.iter().enumerate() {
+    assert_eq!(topology.edges.len(), 12);
+    for (edge, info) in topology.edges.iter().enumerate() {
         assert_eq!(
             info.points.len(),
             2,
@@ -86,6 +100,8 @@ fn capture_faces_two_adjacent_faces_yields_open_shell() {
     // 从拓扑摘要里找一条被 2 张面共享的边，确保选中的两张面确实相邻。
     let (first, second) = full
         .topology
+        .as_ref()
+        .expect("含摘要")
         .edges
         .iter()
         .find_map(|edge| match edge.face_indices.as_slice() {
@@ -95,20 +111,19 @@ fn capture_faces_two_adjacent_faces_yields_open_shell() {
         .expect("单位盒必须存在共享边");
 
     let snapshot = capture_faces(&brep, &[second, first], 1e-9).expect("capture_faces 失败");
+    let topology = snapshot.topology.as_ref().expect("含摘要");
     assert_eq!(snapshot.face_count, 2, "两张面缝成的 Brep 必须恰好 2 张面");
-    assert_eq!(snapshot.topology.face_areas.len(), 2);
-    let sum: f64 = snapshot.topology.face_areas.iter().sum();
+    assert_eq!(topology.face_areas.len(), 2);
+    let sum: f64 = topology.face_areas.iter().sum();
     close(sum, 2.0, 1e-9, "两张面的 faceAreas 之和");
     close(snapshot.area, sum, 1e-12, "area 必须等于逐面面积之和");
     close(snapshot.area, 2.0, 1e-9, "选中两面的面积");
 
     // 开放壳：不是实体，naked_edges 必须非空（如实断言，不硬凑闭合）。
-    assert!(
-        !snapshot.topology.solid,
-        "两张面缝成的开放壳不能声称 solid=true"
-    );
+    assert!(!topology.solid, "两张面缝成的开放壳不能声称 solid=true");
     assert!(snapshot.valid, "开放壳本身仍是合法 Brep（validate 通过）");
-    let restored = restore(CODEC, &snapshot.data).expect("capture_faces 结果必须可 restore");
+    let data = serde_json::to_value(&snapshot.data).expect("序列化");
+    let restored = restore_value(CODEC, &data).expect("capture_faces 结果必须可 restore");
     restored
         .validate()
         .expect("缝出的开放壳必须通过 validate()");
@@ -135,8 +150,11 @@ fn capture_faces_all_six_faces_is_closed_solid() {
     let brep = unit_box();
     let snapshot = capture_faces(&brep, &[0, 1, 2, 3, 4, 5], 1e-9).expect("capture_faces 失败");
     assert_eq!(snapshot.face_count, 6);
-    assert!(snapshot.topology.solid, "六个面全部选中应缝回闭合实体");
-    assert!(snapshot.topology.face_areas.len() == 6);
+    assert!(
+        snapshot.topology.as_ref().expect("含摘要").solid,
+        "六个面全部选中应缝回闭合实体"
+    );
+    assert!(snapshot.topology.as_ref().expect("含摘要").face_areas.len() == 6);
     close(snapshot.area, 6.0, 1e-9, "六面面积");
 }
 

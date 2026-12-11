@@ -500,11 +500,10 @@ fn single_face_brep(source: &Brep, face_index: usize) -> Option<Brep> {
         builder.mini.loops.push(loop_);
         face_loops.push(loop_index);
     }
-    builder.mini.faces.push(Face {
-        surface: 0,
-        loops: face_loops,
-        reversed: face.reversed,
-    });
+    builder
+        .mini
+        .faces
+        .push(Face::new(0, face_loops, face.reversed));
     Some(builder.mini)
 }
 

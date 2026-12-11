@@ -559,11 +559,7 @@ fn solid_volume_surface_specific_errors() {
         kind: LoopKind::Outer,
         trims: vec![0],
     });
-    reference_failure.faces.push(Face {
-        surface: 0,
-        loops: vec![0],
-        reversed: false,
-    });
+    reference_failure.faces.push(Face::new(0, vec![0], false));
     assert_eq!(
         solid_volume(&reference_failure, 1e-9).unwrap_err().code,
         "volume.reference"
@@ -625,6 +621,8 @@ fn solid_volume_without_domain_or_trim_bbox_is_explicit() {
         surface: 0,
         loops: vec![square_loop],
         reversed: false,
+        natural_domain: Some(geom_core::brep::NaturalDomain::new([0.0, 1.0], [0.0, 1.0])),
+        trim_history: None,
     });
     // face 1：零长度 pcurve 环。
     let degenerate_curve = brep.curves.len();
@@ -648,16 +646,7 @@ fn solid_volume_without_domain_or_trim_bbox_is_explicit() {
         kind: LoopKind::Outer,
         trims: vec![degenerate_trim],
     });
-    brep.faces.push(Face {
-        surface: 1,
-        loops: vec![degenerate_loop],
-        reversed: false,
-    });
-    brep.ensure_face_attributes();
-    brep.face_attributes[0] = geom_core::brep::FaceAttributes {
-        natural_domain: Some(geom_core::brep::NaturalDomain::new([0.0, 1.0], [0.0, 1.0])),
-        trim_history: None,
-    };
+    brep.faces.push(Face::new(1, vec![degenerate_loop], false));
     brep.shells.push(Shell {
         faces: vec![0, 1],
         closed: true,
@@ -694,12 +683,9 @@ fn solid_volume_orientation_errors() {
         surface: 0,
         loops: vec![0],
         reversed: false,
-    });
-    degenerate.ensure_face_attributes();
-    degenerate.face_attributes[0] = geom_core::brep::FaceAttributes {
         natural_domain: Some(geom_core::brep::NaturalDomain::new([0.0, 1.0], [0.0, 1.0])),
         trim_history: None,
-    };
+    });
     let error = solid_volume(&degenerate, 1e-9).unwrap_err();
     assert_eq!(error.code, "volume.orientation");
 
@@ -744,12 +730,9 @@ fn solid_volume_orientation_errors() {
         surface: 0,
         loops: loop_indices,
         reversed: false,
-    });
-    cancel.ensure_face_attributes();
-    cancel.face_attributes[0] = geom_core::brep::FaceAttributes {
         natural_domain: Some(geom_core::brep::NaturalDomain::new([0.0, 1.0], [0.0, 1.0])),
         trim_history: None,
-    };
+    });
     let error = solid_volume(&cancel, 1e-9).unwrap_err();
     assert_eq!(error.code, "volume.orientation");
 }

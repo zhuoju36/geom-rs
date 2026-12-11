@@ -33,9 +33,7 @@
 
 use std::f64::consts::{FRAC_PI_2, TAU};
 
-use geom_core::brep::{
-    Brep, Edge, Face, FaceAttributes, Loop, LoopKind, NaturalDomain, Shell, Trim, Vertex,
-};
+use geom_core::brep::{Brep, Edge, Face, Loop, LoopKind, NaturalDomain, Shell, Trim, Vertex};
 use geom_core::curve::{
     ArcCurve, Curve, EllipseCurve, LineCurve, NurbsCurve, PolyCurve, PolylineCurve,
 };
@@ -173,20 +171,12 @@ impl Builder {
 
     pub(crate) fn add_face(&mut self, surface: usize, loops: Vec<usize>) -> usize {
         let index = self.brep.faces.len();
-        self.brep.faces.push(Face {
-            surface,
-            loops,
-            reversed: false,
-        });
+        self.brep.faces.push(Face::new(surface, loops, false));
         index
     }
 
     pub(crate) fn set_natural_domain(&mut self, face: usize, domain: NaturalDomain) {
-        self.brep.ensure_face_attributes();
-        self.brep.face_attributes[face] = FaceAttributes {
-            natural_domain: Some(domain),
-            trim_history: None,
-        };
+        self.brep.set_face_natural_domain(face, domain);
     }
 
     pub(crate) fn finish(self) -> Brep {
@@ -2370,9 +2360,7 @@ pub fn transform_solid(brep: &Brep, transform: &Transform) -> OpsResult<Brep> {
         let converted_to_nurbs =
             matches!(&transformed, Curve::Nurbs(_)) && !matches!(&curve, Curve::Nurbs(_));
         if converted_to_nurbs {
-            if let Some(attributes) = output.curve_attributes.get_mut(curve_index) {
-                attributes.source_domain = None;
-            }
+            output.clear_curve_source_domain(curve_index);
         }
         output.curves[curve_index] = transformed;
     }
@@ -2407,9 +2395,6 @@ pub fn transform_solid(brep: &Brep, transform: &Transform) -> OpsResult<Brep> {
                         let transformed = transform_uv_curve(original_curve, &map)?;
                         let new_index = output.curves.len();
                         output.curves.push(transformed);
-                        if !output.curve_attributes.is_empty() {
-                            output.curve_attributes.push(Default::default());
-                        }
                         output.trims[trim_index].curve_2d = Some(new_index);
                     }
                     None => {
@@ -2429,13 +2414,10 @@ pub fn transform_solid(brep: &Brep, transform: &Transform) -> OpsResult<Brep> {
         if map.is_identity() {
             continue;
         }
-        let Some(attributes) = output.face_attributes.get_mut(face_index) else {
+        let Some(domain) = output.faces[face_index].natural_domain else {
             continue;
         };
-        let Some(domain) = attributes.natural_domain else {
-            continue;
-        };
-        attributes.natural_domain = transform_uv_domain(domain, &map);
+        output.faces[face_index].natural_domain = transform_uv_domain(domain, &map);
     }
     if flipped {
         for face in &mut output.faces {

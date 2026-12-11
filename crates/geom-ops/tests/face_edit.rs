@@ -88,11 +88,7 @@ fn plane_rectangle_brep(u: f64, v: f64) -> Brep {
         LoopKind::Outer,
         &[[0.0, 0.0], [u, 0.0], [u, v], [0.0, v]],
     );
-    brep.faces.push(Face {
-        surface: 0,
-        loops: vec![loop_index],
-        reversed: false,
-    });
+    brep.faces.push(Face::new(0, vec![loop_index], false));
     brep
 }
 
@@ -106,11 +102,7 @@ fn cylinder_rectangle_brep(radius: f64, u_max: f64, height: f64) -> Brep {
         LoopKind::Outer,
         &[[0.0, 0.0], [u_max, 0.0], [u_max, height], [0.0, height]],
     );
-    brep.faces.push(Face {
-        surface: 0,
-        loops: vec![loop_index],
-        reversed: false,
-    });
+    brep.faces.push(Face::new(0, vec![loop_index], false));
     brep
 }
 
@@ -557,11 +549,7 @@ fn join_rejects_non_adjacent_faces() {
         LoopKind::Outer,
         &[[10.0, 0.0], [12.0, 0.0], [12.0, 2.0], [10.0, 2.0]],
     );
-    brep.faces.push(Face {
-        surface: 1,
-        loops: vec![loop_index],
-        reversed: false,
-    });
+    brep.faces.push(Face::new(1, vec![loop_index], false));
     let error = join_faces(&brep, 0, 1, 1e-9).unwrap_err();
     assert!(
         matches!(error.code, "join.surface-mismatch" | "join.no-shared-edge"),

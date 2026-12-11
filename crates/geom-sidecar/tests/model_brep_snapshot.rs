@@ -90,7 +90,7 @@ fn capture_faces_line(id: &str, faces: Value) -> String {
     json!({"op": "brep.capture_faces", "id": id, "faces": faces}).to_string()
 }
 
-fn restore_line(codec: &str, data: &str) -> String {
+fn restore_line(codec: &str, data: Value) -> String {
     json!({"op": "brep.restore", "codec": codec, "data": data}).to_string()
 }
 
@@ -141,19 +141,19 @@ fn assert_bounds(response: &Value, min: [f64; 3], max: [f64; 3]) {
     }
 }
 
-/// 断言快照响应与协议 §10 的字段口径（不含 mesh）。
+/// 断言快照响应与协议 §10 / ADR-0001 的字段口径（不含 mesh，v2 data 为结构化 JSON 对象）。
 fn assert_snapshot(response: &Value, op: &str) {
     assert_ok(response, op);
-    assert_eq!(response["codec"], "geom-brep@1");
+    assert_eq!(response["codec"], "geom-brep@2");
     assert!(
         response.get("mesh").is_none() && response.get("positions").is_none(),
         "快照不得携带网格（协议 §10 由 bio 用既有 tessellate 取）：{response}"
     );
-    let data = response["data"].as_str().expect("data 必须是 JSON 文本");
-    assert!(data.starts_with('{'), "data 必须是 JSON 文本而不是 base64");
-    let parsed: Value = serde_json::from_str(data).expect("data 必须是合法 JSON");
+    let parsed = response["data"]
+        .as_object()
+        .expect("v2 data 必须是结构化 JSON 对象");
     assert_eq!(
-        array(&parsed["faces"]).len() as usize,
+        parsed["faces"].as_array().expect("data.faces").len(),
         number(&response["faceCount"]) as usize,
         "data 解析出的面数必须等于 faceCount"
     );
@@ -236,11 +236,13 @@ fn capture_restore_roundtrip_and_topology_numbers() {
     assert_eq!(responses[2]["bodies"], 1);
     assert_eq!(responses[2]["breps"], 0);
 
-    // restore：新的 brep-N，几何指标与捕获一致；重复 restore 生成新 id。
-    let data = capture["data"].as_str().unwrap();
+    // restore：新的 brep-N，几何指标与捕获一致；重复 restore 生成新 id；同时兼容 v1 字符串还原。
+    let data = capture["data"].clone();
+    let legacy_data = Value::String(serde_json::to_string(&data).unwrap());
     let restore_script = vec![
-        restore_line("geom-brep@1", data),
-        restore_line("geom-brep@1", data),
+        restore_line("geom-brep@2", data),
+        restore_line("geom-brep@1", legacy_data),
+        json!({"op": "brep.capture", "id": "brep-1", "includeSummary": false}).to_string(),
         json!({"op": "status"}).to_string(),
         close_line(),
     ];
@@ -260,9 +262,14 @@ fn capture_restore_roundtrip_and_topology_numbers() {
         close(number(&response["area"]), 6.0, 1e-12, "restore.area");
         assert_bounds(response, [-0.5, -0.5, -0.5], [0.5, 0.5, 0.5]);
     }
-    assert_ok(&restored[2], "status");
-    assert_eq!(restored[2]["breps"], 2, "每次 restore 都是一条新的 brep-N");
-    assert_eq!(restored[2]["bodies"], 0, "restore 不进 bodies 表");
+    assert_ok(&restored[2], "brep.capture");
+    assert!(
+        restored[2].get("topology").is_none(),
+        "includeSummary=false 不应输出 topology 摘要"
+    );
+    assert_ok(&restored[3], "status");
+    assert_eq!(restored[3]["breps"], 2, "每次 restore 都是一条新的 brep-N");
+    assert_eq!(restored[3]["bodies"], 0, "restore 不进 bodies 表");
 }
 
 /* ───────────────────────── capture_faces：开放壳 ───────────────────────── */
@@ -325,8 +332,8 @@ fn capture_faces_two_adjacent_faces_yields_open_shell() {
     assert_eq!(shared, 1, "两张面只能共享一条边");
 
     // 缝出的开放壳仍可 restore（合法 Brep，不是半成品）。
-    let data = snapshot["data"].as_str().unwrap();
-    let (restored, output) = run_model(&[restore_line("geom-brep@1", data), close_line()]);
+    let data = snapshot["data"].clone();
+    let (restored, output) = run_model(&[restore_line("geom-brep@2", data), close_line()]);
     assert!(output.status.success(), "退出码应为 0：{output:?}");
     assert_ok(&restored[0], "brep.restore");
     assert_eq!(restored[0]["faceCount"], 2);
@@ -350,19 +357,19 @@ fn capture_faces_two_adjacent_faces_yields_open_shell() {
 #[test]
 fn restore_rejects_foreign_codec_and_bad_payloads() {
     let (initial, _) = run_model(&[create_box("body-1"), capture_line("body-1")]);
-    let data = initial[1]["data"].as_str().unwrap().to_string();
+    let data = initial[1]["data"].clone();
     let invalid_geometry =
         r#"{"surfaces":[],"curves":[],"trims":[],"loops":[],"faces":[{"surface":0,"loops":[]}]}"#;
 
     let lines = vec![
-        restore_line("occt-brep@1", &data),
-        restore_line("geom-brep@1", "{bad"),
-        restore_line("geom-brep@1", invalid_geometry),
-        restore_line("geom-brep@1", ""),
-        json!({"op": "brep.restore", "data": data}).to_string(),
-        json!({"op": "brep.restore", "codec": "geom-brep@1"}).to_string(),
+        restore_line("occt-brep@1", data.clone()),
+        restore_line("geom-brep@2", json!("{bad")),
+        restore_line("geom-brep@2", json!(invalid_geometry)),
+        restore_line("geom-brep@2", json!("")),
+        json!({"op": "brep.restore", "data": data.clone()}).to_string(),
+        json!({"op": "brep.restore", "codec": "geom-brep@2"}).to_string(),
         json!({"op": "brep.restore", "codec": 42, "data": data}).to_string(),
-        json!({"op": "brep.restore", "codec": "geom-brep@1", "data": 42}).to_string(),
+        json!({"op": "brep.restore", "codec": "geom-brep@2", "data": 42}).to_string(),
         json!({"op": "status"}).to_string(),
         close_line(),
     ];
@@ -373,7 +380,7 @@ fn restore_rejects_foreign_codec_and_bad_payloads() {
     assert_error(&responses[0], "brep.restore", "unsupported-codec");
     let message = responses[0]["message"].as_str().unwrap();
     assert!(
-        message.contains("occt-brep@1") && message.contains("geom-brep@1"),
+        message.contains("occt-brep@1") && message.contains("geom-brep@2"),
         "报文必须写明两边 codec：{message}"
     );
 

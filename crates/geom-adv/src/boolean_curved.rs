@@ -3166,7 +3166,6 @@ struct OutputBuilder {
     trims: Vec<Trim>,
     loops: Vec<Loop>,
     faces: Vec<Face>,
-    attributes: Vec<geom_core::brep::FaceAttributes>,
     warnings: Vec<String>,
 }
 
@@ -3189,7 +3188,6 @@ impl OutputBuilder {
             trims: Vec::new(),
             loops: Vec::new(),
             faces: Vec::new(),
-            attributes: Vec::new(),
             warnings: Vec::new(),
         }
     }
@@ -3230,13 +3228,8 @@ impl OutputBuilder {
         if loop_indices.is_empty() {
             return Ok(());
         }
-        self.faces.push(Face {
-            surface: surface_index,
-            loops: loop_indices,
-            reversed,
-        });
-        self.attributes
-            .push(geom_core::brep::FaceAttributes::default());
+        self.faces
+            .push(Face::new(surface_index, loop_indices, reversed));
         Ok(())
     }
 
@@ -3403,7 +3396,6 @@ impl OutputBuilder {
                 tolerance: self.tolerance * 10.0,
             })
             .collect();
-        brep.face_attributes = std::mem::take(&mut self.attributes);
         if !brep.faces.is_empty() {
             brep.shells = connected_shells(&brep, naked_edges == 0);
             brep.flags.closed = brep.shells.iter().all(|shell| shell.closed);
@@ -4709,7 +4701,6 @@ pub(crate) fn normalize_numeric_surfaces(brep: &Brep, solid: SolidId) -> AdvResu
         return Ok(None);
     }
     let mut output = brep.clone();
-    output.ensure_face_attributes();
     let mut converted_surfaces: Vec<Surface> = Vec::new();
     for face_index in 0..brep.faces.len() {
         let surface_index = brep.faces[face_index].surface;
@@ -4770,7 +4761,7 @@ pub(crate) fn normalize_numeric_surfaces(brep: &Brep, solid: SolidId) -> AdvResu
             }));
             domain = geom_core::brep::NaturalDomain::new(domain.v, domain.u);
         }
-        output.face_attributes[face_index].natural_domain = Some(domain);
+        output.faces[face_index].natural_domain = Some(domain);
         let new_index = output.surfaces.len() + converted_surfaces.len();
         output.faces[face_index].surface = new_index;
         converted_surfaces.push(nurbs_surface);

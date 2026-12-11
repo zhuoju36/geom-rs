@@ -10,7 +10,7 @@
 
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
-use geom_core::brep::{Brep, Face, FaceAttributes, Loop, LoopKind, NaturalDomain, Shell, Trim};
+use geom_core::brep::{Brep, Face, Loop, LoopKind, NaturalDomain, Shell, Trim};
 use geom_core::curve::{ArcCurve, Curve, LineCurve, PolylineCurve};
 use geom_core::surface::{ConeSurface, CylinderSurface, PlaneSurface, SphereSurface, TorusSurface};
 use geom_core::{Point3, Surface, Vec3};
@@ -121,12 +121,9 @@ fn add_face_with_domain(
         surface: surface_index,
         loops,
         reversed,
-    });
-    brep.ensure_face_attributes();
-    brep.face_attributes[face_index] = FaceAttributes {
         natural_domain: Some(domain),
         trim_history: None,
-    };
+    });
     face_index
 }
 

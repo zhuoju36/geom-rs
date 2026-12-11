@@ -50,13 +50,13 @@ use geom_core::curve::{Curve, LineCurve, PolylineCurve};
 use geom_core::math::{plane_basis, Point3, Transform, Vec3};
 use geom_core::surface::{PlaneSurface, Surface};
 use geom_ops::{
-    brep_bounds, edge_face_ids, edge_polyline, offset_surface_default, seam_edge_count, sew_faces,
-    snapshot, solid_volume, trim_face,
+    brep_bounds, offset_surface_default, seam_edge_count, sew_faces, snapshot, solid_volume,
+    trim_face,
 };
 use serde_json::{json, Map, Value};
 
 use super::surface_shape::{
-    bounds_json, build_surface, mesh_options, surface_area, tessellate_faces,
+    bounds_json, build_surface, edges_json, mesh_options, surface_area, tessellate_faces,
 };
 use super::{
     all_planar, error_response, field, measure_tolerance, number_from, required_array3,
@@ -610,41 +610,48 @@ impl Session {
                         "steps[{index}]（brep）需要字符串字段 codec"
                     )));
                 };
-                // 先判 codec（与 `snapshot::restore` 同口径；空 codec 也是
-                // `unsupported-codec`），再解码 payload。
-                if codec != snapshot::CODEC {
+                if codec != snapshot::CODEC && codec != snapshot::LEGACY_CODEC {
                     return Err(BrepOpError::new(
                         UNSUPPORTED_CODEC,
                         format!(
                             "steps[{index}] 的 brep 底步骤 codec={codec:?}，\
-                             当前 geom 后端只读 {:?}",
-                            snapshot::CODEC
+                             当前 geom 后端只读 {:?} / {:?}",
+                            snapshot::CODEC,
+                            snapshot::LEGACY_CODEC
                         ),
                     ));
                 }
-                let Some(encoded) = step.get("dataBase64").and_then(Value::as_str) else {
+                let brep = if let Some(data_value) = step.get("data") {
+                    snapshot::restore_value(codec, data_value).map_err(|error| {
+                        BrepOpError::new(
+                            error.code(),
+                            format!("steps[{index}] brep 底步骤还原失败：{error}"),
+                        )
+                    })?
+                } else if let Some(encoded) = step.get("dataBase64").and_then(Value::as_str) {
+                    let bytes = base64::decode(encoded).map_err(|message| {
+                        BrepOpError::new(
+                            INVALID_PAYLOAD,
+                            format!("steps[{index}] dataBase64 解码失败：{message}"),
+                        )
+                    })?;
+                    let text = String::from_utf8(bytes).map_err(|error| {
+                        BrepOpError::new(
+                            INVALID_PAYLOAD,
+                            format!("steps[{index}] dataBase64 解码结果不是 UTF-8：{error}"),
+                        )
+                    })?;
+                    snapshot::restore(codec, &text).map_err(|error| {
+                        BrepOpError::new(
+                            error.code(),
+                            format!("steps[{index}] brep 底步骤还原失败：{error}"),
+                        )
+                    })?
+                } else {
                     return Err(BrepOpError::invalid(format!(
-                        "steps[{index}]（brep）需要字符串字段 dataBase64"
+                        "steps[{index}]（brep）需要 data（Brep JSON 对象/字符串）或 dataBase64"
                     )));
                 };
-                let bytes = base64::decode(encoded).map_err(|message| {
-                    BrepOpError::new(
-                        INVALID_PAYLOAD,
-                        format!("steps[{index}] dataBase64 解码失败：{message}"),
-                    )
-                })?;
-                let text = String::from_utf8(bytes).map_err(|error| {
-                    BrepOpError::new(
-                        INVALID_PAYLOAD,
-                        format!("steps[{index}] dataBase64 解码结果不是 UTF-8：{error}"),
-                    )
-                })?;
-                let brep = snapshot::restore(codec, &text).map_err(|error| {
-                    BrepOpError::new(
-                        error.code(),
-                        format!("steps[{index}] brep 底步骤还原失败：{error}"),
-                    )
-                })?;
                 stack.push(brep);
                 Ok(())
             }
@@ -734,36 +741,35 @@ impl Session {
     /* ───────────────────────── tessellate / dispose ───────────────────────── */
 
     fn brep_tessellate(&self, object: &Map<String, Value>) -> Value {
-        let id = match required_string(object, &["id"], "brep.tessellate 需要非空字符串 id")
-        {
+        self.tessellate_brep_by_op("brep.tessellate", object)
+    }
+
+    pub(crate) fn tessellate_brep_by_op(&self, op: &str, object: &Map<String, Value>) -> Value {
+        let id = match required_string(object, &["id"], &format!("{op} 需要非空字符串 id")) {
             Ok(id) => id,
-            Err(message) => return error_response("brep.tessellate", INVALID_PARAMETER, message),
+            Err(message) => return error_response(op, INVALID_PARAMETER, message),
         };
         let Some(brep) = self.breps.get(&id) else {
-            return error_response("brep.tessellate", BREP_NOT_FOUND, format!("{id} 不存在"));
+            return error_response(op, BREP_NOT_FOUND, format!("{id} 不存在"));
         };
         let options = match mesh_options(object) {
             Ok(options) => options,
-            Err(message) => return error_response("brep.tessellate", INVALID_PARAMETER, message),
+            Err(message) => return error_response(op, INVALID_PARAMETER, message),
         };
         let mesh = tessellate_faces(brep, options.mesh);
-        let edges = match brep_edges_json(brep, options.chord) {
+        let edges = match edges_json(brep, options.chord) {
             Ok(edges) => edges,
-            Err(message) => return error_response("brep.tessellate", OPERATION_FAILED, message),
+            Err(message) => return error_response(op, OPERATION_FAILED, message),
         };
         let seam_count = seam_edge_count(brep);
-        json!({
-            "ok": true,
-            "op": "brep.tessellate",
-            "id": id,
-            "positions": mesh.positions,
-            "normals": mesh.normals,
-            "indices": mesh.indices,
-            "faceOfTriangle": mesh.face_of_triangle,
-            "edges": edges,
-            "faceCount": brep.faces.len(),
-            "seamCount": seam_count,
-        })
+        mesh.to_json(
+            op,
+            &id,
+            options.flat,
+            Some(edges),
+            brep.faces.len(),
+            Some(seam_count),
+        )
     }
 
     fn brep_dispose(&mut self, object: &Map<String, Value>) -> Value {
@@ -856,52 +862,6 @@ impl Session {
     }
 }
 
-/// `brep.*` 用的边折线输出：对"参数域递减的圆弧/椭圆"做兜底。
-///
-/// geom-adv 的 fillet/shell 等会生成 `startAngle > endAngle` 的弧（顺时针过渡
-/// 弧），它们没有 `edge.domain`，`geom_ops::edge_polyline` 会在
-/// `geom_ops::curve_domain` 上拒绝（M4.0 限制）。这里在失败时补一个等价
-/// `domain = [start, end]` 的临时副本再采样：`evaluate_any` 对任意角度都能
-/// 求值，采样顺序沿弧方向，几何不丢。
-fn brep_edges_json(brep: &Brep, chord: f64) -> Result<Vec<Value>, String> {
-    let mut edges = Vec::with_capacity(brep.edges.len());
-    for edge in 0..brep.edges.len() {
-        let points = safe_edge_polyline(brep, edge, chord)?;
-        if points.is_empty() {
-            continue;
-        }
-        edges.push(json!({
-            "points": points,
-            "faceIds": edge_face_ids(brep, edge),
-        }));
-    }
-    Ok(edges)
-}
-
-fn safe_edge_polyline(brep: &Brep, edge: usize, chord: f64) -> Result<Vec<Point3>, String> {
-    match edge_polyline(brep, edge, chord) {
-        Ok(points) => Ok(points),
-        Err(error) if matches!(error.code, "curve.arc-domain" | "curve.ellipse-domain") => {
-            let mut fixed = brep.clone();
-            let Some(source) = fixed.edges.get(edge) else {
-                return Err(format!("边 {edge} 越界"));
-            };
-            let Some(curve) = fixed.curves.get(source.curve).cloned() else {
-                return Err(format!("边 {edge} 的曲线索引越界"));
-            };
-            let (start, end) = match &curve {
-                Curve::Arc(arc) => (arc.start_angle, arc.end_angle),
-                Curve::Ellipse(ellipse) => (ellipse.start_angle, ellipse.end_angle),
-                _ => return Err(format!("{}: {}", error.code, error.message)),
-            };
-            fixed.edges[edge].domain = Some([start, end]);
-            edge_polyline(&fixed, edge, chord)
-                .map_err(|error| format!("{}: {}", error.code, error.message))
-        }
-        Err(error) => Err(format!("{}: {}", error.code, error.message)),
-    }
-}
-
 /* ───────────────────────── 缝合 / 复合体 ───────────────────────── */
 
 /// 缝合：先走 `sew_faces`（只接受水密结果）；若只是"开放"（边界无法两两配对），
@@ -928,8 +888,6 @@ fn sew_apply(parts: &[Brep], tolerance: f64) -> BrepResult<(Brep, bool)> {
 /// 把若干 Brep 拼成一个复合体：各表顺序拼接、索引整体平移；壳/闭合标志清空。
 fn compound_breps(parts: &[Brep]) -> Brep {
     let mut out = Brep::default();
-    let mut face_attributes = Vec::new();
-    let mut curve_attributes = Vec::new();
     let mut tolerance = 1e-6_f64;
     for part in parts {
         let surface_base = out.surfaces.len();
@@ -938,12 +896,7 @@ fn compound_breps(parts: &[Brep]) -> Brep {
         let curve_base = out.curves.len();
         out.curves.extend(part.curves.iter().cloned());
         for index in 0..part.curves.len() {
-            curve_attributes.push(
-                part.curve_attributes
-                    .get(index)
-                    .cloned()
-                    .unwrap_or_default(),
-            );
+            out.copy_curve_source_domain(curve_base + index, part, index);
         }
 
         let vertex_base = out.vertices.len();
@@ -974,17 +927,21 @@ fn compound_breps(parts: &[Brep]) -> Brep {
             out.loops.push(loop_);
         }
 
-        for (index, face) in part.faces.iter().enumerate() {
+        for face in &part.faces {
             let mut face = face.clone();
             face.surface += surface_base;
             face.loops = face.loops.iter().map(|loop_| loop_ + loop_base).collect();
+            if let Some(history) = &mut face.trim_history {
+                for loops in &mut history.original_loops {
+                    for loop_index in loops {
+                        *loop_index += loop_base;
+                    }
+                }
+            }
             out.faces.push(face);
-            face_attributes.push(part.face_attributes.get(index).cloned().unwrap_or_default());
         }
         tolerance = tolerance.max(part.tolerance);
     }
-    out.face_attributes = face_attributes;
-    out.curve_attributes = curve_attributes;
     out.tolerance = tolerance;
     out.flags.closed = false;
     out.flags.solid = false;

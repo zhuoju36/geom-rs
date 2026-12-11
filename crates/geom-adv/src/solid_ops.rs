@@ -508,7 +508,6 @@ pub(crate) fn extract_faces(brep: &Brep, faces: &[usize]) -> AdvResult<Brep> {
     let mut curve_map = vec![None; brep.curves.len()];
     let mut edge_map = vec![None; brep.edges.len()];
     let mut vertex_map = vec![None; brep.vertices.len()];
-    let mut attributes: Vec<Option<geom_core::FaceAttributes>> = Vec::with_capacity(faces.len());
     for face_index in faces {
         let face = brep.faces.get(*face_index).ok_or_else(|| {
             AdvError::new(
@@ -570,14 +569,9 @@ pub(crate) fn extract_faces(brep: &Brep, faces: &[usize]) -> AdvResult<Brep> {
             surface,
             loops: loop_indices,
             reversed: face.reversed,
+            natural_domain: face.natural_domain,
+            trim_history: face.trim_history.clone(),
         });
-        attributes.push(brep.face_attributes(*face_index).cloned());
-    }
-    output.ensure_face_attributes();
-    for (slot, attribute) in attributes.into_iter().enumerate() {
-        if let Some(attribute) = attribute {
-            output.face_attributes[slot] = attribute;
-        }
     }
     Ok(output)
 }
