@@ -104,7 +104,7 @@ impl Session {
         let bounds = section_bounds_json(&brep);
         self.brep_next += 1;
         let id = format!("brep-{}", self.brep_next);
-        self.breps.insert(id.clone(), brep);
+        self.insert_object(id.clone(), super::GeometryObject::Brep(brep));
         json!({
             "ok": true,
             "op": OP,
@@ -189,8 +189,7 @@ impl Session {
             Ok(id) => id,
             Err(message) => return Err(error_response(op, INVALID_PARAMETER, message)),
         };
-        self.bodies
-            .get(&id)
+        self.body(&id)
             .ok_or_else(|| error_response(op, BODY_NOT_FOUND, format!("{id} 不存在")))
     }
 }
@@ -483,8 +482,7 @@ mod tests {
         // 在会话内直接删一张面，让该面的边使用次数 != 2 —— 就是内核
         // `check_input_solid` 判定的「开壳/非流形输入」。
         session
-            .bodies
-            .get_mut("body-1")
+            .body_mut("body-1")
             .expect("body-1 应存在")
             .faces
             .pop();

@@ -54,25 +54,32 @@ impl RaycastCache {
 }
 
 impl Session {
-    /// 统一 `raycast` 入口：按句柄自动分派到 `bodies` / `shapes` / `breps` / `surfaces`。
+    /// 统一 `raycast` 入口：从统一对象表按句柄类型自动分派。
     pub(crate) fn raycast(&mut self, object: &Map<String, Value>) -> Value {
         const OP: &str = "raycast";
         let id = match required_string(object, &["id"], "raycast 需要非空字符串 id") {
             Ok(id) => id,
             Err(message) => return error_response(OP, INVALID_PARAMETER, message),
         };
-        if self.bodies.contains_key(&id) {
-            return self.raycast_body_by_op(OP, &id, object);
+        enum Kind {
+            Body,
+            Shape,
+            Brep(Box<geom_core::brep::Brep>),
         }
-        if self.shapes.contains_key(&id) {
-            return self.raycast_shape_by_op(OP, &id, object);
-        }
-        if let Some(brep) = self.breps.get(&id).cloned() {
-            return raycast_brep_by_op(OP, &brep, object);
-        }
-        if let Some(entry) = self.surfaces.get(&id) {
-            let brep = entry.brep.clone();
-            return raycast_brep_by_op(OP, &brep, object);
+        let found = match self.objects.get(&id) {
+            Some(super::GeometryObject::Body(_)) => Some(Kind::Body),
+            Some(super::GeometryObject::Shape(_)) => Some(Kind::Shape),
+            Some(super::GeometryObject::Brep(brep)) => Some(Kind::Brep(Box::new(brep.clone()))),
+            Some(super::GeometryObject::Surface(entry)) => {
+                Some(Kind::Brep(Box::new(entry.brep.clone())))
+            }
+            None => None,
+        };
+        match found {
+            Some(Kind::Body) => return self.raycast_body_by_op(OP, &id, object),
+            Some(Kind::Shape) => return self.raycast_shape_by_op(OP, &id, object),
+            Some(Kind::Brep(brep)) => return raycast_brep_by_op(OP, &brep, object),
+            None => {}
         }
         let code = if id.starts_with("shape-") {
             SHAPE_NOT_FOUND
@@ -95,7 +102,7 @@ impl Session {
     }
 
     fn raycast_body_by_op(&mut self, op: &str, id: &str, object: &Map<String, Value>) -> Value {
-        let Some(body) = self.bodies.get(id) else {
+        let Some(body) = self.body(id) else {
             return error_response(op, BODY_NOT_FOUND, format!("{id} 不存在"));
         };
         let (origin, direction) = match ray_parameters(object, op) {
@@ -129,7 +136,7 @@ impl Session {
     }
 
     fn raycast_shape_by_op(&mut self, op: &str, id: &str, object: &Map<String, Value>) -> Value {
-        let Some(entry) = self.shapes.get(id) else {
+        let Some(entry) = self.shape(id) else {
             return error_response(op, SHAPE_NOT_FOUND, format!("{id} 不存在"));
         };
         // 线状 shape 也先校验方向：零方向是参数错误，不是"没命中"（协议 §9）。

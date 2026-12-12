@@ -1,4 +1,4 @@
-# geom-core schema（v1，M2-A）
+# geom-core schema（v2，ADR-0001）
 
 本文是 `geom-core` 中性几何 JSON 的字段规范、与 OpenNURBS `ON_Brep` 的对照、
 3dm sidecar 映射以及 M1-A 的已知缺口。实现见 `crates/geom-core`，测试见
@@ -645,3 +645,13 @@ R7 起 3dm 契约与中性模型**显式**携带参数域/周期/接缝（缺省
 - **统一基础操作**：
   - 统一 `tessellate`（支持 `id` 跨 `body`/`brep`/`surface`/`shape`、`flat: true` 返回一维数组、`includeEdges: true` 携带 `edges`、输出 `faceCount` 与原生 `faceOfTriangle`）、统一 `raycast`、统一 `dispose`；
   - 既有 `body.tessellate` / `brep.tessellate` / `surface.tessellate` / `shape.tessellate` 及各命名空间 `raycast` / `dispose` 继续保留为别名。
+
+## 12. 二进制帧 IPC 协议（ADR-0001 Phase 2 路线 A，`--model --frame`）
+
+启动 `geom-sidecar --model --frame` 时，stdin/stdout 由 NDJSON 文本切换为 `BIOF` v1 长度前缀二进制帧，消除百万级浮点 JSON 格式化与解析开销：
+
+- **16 字节对齐帧头（全小端）**：
+  `magic = b"BIOF"`（4B）| `version = 1`（1B）| `flags`（1B）| `reserved`（2B）| `meta_len: u32 LE`（4B）| `bin_len: u32 LE`（4B）
+- **载荷布局**：`meta` UTF-8 JSON + `0..3` 字节零填充（保证 `bin` 起始按 4 字节对齐）+ `bin`（小端连续原始 `f32`/`u32` 数组）。
+- **网格帧语义**：`tessellate` / `surface.tessellate` / `shape.tessellate` / `brep.tessellate` 返回 `binaryMesh: { positionsFloats, normalsFloats, indicesInts, faceOfTriangleInts, edgePointFloats }`（`edges[]` 只保留 `pointCount` 与 `faceIds`），全部顶点/法线/边点以小端 `f32`、下标/面号以小端 `u32` 依次写入 `bin`。
+- **`status` 识别**：`--frame` 模式下 `status` 额外携带 `"framing": "bio-frame@1"`。

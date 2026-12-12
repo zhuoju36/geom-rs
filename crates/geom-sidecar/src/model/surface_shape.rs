@@ -185,12 +185,12 @@ impl Session {
             "bounds": bounds_json(&built.bounds),
             "faceCount": built.brep.faces.len(),
         });
-        self.surfaces.insert(
+        self.insert_object(
             id,
-            SurfaceEntry {
+            super::GeometryObject::Surface(SurfaceEntry {
                 brep: built.brep,
                 face_count: built.face_count,
-            },
+            }),
         );
         response
     }
@@ -204,7 +204,7 @@ impl Session {
             Ok(id) => id,
             Err(message) => return error_response(op, INVALID_PARAMETER, message),
         };
-        let Some(entry) = self.surfaces.get(&id) else {
+        let Some(entry) = self.surface(&id) else {
             return error_response(op, SURFACE_NOT_FOUND, format!("{id} 不存在"));
         };
         let options = match mesh_options(object) {
@@ -227,13 +227,49 @@ impl Session {
         )
     }
 
+    pub(crate) fn tessellate_surface_output(
+        &self,
+        op: &str,
+        id: &str,
+        object: &Map<String, Value>,
+    ) -> Result<crate::frame::TessellateOutput, Value> {
+        let Some(entry) = self.surface(id) else {
+            return Err(error_response(
+                op,
+                SURFACE_NOT_FOUND,
+                format!("{id} 不存在"),
+            ));
+        };
+        let options = match mesh_options(object) {
+            Ok(options) => options,
+            Err(message) => return Err(error_response(op, INVALID_PARAMETER, message)),
+        };
+        let mesh = tessellate_faces(&entry.brep, options.mesh);
+        let edges = edges_polyline_data(&entry.brep, options.chord)
+            .map_err(|message| error_response(op, OPERATION_FAILED, message))?;
+        let seam_count = seam_edge_count(&entry.brep);
+        Ok(crate::frame::TessellateOutput {
+            op: op.to_string(),
+            id: id.to_string(),
+            flat: options.flat,
+            mesh,
+            edges: Some(edges),
+            face_count: entry.face_count,
+            seam_count: Some(seam_count),
+        })
+    }
+
     fn surface_dispose(&mut self, object: &Map<String, Value>) -> Value {
         let id = match required_string(object, &["id"], "surface.dispose 需要非空字符串 id")
         {
             Ok(id) => id,
             Err(message) => return error_response("surface.dispose", INVALID_PARAMETER, message),
         };
-        let freed = self.surfaces.remove(&id).is_some();
+        let freed = if self.surface(&id).is_some() {
+            self.objects.remove(&id).is_some()
+        } else {
+            false
+        };
         json!({ "ok": true, "op": "surface.dispose", "id": id, "freed": freed })
     }
 
@@ -253,7 +289,7 @@ impl Session {
         };
         let id = self.next_shape_id();
         let response = shape_info("shape.create", &id, &entry);
-        self.shapes.insert(id.clone(), entry);
+        self.insert_object(id.clone(), super::GeometryObject::Shape(entry));
         self.raycasts.invalidate_shape(&id);
         response
     }
@@ -263,7 +299,7 @@ impl Session {
             Ok(id) => id,
             Err(message) => return error_response("shape.update", INVALID_PARAMETER, message),
         };
-        if !self.shapes.contains_key(&id) {
+        if self.shape(&id).is_none() {
             return error_response("shape.update", SHAPE_NOT_FOUND, format!("{id} 不存在"));
         }
         let Some(spec) = object.get("spec").and_then(Value::as_object) else {
@@ -279,7 +315,7 @@ impl Session {
             Err(error) => return error_response("shape.update", error.code, error.message),
         };
         let response = shape_info("shape.update", &id, &entry);
-        self.shapes.insert(id.clone(), entry);
+        self.insert_object(id.clone(), super::GeometryObject::Shape(entry));
         // 几何换了，缓存的求交场景必须作废（协议 §9「在 update 时失效」）。
         self.raycasts.invalidate_shape(&id);
         response
@@ -294,38 +330,61 @@ impl Session {
             Ok(id) => id,
             Err(message) => return error_response(op, INVALID_PARAMETER, message),
         };
-        let Some(entry) = self.shapes.get(&id) else {
-            return error_response(op, SHAPE_NOT_FOUND, format!("{id} 不存在"));
+        match self.tessellate_shape_output(op, &id, object) {
+            Ok(output) => output.into_json(),
+            Err(error) => error,
+        }
+    }
+
+    pub(crate) fn tessellate_shape_output(
+        &self,
+        op: &str,
+        id: &str,
+        object: &Map<String, Value>,
+    ) -> Result<crate::frame::TessellateOutput, Value> {
+        let Some(entry) = self.shape(id) else {
+            return Err(error_response(op, SHAPE_NOT_FOUND, format!("{id} 不存在")));
         };
         let options = match mesh_options(object) {
             Ok(options) => options,
-            Err(message) => return error_response(op, INVALID_PARAMETER, message),
+            Err(message) => return Err(error_response(op, INVALID_PARAMETER, message)),
         };
         if let Some(brep) = &entry.face {
             let mesh = tessellate_faces(brep, options.mesh);
-            let edges = match edges_json(brep, options.chord) {
-                Ok(edges) => edges,
-                Err(message) => return error_response(op, OPERATION_FAILED, message),
-            };
-            return mesh.to_json(op, &id, options.flat, Some(edges), entry.face_count, None);
+            let edges = edges_polyline_data(brep, options.chord)
+                .map_err(|message| error_response(op, OPERATION_FAILED, message))?;
+            return Ok(crate::frame::TessellateOutput {
+                op: op.to_string(),
+                id: id.to_string(),
+                flat: options.flat,
+                mesh,
+                edges: Some(edges),
+                face_count: entry.face_count,
+                seam_count: None,
+            });
         }
-        // 线状 shape：0 三角形 + edges 折线（几何只在 edges 里，positions/normals
-        // 为空，`MeshData` 的列式布局仍然自洽）。闭合折线按协议 §2 **不重复首点**。
         let edges = if entry.points.is_empty() {
             Vec::new()
         } else {
-            vec![json!({
-                "points": &entry.points,
-                "faceIds": Vec::<usize>::new(),
-            })]
+            vec![crate::frame::EdgePolylineData {
+                points: entry.points.clone(),
+                face_ids: Vec::new(),
+            }]
         };
-        MeshParts {
-            positions: Vec::new(),
-            normals: Vec::new(),
-            indices: Vec::new(),
-            face_of_triangle: Vec::new(),
-        }
-        .to_json(op, &id, options.flat, Some(edges), entry.face_count, None)
+        Ok(crate::frame::TessellateOutput {
+            op: op.to_string(),
+            id: id.to_string(),
+            flat: options.flat,
+            mesh: MeshParts {
+                positions: Vec::new(),
+                normals: Vec::new(),
+                indices: Vec::new(),
+                face_of_triangle: Vec::new(),
+            },
+            edges: Some(edges),
+            face_count: entry.face_count,
+            seam_count: None,
+        })
     }
 
     fn shape_dispose(&mut self, object: &Map<String, Value>) -> Value {
@@ -333,7 +392,11 @@ impl Session {
             Ok(id) => id,
             Err(message) => return error_response("shape.dispose", INVALID_PARAMETER, message),
         };
-        let freed = self.shapes.remove(&id).is_some();
+        let freed = if self.shape(&id).is_some() {
+            self.objects.remove(&id).is_some()
+        } else {
+            false
+        };
         self.raycasts.invalidate_shape(&id);
         json!({ "ok": true, "op": "shape.dispose", "id": id, "freed": freed })
     }
@@ -342,7 +405,7 @@ impl Session {
         loop {
             self.surface_next += 1;
             let id = format!("surface-{}", self.surface_next);
-            if !self.surfaces.contains_key(&id) {
+            if !self.objects.contains_key(&id) {
                 return id;
             }
         }
@@ -352,7 +415,7 @@ impl Session {
         loop {
             self.shape_next += 1;
             let id = format!("shape-{}", self.shape_next);
-            if !self.shapes.contains_key(&id) {
+            if !self.objects.contains_key(&id) {
                 return id;
             }
         }
@@ -719,19 +782,34 @@ pub(crate) fn tessellate_faces(brep: &Brep, options: TessellationOptions) -> Mes
     }
 }
 
-pub(crate) fn edges_json(brep: &Brep, chord: f64) -> Result<Vec<Value>, String> {
+pub(crate) fn edges_polyline_data(
+    brep: &Brep,
+    chord: f64,
+) -> Result<Vec<crate::frame::EdgePolylineData>, String> {
     let mut edges = Vec::with_capacity(brep.edges.len());
     for edge in 0..brep.edges.len() {
         let points = safe_edge_polyline(brep, edge, chord)?;
         if points.is_empty() {
             continue;
         }
-        edges.push(json!({
-            "points": points,
-            "faceIds": edge_face_ids(brep, edge),
-        }));
+        edges.push(crate::frame::EdgePolylineData {
+            points,
+            face_ids: edge_face_ids(brep, edge),
+        });
     }
     Ok(edges)
+}
+
+pub(crate) fn edges_json(brep: &Brep, chord: f64) -> Result<Vec<Value>, String> {
+    Ok(edges_polyline_data(brep, chord)?
+        .into_iter()
+        .map(|edge| {
+            json!({
+                "points": edge.points,
+                "faceIds": edge.face_ids,
+            })
+        })
+        .collect())
 }
 
 fn safe_edge_polyline(brep: &Brep, edge: usize, chord: f64) -> Result<Vec<Point3>, String> {

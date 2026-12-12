@@ -52,7 +52,7 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, BufWriter, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -82,22 +82,27 @@ pub(crate) const INVALID_PAYLOAD: &str = "invalid-payload";
 
 type ParamResult<T> = Result<T, String>;
 
-mod brep_ops;
-mod intersect_ops;
-mod raycast_ops;
-mod surface_shape;
+pub(crate) mod brep_ops;
+pub(crate) mod intersect_ops;
+pub(crate) mod raycast_ops;
+pub(crate) mod surface_shape;
 
+use crate::frame::{read_frame, write_frame, FramePayload, TessellateOutput};
 use raycast_ops::RaycastCache;
 use surface_shape::{ShapeEntry, SurfaceEntry};
 
-/// 建模会话：实体 / 曲线 / 曲面 / 形状 / BREP 五张独立 id 表。
+/// 统一句柄对象槽位（ADR-0001 §4：Body / Brep / Surface / Shape 单表存储）。
+pub(crate) enum GeometryObject {
+    Body(Brep),
+    Brep(Brep),
+    Surface(SurfaceEntry),
+    Shape(ShapeEntry),
+}
+
+/// 建模会话：统一几何对象句柄表 + 曲线子表 + 射线场景缓存。
 #[derive(Default)]
 pub(crate) struct Session {
-    bodies: HashMap<String, Brep>,
-    /// `brep.restore` 还原出的 BREP（`brep-N`），与 `bodies` 并列；P2 复用。
-    breps: HashMap<String, Brep>,
-    surfaces: HashMap<String, SurfaceEntry>,
-    shapes: HashMap<String, ShapeEntry>,
+    pub(crate) objects: HashMap<String, GeometryObject>,
     /// 射线场景缓存（协议 §9）：按 body/shape id 复用 `RaycastScene`。
     raycasts: RaycastCache,
     curves: crate::curve_ops::CurveTable,
@@ -107,11 +112,69 @@ pub(crate) struct Session {
     brep_next: u64,
 }
 
-/// `--model` 模式入口：读取 `input`（或 stdin）直到 `close` / EOF。
-pub(crate) fn run(input: Option<&Path>) -> ExitCode {
-    let mut reader: Box<dyn BufRead> = match input {
+impl Session {
+    pub(crate) fn insert_object(&mut self, id: String, object: GeometryObject) {
+        self.objects.insert(id, object);
+    }
+
+    pub(crate) fn body(&self, id: &str) -> Option<&Brep> {
+        match self.objects.get(id) {
+            Some(GeometryObject::Body(brep)) => Some(brep),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn body_mut(&mut self, id: &str) -> Option<&mut Brep> {
+        match self.objects.get_mut(id) {
+            Some(GeometryObject::Body(brep)) => Some(brep),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn brep(&self, id: &str) -> Option<&Brep> {
+        match self.objects.get(id) {
+            Some(GeometryObject::Brep(brep)) => Some(brep),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn surface(&self, id: &str) -> Option<&SurfaceEntry> {
+        match self.objects.get(id) {
+            Some(GeometryObject::Surface(entry)) => Some(entry),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn shape(&self, id: &str) -> Option<&ShapeEntry> {
+        match self.objects.get(id) {
+            Some(GeometryObject::Shape(entry)) => Some(entry),
+            _ => None,
+        }
+    }
+
+    fn count_by_kind(&self) -> (usize, usize, usize, usize) {
+        let mut bodies = 0;
+        let mut breps = 0;
+        let mut surfaces = 0;
+        let mut shapes = 0;
+        for item in self.objects.values() {
+            match item {
+                GeometryObject::Body(_) => bodies += 1,
+                GeometryObject::Brep(_) => breps += 1,
+                GeometryObject::Surface(_) => surfaces += 1,
+                GeometryObject::Shape(_) => shapes += 1,
+            }
+        }
+        (bodies, surfaces, shapes, breps)
+    }
+}
+
+/// `--model` 模式入口：支持 NDJSON（默认）或 `BIOF` 二进制帧（`--frame`）。
+pub(crate) fn run(input: Option<&Path>, frame_mode: bool) -> ExitCode {
+    let reader: Box<dyn Read> = match input {
         Some(path) => match File::open(path) {
-            Ok(file) => Box::new(BufReader::new(file)),
+            Ok(file) => Box::new(file),
             Err(error) => {
                 eprintln!(
                     "[geom-sidecar --model] 无法打开输入 {}：{error}",
@@ -120,11 +183,15 @@ pub(crate) fn run(input: Option<&Path>) -> ExitCode {
                 return ExitCode::from(2);
             }
         },
-        None => Box::new(BufReader::new(io::stdin())),
+        None => Box::new(io::stdin()),
     };
     let stdout = io::stdout();
     let mut out = BufWriter::new(stdout.lock());
     let mut session = Session::default();
+    if frame_mode {
+        return run_framed(reader, &mut out, &mut session);
+    }
+    let mut reader = BufReader::new(reader);
     let mut line = Vec::new();
     let mut line_number: u64 = 0;
     loop {
@@ -157,6 +224,43 @@ pub(crate) fn run(input: Option<&Path>) -> ExitCode {
             && response.get("op").and_then(Value::as_str) == Some("close");
         if let Err(error) = write_response(&mut out, &response) {
             eprintln!("[geom-sidecar --model] 写 stdout 失败：{error}");
+            return ExitCode::from(2);
+        }
+        if closing {
+            return ExitCode::SUCCESS;
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn run_framed(reader: Box<dyn Read>, out: &mut impl Write, session: &mut Session) -> ExitCode {
+    let mut reader = BufReader::new(reader);
+    let mut frame_index: u64 = 0;
+    loop {
+        let (meta_bytes, _bin) = match read_frame(&mut reader) {
+            Ok(Some(frame)) => frame,
+            Ok(None) => break,
+            Err(error) => {
+                let err =
+                    error_response("", INVALID_PARAMETER, format!("二进制帧读取失败：{error}"));
+                let _ = write_frame(out, &err, &[]);
+                eprintln!("[geom-sidecar --model --frame] 读帧失败：{error}");
+                return ExitCode::from(2);
+            }
+        };
+        frame_index += 1;
+        let payload = match serde_json::from_slice::<Value>(&meta_bytes) {
+            Ok(value) => session.handle_frame(&value),
+            Err(error) => FramePayload::json(error_response(
+                "",
+                INVALID_PARAMETER,
+                format!("第 {frame_index} 帧元数据不是合法 JSON：{error}"),
+            )),
+        };
+        let closing = payload.meta.get("ok") == Some(&Value::Bool(true))
+            && payload.meta.get("op").and_then(Value::as_str) == Some("close");
+        if let Err(error) = write_frame(out, &payload.meta, &payload.bin) {
+            eprintln!("[geom-sidecar --model --frame] 写 stdout 失败：{error}");
             return ExitCode::from(2);
         }
         if closing {
@@ -200,40 +304,75 @@ pub(crate) fn intersection_curve_json(
 
 impl Session {
     pub(crate) fn handle(&mut self, request: &Value) -> Value {
+        self.dispatch_request(request, false).meta
+    }
+
+    pub(crate) fn handle_frame(&mut self, request: &Value) -> FramePayload {
+        self.dispatch_request(request, true)
+    }
+
+    fn dispatch_request(&mut self, request: &Value, frame_mode: bool) -> FramePayload {
         let Some(object) = request.as_object() else {
-            return error_response("", INVALID_PARAMETER, "请求必须是 JSON 对象（每行一条）");
+            return FramePayload::json(error_response(
+                "",
+                INVALID_PARAMETER,
+                "请求必须是 JSON 对象（每行一条）",
+            ));
         };
         let Some(op) = object.get("op").and_then(Value::as_str) else {
-            return error_response("", INVALID_PARAMETER, "请求缺少字符串字段 op");
+            return FramePayload::json(error_response(
+                "",
+                INVALID_PARAMETER,
+                "请求缺少字符串字段 op",
+            ));
         };
         if matches!(op, "union" | "intersection" | "difference") {
-            return self.boolean(object, op);
+            return FramePayload::json(self.boolean(object, op));
+        }
+        if op == "surface.tessellate" && frame_mode {
+            return self.tessellate_surface_frame(object);
         }
         if op.starts_with("surface.") {
-            return self.surface_op(op, object);
+            return FramePayload::json(self.surface_op(op, object));
+        }
+        if op == "shape.tessellate" && frame_mode {
+            return self.tessellate_shape_frame(object);
         }
         if op.starts_with("shape.") {
-            return self.shape_op(op, object);
+            return FramePayload::json(self.shape_op(op, object));
         }
         // 曲线 op 族（契约 §3）：`curve-N` 会话表在 `curve_ops` 里。
         if op.starts_with("curve.") {
-            return crate::curve_ops::dispatch(&mut self.curves, op, object);
+            return FramePayload::json(crate::curve_ops::dispatch(&mut self.curves, op, object));
+        }
+        if op == "brep.tessellate" && frame_mode {
+            return self.tessellate_brep_frame(object);
         }
         // BREP 快照 op 族（协议 §10）。
         if op.starts_with("brep.") {
-            return self.brep_op(op, object);
+            return FramePayload::json(self.brep_op(op, object));
         }
-        match op {
-            "status" => json!({
-                "ok": true,
-                "op": "status",
-                "bodies": self.bodies.len(),
-                "curves": self.curves.len(),
-                "surfaces": self.surfaces.len(),
-                "shapes": self.shapes.len(),
-                "breps": self.breps.len(),
-                "version": env!("CARGO_PKG_VERSION"),
-            }),
+        if op == "tessellate" && frame_mode {
+            return self.tessellate_frame(object);
+        }
+        let response = match op {
+            "status" => {
+                let (bodies, surfaces, shapes, breps) = self.count_by_kind();
+                let mut status = json!({
+                    "ok": true,
+                    "op": "status",
+                    "bodies": bodies,
+                    "curves": self.curves.len(),
+                    "surfaces": surfaces,
+                    "shapes": shapes,
+                    "breps": breps,
+                    "version": env!("CARGO_PKG_VERSION"),
+                });
+                if frame_mode {
+                    status["framing"] = json!("bio-frame@1");
+                }
+                status
+            }
             "create" => self.create(object),
             "boolean" => {
                 // `{"op":"boolean","op":"union"}`（重复键）在 serde_json 里最后
@@ -270,6 +409,73 @@ impl Session {
                      brep.section）"
                 ),
             ),
+        };
+        FramePayload::json(response)
+    }
+
+    fn tessellate_surface_frame(&self, object: &Map<String, Value>) -> FramePayload {
+        const OP: &str = "surface.tessellate";
+        let id = match required_string(object, &["id"], "surface.tessellate 需要非空字符串 id")
+        {
+            Ok(id) => id,
+            Err(message) => {
+                return FramePayload::json(error_response(OP, INVALID_PARAMETER, message))
+            }
+        };
+        match self.tessellate_surface_output(OP, &id, object) {
+            Ok(out) => out.into_binary_frame(),
+            Err(err) => FramePayload::json(err),
+        }
+    }
+
+    fn tessellate_shape_frame(&self, object: &Map<String, Value>) -> FramePayload {
+        const OP: &str = "shape.tessellate";
+        let id = match required_string(object, &["id"], "shape.tessellate 需要非空字符串 id")
+        {
+            Ok(id) => id,
+            Err(message) => {
+                return FramePayload::json(error_response(OP, INVALID_PARAMETER, message))
+            }
+        };
+        match self.tessellate_shape_output(OP, &id, object) {
+            Ok(out) => out.into_binary_frame(),
+            Err(err) => FramePayload::json(err),
+        }
+    }
+
+    fn tessellate_brep_frame(&self, object: &Map<String, Value>) -> FramePayload {
+        const OP: &str = "brep.tessellate";
+        let id = match required_string(object, &["id"], "brep.tessellate 需要非空字符串 id")
+        {
+            Ok(id) => id,
+            Err(message) => {
+                return FramePayload::json(error_response(OP, INVALID_PARAMETER, message))
+            }
+        };
+        match self.tessellate_brep_output(OP, &id, object) {
+            Ok(out) => out.into_binary_frame(),
+            Err(err) => FramePayload::json(err),
+        }
+    }
+
+    fn tessellate_frame(&self, object: &Map<String, Value>) -> FramePayload {
+        const OP: &str = "tessellate";
+        let id = match required_string(object, &["id"], "tessellate 需要非空字符串 id") {
+            Ok(id) => id,
+            Err(message) => {
+                return FramePayload::json(error_response(OP, INVALID_PARAMETER, message))
+            }
+        };
+        if self.curves.contains_key(&id) {
+            return FramePayload::json(crate::curve_ops::tessellate_curve_op(
+                &self.curves,
+                object,
+                OP,
+            ));
+        }
+        match self.tessellate_object_output(OP, &id, object) {
+            Ok(out) => out.into_binary_frame(),
+            Err(err) => FramePayload::json(err),
         }
     }
 
@@ -278,7 +484,7 @@ impl Session {
             Ok(id) => id,
             Err(message) => return error_response("create", INVALID_PARAMETER, message),
         };
-        if self.bodies.contains_key(&id) {
+        if self.objects.contains_key(&id) {
             return error_response(
                 "create",
                 INVALID_PARAMETER,
@@ -321,7 +527,7 @@ impl Session {
             );
         }
         let counts = brep.counts();
-        self.bodies.insert(id.clone(), brep);
+        self.insert_object(id.clone(), GeometryObject::Body(brep));
         self.raycasts.invalidate_body(&id);
         json!({
             "ok": true,
@@ -345,7 +551,7 @@ impl Session {
             Ok(id) => id,
             Err(message) => return error_response("boolean", INVALID_PARAMETER, message),
         };
-        if self.bodies.contains_key(&id) {
+        if self.objects.contains_key(&id) {
             return error_response(
                 "boolean",
                 INVALID_PARAMETER,
@@ -402,7 +608,7 @@ impl Session {
             Err(message) => return error_response("boolean", OPERATION_FAILED, message),
         };
         let counts = brep.counts();
-        self.bodies.insert(id.clone(), brep);
+        self.insert_object(id.clone(), GeometryObject::Body(brep));
         self.raycasts.invalidate_body(&id);
         json!({
             "ok": true,
@@ -420,7 +626,7 @@ impl Session {
             Ok(id) => id,
             Err(message) => return error_response("transform", INVALID_PARAMETER, message),
         };
-        if self.bodies.contains_key(&id) {
+        if self.objects.contains_key(&id) {
             return error_response(
                 "transform",
                 INVALID_PARAMETER,
@@ -458,7 +664,7 @@ impl Session {
             );
         }
         let counts = target.counts();
-        self.bodies.insert(id.clone(), target);
+        self.insert_object(id.clone(), GeometryObject::Body(target));
         self.raycasts.invalidate_body(&id);
         json!({
             "ok": true,
@@ -474,51 +680,67 @@ impl Session {
             Ok(id) => id,
             Err(message) => return error_response(OP, INVALID_PARAMETER, message),
         };
-        if let Some(body) = self.bodies.get(&id) {
-            let options = match tessellation_options(object) {
-                Ok(options) => options,
-                Err(message) => return error_response(OP, INVALID_PARAMETER, message),
-            };
-            let flat = object.get("flat").and_then(Value::as_bool).unwrap_or(false);
-            let include_edges = object
-                .get("includeEdges")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let parts = surface_shape::tessellate_faces(body, options);
-            let edges = if include_edges {
-                match surface_shape::edges_json(body, options.deflection) {
-                    Ok(edges) => Some(edges),
-                    Err(message) => return error_response(OP, OPERATION_FAILED, message),
-                }
-            } else {
-                None
-            };
-            return parts.to_json(OP, &id, flat, edges, body.faces.len(), None);
-        }
-        if self.breps.contains_key(&id) {
-            return self.tessellate_brep_by_op(OP, object);
-        }
-        if self.surfaces.contains_key(&id) {
-            return self.tessellate_surface_by_op(OP, object);
-        }
-        if self.shapes.contains_key(&id) {
-            return self.tessellate_shape_by_op(OP, object);
-        }
         if self.curves.contains_key(&id) {
             return crate::curve_ops::tessellate_curve_op(&self.curves, object, OP);
         }
-        let code = if id.starts_with("brep-") {
-            BREP_NOT_FOUND
-        } else if id.starts_with("surface-") {
-            SURFACE_NOT_FOUND
-        } else if id.starts_with("shape-") {
-            SHAPE_NOT_FOUND
-        } else if id.starts_with("curve-") {
-            "curve-not-found"
-        } else {
-            BODY_NOT_FOUND
-        };
-        error_response(OP, code, format!("{id} 不存在"))
+        match self.tessellate_object_output(OP, &id, object) {
+            Ok(out) => out.into_json(),
+            Err(err) => err,
+        }
+    }
+
+    fn tessellate_object_output(
+        &self,
+        op: &str,
+        id: &str,
+        object: &Map<String, Value>,
+    ) -> Result<TessellateOutput, Value> {
+        match self.objects.get(id) {
+            Some(GeometryObject::Body(body)) => {
+                let options = tessellation_options(object)
+                    .map_err(|message| error_response(op, INVALID_PARAMETER, message))?;
+                let flat = object.get("flat").and_then(Value::as_bool).unwrap_or(false);
+                let include_edges = object
+                    .get("includeEdges")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let mesh = surface_shape::tessellate_faces(body, options);
+                let edges = if include_edges {
+                    Some(
+                        surface_shape::edges_polyline_data(body, options.deflection)
+                            .map_err(|message| error_response(op, OPERATION_FAILED, message))?,
+                    )
+                } else {
+                    None
+                };
+                Ok(TessellateOutput {
+                    op: op.to_string(),
+                    id: id.to_string(),
+                    flat,
+                    mesh,
+                    edges,
+                    face_count: body.faces.len(),
+                    seam_count: None,
+                })
+            }
+            Some(GeometryObject::Brep(_)) => self.tessellate_brep_output(op, id, object),
+            Some(GeometryObject::Surface(_)) => self.tessellate_surface_output(op, id, object),
+            Some(GeometryObject::Shape(_)) => self.tessellate_shape_output(op, id, object),
+            None => {
+                let code = if id.starts_with("brep-") {
+                    BREP_NOT_FOUND
+                } else if id.starts_with("surface-") {
+                    SURFACE_NOT_FOUND
+                } else if id.starts_with("shape-") {
+                    SHAPE_NOT_FOUND
+                } else if id.starts_with("curve-") {
+                    "curve-not-found"
+                } else {
+                    BODY_NOT_FOUND
+                };
+                Err(error_response(op, code, format!("{id} 不存在")))
+            }
+        }
     }
 
     fn query(&self, object: &Map<String, Value>) -> Value {
@@ -526,7 +748,7 @@ impl Session {
             Ok(id) => id,
             Err(message) => return error_response("query", INVALID_PARAMETER, message),
         };
-        let Some(body) = self.bodies.get(&id) else {
+        let Some(body) = self.body(&id) else {
             return error_response("query", BODY_NOT_FOUND, format!("{id} 不存在"));
         };
         let counts = body.counts();
@@ -674,23 +896,23 @@ impl Session {
             Ok(id) => id,
             Err(message) => return Err(error_response(op, INVALID_PARAMETER, message)),
         };
-        if let Some(body) = self.bodies.get(&id) {
-            return Ok(body);
+        match self.objects.get(&id) {
+            Some(GeometryObject::Body(body)) => return Ok(body),
+            Some(GeometryObject::Brep(brep)) => return Ok(brep),
+            Some(GeometryObject::Surface(entry)) => return Ok(&entry.brep),
+            Some(GeometryObject::Shape(_)) => {
+                return Err(error_response(op, BODY_NOT_FOUND, format!("{id} 不存在")));
+            }
+            None => {}
         }
-        if id.starts_with("brep-") {
-            return self
-                .breps
-                .get(&id)
-                .ok_or_else(|| error_response(op, BREP_NOT_FOUND, format!("{id} 不存在")));
-        }
-        if id.starts_with("surface-") {
-            return self
-                .surfaces
-                .get(&id)
-                .map(|entry| &entry.brep)
-                .ok_or_else(|| error_response(op, SURFACE_NOT_FOUND, format!("{id} 不存在")));
-        }
-        Err(error_response(op, BODY_NOT_FOUND, format!("{id} 不存在")))
+        let code = if id.starts_with("brep-") {
+            BREP_NOT_FOUND
+        } else if id.starts_with("surface-") {
+            SURFACE_NOT_FOUND
+        } else {
+            BODY_NOT_FOUND
+        };
+        Err(error_response(op, code, format!("{id} 不存在")))
     }
 
     /// `brep.restore`：按 codec 还原一个**新的** `brep-N`（不注册半成品）。
@@ -738,7 +960,7 @@ impl Session {
         let valid = brep.validate().is_ok();
         self.brep_next += 1;
         let id = format!("brep-{}", self.brep_next);
-        self.breps.insert(id.clone(), brep);
+        self.insert_object(id.clone(), GeometryObject::Brep(brep));
         json!({
             "ok": true,
             "op": OP,
@@ -756,19 +978,17 @@ impl Session {
             Ok(id) => id,
             Err(message) => return error_response("dispose", INVALID_PARAMETER, message),
         };
-        let freed = if self.bodies.remove(&id).is_some() {
-            self.raycasts.invalidate_body(&id);
-            true
-        } else if self.breps.remove(&id).is_some()
-            || self.surfaces.remove(&id).is_some()
-            || self.curves.remove(&id)
-        {
-            true
-        } else if self.shapes.remove(&id).is_some() {
-            self.raycasts.invalidate_shape(&id);
-            true
-        } else {
-            false
+        let freed = match self.objects.remove(&id) {
+            Some(GeometryObject::Body(_)) => {
+                self.raycasts.invalidate_body(&id);
+                true
+            }
+            Some(GeometryObject::Shape(_)) => {
+                self.raycasts.invalidate_shape(&id);
+                true
+            }
+            Some(GeometryObject::Brep(_)) | Some(GeometryObject::Surface(_)) => true,
+            None => self.curves.remove(&id),
         };
         json!({ "ok": true, "op": "dispose", "id": id, "freed": freed })
     }
@@ -787,8 +1007,7 @@ impl Session {
             Ok(id) => id,
             Err(message) => return Err(error_response(op, INVALID_PARAMETER, message)),
         };
-        self.bodies
-            .get(&id)
+        self.body(&id)
             .ok_or_else(|| error_response(op, BODY_NOT_FOUND, format!("{id} 不存在")))
     }
 }

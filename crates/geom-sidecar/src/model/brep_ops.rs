@@ -56,7 +56,7 @@ use geom_ops::{
 use serde_json::{json, Map, Value};
 
 use super::surface_shape::{
-    bounds_json, build_surface, edges_json, mesh_options, surface_area, tessellate_faces,
+    bounds_json, build_surface, edges_polyline_data, mesh_options, surface_area, tessellate_faces,
 };
 use super::{
     all_planar, error_response, field, measure_tolerance, number_from, required_array3,
@@ -173,7 +173,7 @@ impl Session {
                     format!("surfaces[{index}] 重复指定了 {id}"),
                 );
             }
-            let Some(entry) = self.surfaces.get(id) else {
+            let Some(entry) = self.surface(id) else {
                 return error_response("brep.sew", SURFACE_NOT_FOUND, format!("{id} 不存在"));
             };
             parts.push(entry.brep.clone());
@@ -749,27 +749,38 @@ impl Session {
             Ok(id) => id,
             Err(message) => return error_response(op, INVALID_PARAMETER, message),
         };
-        let Some(brep) = self.breps.get(&id) else {
-            return error_response(op, BREP_NOT_FOUND, format!("{id} 不存在"));
+        match self.tessellate_brep_output(op, &id, object) {
+            Ok(output) => output.into_json(),
+            Err(error) => error,
+        }
+    }
+
+    pub(crate) fn tessellate_brep_output(
+        &self,
+        op: &str,
+        id: &str,
+        object: &Map<String, Value>,
+    ) -> Result<crate::frame::TessellateOutput, Value> {
+        let Some(brep) = self.brep(id) else {
+            return Err(error_response(op, BREP_NOT_FOUND, format!("{id} 不存在")));
         };
         let options = match mesh_options(object) {
             Ok(options) => options,
-            Err(message) => return error_response(op, INVALID_PARAMETER, message),
+            Err(message) => return Err(error_response(op, INVALID_PARAMETER, message)),
         };
         let mesh = tessellate_faces(brep, options.mesh);
-        let edges = match edges_json(brep, options.chord) {
-            Ok(edges) => edges,
-            Err(message) => return error_response(op, OPERATION_FAILED, message),
-        };
+        let edges = edges_polyline_data(brep, options.chord)
+            .map_err(|message| error_response(op, OPERATION_FAILED, message))?;
         let seam_count = seam_edge_count(brep);
-        mesh.to_json(
-            op,
-            &id,
-            options.flat,
-            Some(edges),
-            brep.faces.len(),
-            Some(seam_count),
-        )
+        Ok(crate::frame::TessellateOutput {
+            op: op.to_string(),
+            id: id.to_string(),
+            flat: options.flat,
+            mesh,
+            edges: Some(edges),
+            face_count: brep.faces.len(),
+            seam_count: Some(seam_count),
+        })
     }
 
     fn brep_dispose(&mut self, object: &Map<String, Value>) -> Value {
@@ -777,7 +788,11 @@ impl Session {
             Ok(id) => id,
             Err(message) => return error_response("brep.dispose", INVALID_PARAMETER, message),
         };
-        let freed = self.breps.remove(&id).is_some();
+        let freed = if self.brep(&id).is_some() {
+            self.objects.remove(&id).is_some()
+        } else {
+            false
+        };
         json!({ "ok": true, "op": "brep.dispose", "id": id, "freed": freed })
     }
 
@@ -821,7 +836,7 @@ impl Session {
         if let Some(volume) = volume {
             value["volume"] = json!(volume);
         }
-        self.breps.insert(id, brep);
+        self.insert_object(id, super::GeometryObject::Brep(brep));
         value
     }
 
@@ -829,7 +844,7 @@ impl Session {
         loop {
             self.brep_next += 1;
             let id = format!("brep-{}", self.brep_next);
-            if !self.breps.contains_key(&id) {
+            if !self.objects.contains_key(&id) {
                 return id;
             }
         }
@@ -837,19 +852,18 @@ impl Session {
 
     /// 解析编辑源：body → surface → face-shape（后两者为 bio "面/壳加厚"口径扩充）。
     fn resolve_edit_source(&self, id: &str) -> BrepResult<Brep> {
-        if let Some(body) = self.bodies.get(id) {
-            return Ok(body.clone());
-        }
-        if let Some(surface) = self.surfaces.get(id) {
-            return Ok(surface.brep.clone());
-        }
-        if let Some(shape) = self.shapes.get(id) {
-            return match &shape.face {
-                Some(face) => Ok(face.clone()),
-                None => Err(BrepOpError::invalid(
-                    "线状 shape（vertex/edge/polyline）没有面，不能做 B-rep 编辑",
-                )),
-            };
+        match self.objects.get(id) {
+            Some(super::GeometryObject::Body(body)) => return Ok(body.clone()),
+            Some(super::GeometryObject::Surface(surface)) => return Ok(surface.brep.clone()),
+            Some(super::GeometryObject::Shape(shape)) => {
+                return match &shape.face {
+                    Some(face) => Ok(face.clone()),
+                    None => Err(BrepOpError::invalid(
+                        "线状 shape（vertex/edge/polyline）没有面，不能做 B-rep 编辑",
+                    )),
+                };
+            }
+            Some(super::GeometryObject::Brep(_)) | None => {}
         }
         let code = if id.starts_with("surface-") {
             SURFACE_NOT_FOUND

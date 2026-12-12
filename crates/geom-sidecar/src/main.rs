@@ -13,6 +13,7 @@
 
 mod base64;
 mod curve_ops;
+mod frame;
 mod model;
 
 use std::fs::File;
@@ -37,14 +38,15 @@ geom-sidecar — 3dm Brep 中性 JSON 规范化 / 三角化（M2-A）
   geom-sidecar --tessellate [--deflection <d>] [--angle <a>]
                [--max-triangles <n>] [--mesh-out <path>] [--stats]
 
-  geom-sidecar --model [--input <path>]
+  geom-sidecar --model [--frame] [--input <path>]
 
 参数：
   --input <path>        输入 NDJSON 文件（默认 stdin）
   --tessellate          三角化模式：输出 bio-geom-mesh 网格行
   --model               建模会话模式：stdin 每行一条 JSON 请求，stdout 每行
-                        一条 JSON 响应；进程长驻，维护 id → Brep / id → 曲线
-                        会话表。
+                        一条 JSON 响应；进程长驻，维护统一句柄 → 几何对象会话表。
+  --frame               二进制帧模式（需与 --model 合用）：使用 BIOF 长度前缀
+                        二进制帧传输请求与 f32/u32 原始网格缓冲区
                         请求 op：status/create/boolean/transform/tessellate/
                         query/dispose/close（详见 crate::model 文档），
                         以及 curve.create/nurbs_create/control_points/set_poles/
@@ -74,6 +76,7 @@ struct Options {
     fail_fast: bool,
     tessellate: bool,
     model: bool,
+    frame: bool,
     mesh_out: Option<PathBuf>,
     deflection: Option<f64>,
     angle: Option<f64>,
@@ -120,6 +123,7 @@ where
             "--fail-fast" => options.fail_fast = true,
             "--tessellate" => options.tessellate = true,
             "--model" => options.model = true,
+            "--frame" => options.frame = true,
             "--input" => {
                 let value = iterator
                     .next()
@@ -214,6 +218,9 @@ where
             "--deflection/--angle/--max-triangles/--weld-tolerance 需要与 --tessellate 一起使用"
                 .to_string(),
         );
+    }
+    if options.frame && !options.model {
+        return Err("--frame 需要与 --model 一起使用".to_string());
     }
     if options.model
         && (options.tessellate
@@ -359,7 +366,7 @@ fn main() -> ExitCode {
         }
         ParsedArgs::Run(options) => {
             if options.model {
-                model::run(options.input.as_deref())
+                model::run(options.input.as_deref(), options.frame)
             } else {
                 ExitCode::from(run(options))
             }
