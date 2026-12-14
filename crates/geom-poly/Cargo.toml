@@ -1,0 +1,11 @@
+[package]
+name = "geom-poly"
+description = "多边形网格内核：三角/四边/n-gon 一等拓扑面表、半边邻接、耳切三角缓存与 OBJ/PLY 往返 (ADR-0069)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+serde.workspace = true

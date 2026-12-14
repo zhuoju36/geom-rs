@@ -4,6 +4,7 @@ members = [
     "crates/geom-core",
     "crates/geom-nurbs",
     "crates/geom-mesh",
+    "crates/geom-poly",
     "crates/geom-ops",
     "crates/geom-adv",
     "crates/geom-sidecar",
