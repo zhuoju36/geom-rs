@@ -18,8 +18,10 @@
 use std::collections::HashMap;
 
 use geom_poly::{
-    parse_obj, parse_ply, validate_poly_mesh, write_obj, write_ply, PolyHalfEdge, PolyMesh,
-    TriCache,
+    delete_faces, explode_mesh, extrude_faces, join_meshes, merge_faces, parse_obj, parse_ply,
+    transform_subobjects, unweld_edges, unweld_mesh, validate_poly_mesh, weld_mesh, write_obj,
+    write_ply, PolyError, PolyHalfEdge, PolyMesh, PolyTransformSpec, RotateSpec, ScaleSpec,
+    SubObjectTarget, TriCache,
 };
 use serde_json::{json, Map, Value};
 
@@ -98,12 +100,21 @@ impl MeshTable {
             "mesh.restore" => self.restore(object),
             "mesh.export" => self.export(object),
             "mesh.dispose" => self.dispose(object),
+            "mesh.edit.transform" => self.edit_transform(object),
+            "mesh.edit.extrude_face" => self.edit_extrude_face(object),
+            "mesh.edit.delete_face" => self.edit_delete_face(object),
+            "mesh.edit.merge_faces" => self.edit_merge_faces(object),
+            "mesh.join" => self.join(object),
+            "mesh.explode" => self.explode(object),
+            "mesh.weld" => self.weld(object),
+            "mesh.unweld" => self.unweld(object),
             _ => error_response(
                 op,
                 INVALID_PARAMETER,
                 format!(
                     "未知 mesh op：{op:?}（支持 mesh.create / mesh.query / mesh.tessellate / \
-                     mesh.capture / mesh.restore / mesh.export / mesh.dispose）"
+                     mesh.capture / mesh.restore / mesh.export / mesh.dispose / mesh.edit.* / \
+                     mesh.join / mesh.explode / mesh.weld / mesh.unweld）"
                 ),
             ),
         }
@@ -521,6 +532,377 @@ impl MeshTable {
         let freed = self.remove(&id);
         json!({ "ok": true, "op": OP, "id": id, "freed": freed })
     }
+
+    fn register_edit_result(&mut self, op: &str, mesh: PolyMesh) -> Value {
+        let entry = match MeshEntry::from_poly_mesh(mesh) {
+            Ok(e) => e,
+            Err(msg) => return error_response(op, OPERATION_FAILED, msg),
+        };
+        let topology = topology_stats_json(&entry.mesh);
+        let mut resp = entry.summary();
+        let id = self.allocate(entry);
+        if let Some(map) = resp.as_object_mut() {
+            map.insert("ok".to_string(), Value::Bool(true));
+            map.insert("op".to_string(), Value::String(op.to_string()));
+            map.insert("id".to_string(), Value::String(id));
+            if let Some(topo) = topology {
+                map.insert("topology".to_string(), topo);
+            }
+        }
+        resp
+    }
+
+    fn edit_transform(&mut self, object: &Map<String, Value>) -> Value {
+        const OP: &str = "mesh.edit.transform";
+        let (_id, mesh) = match self.entry_from(object, OP) {
+            Ok((id, entry)) => (id, entry.mesh.clone()),
+            Err(err) => return err,
+        };
+        let target = match parse_subobject_target(object) {
+            Ok(t) => t,
+            Err(msg) => return error_response(OP, INVALID_PARAMETER, msg),
+        };
+        let spec = match parse_transform_spec(object) {
+            Ok(s) => s,
+            Err(msg) => return error_response(OP, INVALID_PARAMETER, msg),
+        };
+        match transform_subobjects(&mesh, &target, &spec) {
+            Ok(next) => self.register_edit_result(OP, next),
+            Err(err) => poly_error_response(OP, err),
+        }
+    }
+
+    fn edit_extrude_face(&mut self, object: &Map<String, Value>) -> Value {
+        const OP: &str = "mesh.edit.extrude_face";
+        let (_id, mesh) = match self.entry_from(object, OP) {
+            Ok((id, entry)) => (id, entry.mesh.clone()),
+            Err(err) => return err,
+        };
+        let faces = match parse_u32_array_field(object, "faces") {
+            Ok(f) => f,
+            Err(msg) => return error_response(OP, INVALID_PARAMETER, msg),
+        };
+        let vector = match parse_optional_vec3_exact(object, "vector") {
+            Ok(v) => v,
+            Err(msg) => return error_response(OP, INVALID_PARAMETER, msg),
+        };
+        let distance = object.get("distance").and_then(Value::as_f64);
+        if object.contains_key("distance") && distance.is_none() {
+            return error_response(OP, INVALID_PARAMETER, "distance 必须是数字");
+        }
+        match extrude_faces(&mesh, &faces, vector, distance) {
+            Ok(next) => self.register_edit_result(OP, next),
+            Err(err) => poly_error_response(OP, err),
+        }
+    }
+
+    fn edit_delete_face(&mut self, object: &Map<String, Value>) -> Value {
+        const OP: &str = "mesh.edit.delete_face";
+        let (_id, mesh) = match self.entry_from(object, OP) {
+            Ok((id, entry)) => (id, entry.mesh.clone()),
+            Err(err) => return err,
+        };
+        let faces = match parse_u32_array_field(object, "faces") {
+            Ok(f) => f,
+            Err(msg) => return error_response(OP, INVALID_PARAMETER, msg),
+        };
+        match delete_faces(&mesh, &faces) {
+            Ok(next) => self.register_edit_result(OP, next),
+            Err(err) => poly_error_response(OP, err),
+        }
+    }
+
+    fn edit_merge_faces(&mut self, object: &Map<String, Value>) -> Value {
+        const OP: &str = "mesh.edit.merge_faces";
+        let (_id, mesh) = match self.entry_from(object, OP) {
+            Ok((id, entry)) => (id, entry.mesh.clone()),
+            Err(err) => return err,
+        };
+        let faces = match parse_u32_array_field(object, "faces") {
+            Ok(f) => f,
+            Err(msg) => return error_response(OP, INVALID_PARAMETER, msg),
+        };
+        match merge_faces(&mesh, &faces) {
+            Ok(next) => self.register_edit_result(OP, next),
+            Err(err) => poly_error_response(OP, err),
+        }
+    }
+
+    fn join(&mut self, object: &Map<String, Value>) -> Value {
+        const OP: &str = "mesh.join";
+        let Some(id_vals) = object.get("ids").and_then(Value::as_array) else {
+            return error_response(OP, INVALID_PARAMETER, "mesh.join 需要非空字符串数组 ids");
+        };
+        if id_vals.is_empty() {
+            return error_response(OP, INVALID_PARAMETER, "mesh.join 至少需要 1 个网格 id");
+        }
+        let mut meshes = Vec::with_capacity(id_vals.len());
+        for item in id_vals {
+            let Some(id) = item.as_str().filter(|s| !s.is_empty()) else {
+                return error_response(OP, INVALID_PARAMETER, "ids 元素必须是非空字符串");
+            };
+            let Some(entry) = self.get(id) else {
+                return error_response(OP, MESH_NOT_FOUND, format!("mesh {id:?} 不存在"));
+            };
+            meshes.push(entry.mesh.clone());
+        }
+        let weld_tolerance = object.get("weldTolerance").and_then(Value::as_f64);
+        match join_meshes(&meshes, weld_tolerance) {
+            Ok(next) => self.register_edit_result(OP, next),
+            Err(err) => poly_error_response(OP, err),
+        }
+    }
+
+    fn explode(&mut self, object: &Map<String, Value>) -> Value {
+        const OP: &str = "mesh.explode";
+        let (source_id, mesh) = match self.entry_from(object, OP) {
+            Ok((id, entry)) => (id, entry.mesh.clone()),
+            Err(err) => return err,
+        };
+        let by_faces = object
+            .get("byFaces")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let pieces = match explode_mesh(&mesh, by_faces) {
+            Ok(list) => list,
+            Err(err) => return poly_error_response(OP, err),
+        };
+        let mut entries = Vec::with_capacity(pieces.len());
+        for piece in pieces {
+            match MeshEntry::from_poly_mesh(piece) {
+                Ok(entry) => entries.push(entry),
+                Err(msg) => return error_response(OP, OPERATION_FAILED, msg),
+            }
+        }
+        let mut ids = Vec::with_capacity(entries.len());
+        let mut summaries = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let mut summary = entry.summary();
+            let id = self.allocate(entry);
+            if let Some(map) = summary.as_object_mut() {
+                map.insert("id".to_string(), Value::String(id.clone()));
+            }
+            ids.push(id);
+            summaries.push(summary);
+        }
+        json!({
+            "ok": true,
+            "op": OP,
+            "sourceId": source_id,
+            "ids": ids,
+            "count": summaries.len(),
+            "meshes": summaries,
+        })
+    }
+
+    fn weld(&mut self, object: &Map<String, Value>) -> Value {
+        const OP: &str = "mesh.weld";
+        let (_id, mesh) = match self.entry_from(object, OP) {
+            Ok((id, entry)) => (id, entry.mesh.clone()),
+            Err(err) => return err,
+        };
+        let angle_deg = object
+            .get("angleDeg")
+            .and_then(Value::as_f64)
+            .unwrap_or(30.0);
+        let tolerance = object
+            .get("tolerance")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+        match weld_mesh(&mesh, angle_deg, tolerance) {
+            Ok(next) => self.register_edit_result(OP, next),
+            Err(err) => poly_error_response(OP, err),
+        }
+    }
+
+    fn unweld(&mut self, object: &Map<String, Value>) -> Value {
+        const OP: &str = "mesh.unweld";
+        let (_id, mesh) = match self.entry_from(object, OP) {
+            Ok((id, entry)) => (id, entry.mesh.clone()),
+            Err(err) => return err,
+        };
+        if object.contains_key("edges") {
+            let edges = match parse_edges_pairs(object, "edges") {
+                Ok(e) => e,
+                Err(msg) => return error_response(OP, INVALID_PARAMETER, msg),
+            };
+            return match unweld_edges(&mesh, &edges) {
+                Ok(next) => self.register_edit_result(OP, next),
+                Err(err) => poly_error_response(OP, err),
+            };
+        }
+        let angle_deg = object
+            .get("angleDeg")
+            .and_then(Value::as_f64)
+            .unwrap_or(30.0);
+        match unweld_mesh(&mesh, angle_deg) {
+            Ok(next) => self.register_edit_result(OP, next),
+            Err(err) => poly_error_response(OP, err),
+        }
+    }
+}
+
+fn poly_error_response(op: &str, err: PolyError) -> Value {
+    let code = match &err {
+        PolyError::OperationFailed(_) => OPERATION_FAILED,
+        _ => INVALID_PARAMETER,
+    };
+    error_response(op, code, err.to_string())
+}
+
+fn topology_stats_json(mesh: &PolyMesh) -> Option<Value> {
+    let he = PolyHalfEdge::build(mesh).ok()?;
+    let stats = he.stats();
+    let manifold = stats.non_manifold_edge_count == 0;
+    let closed = manifold && stats.boundary_edge_count == 0 && stats.face_count > 0;
+    Some(json!({
+        "vertexCount": stats.used_vertex_count,
+        "faceCount": stats.face_count,
+        "uniqueEdgeCount": stats.undirected_edge_count,
+        "boundaryEdges": stats.boundary_edge_count,
+        "interiorManifoldEdges": stats.interior_manifold_edge_count,
+        "nonManifoldEdges": stats.non_manifold_edge_count,
+        "invertedSharedEdges": stats.inverted_shared_edge_count,
+        "eulerCharacteristic": stats.euler_characteristic,
+        "manifold": manifold,
+        "closed": closed,
+    }))
+}
+
+fn parse_u32_array_field(object: &Map<String, Value>, key: &str) -> Result<Vec<u32>, String> {
+    let arr = object
+        .get(key)
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("缺少非负整数数组字段 {key}"))?;
+    let mut out = Vec::with_capacity(arr.len());
+    for (idx, item) in arr.iter().enumerate() {
+        let val = item
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(|| format!("{key}[{idx}] 不是合法 u32"))?;
+        out.push(val);
+    }
+    Ok(out)
+}
+
+fn parse_edges_pairs(object: &Map<String, Value>, key: &str) -> Result<Vec<[u32; 2]>, String> {
+    let arr = object
+        .get(key)
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("缺少边对数组字段 {key}"))?;
+    let mut out = Vec::with_capacity(arr.len());
+    for (idx, item) in arr.iter().enumerate() {
+        let pair = item
+            .as_array()
+            .filter(|p| p.len() == 2)
+            .ok_or_else(|| format!("{key}[{idx}] 必须是长度为 2 的顶点索引数组"))?;
+        let a = pair[0]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(|| format!("{key}[{idx}][0] 不是合法 u32"))?;
+        let b = pair[1]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(|| format!("{key}[{idx}][1] 不是合法 u32"))?;
+        out.push([a, b]);
+    }
+    Ok(out)
+}
+
+fn parse_optional_vec3_exact(
+    object: &Map<String, Value>,
+    key: &str,
+) -> Result<Option<[f64; 3]>, String> {
+    let Some(val) = object.get(key) else {
+        return Ok(None);
+    };
+    let arr = val
+        .as_array()
+        .filter(|a| a.len() == 3)
+        .ok_or_else(|| format!("{key} 必须是长度为 3 的有限数数组"))?;
+    let x = arr[0]
+        .as_f64()
+        .ok_or_else(|| format!("{key}[0] 必须是有限数"))?;
+    let y = arr[1]
+        .as_f64()
+        .ok_or_else(|| format!("{key}[1] 必须是有限数"))?;
+    let z = arr[2]
+        .as_f64()
+        .ok_or_else(|| format!("{key}[2] 必须是有限数"))?;
+    Ok(Some([x, y, z]))
+}
+
+fn parse_subobject_target(object: &Map<String, Value>) -> Result<SubObjectTarget, String> {
+    if object.contains_key("faces") {
+        return Ok(SubObjectTarget::Faces(parse_u32_array_field(
+            object, "faces",
+        )?));
+    }
+    if object.contains_key("edges") {
+        return Ok(SubObjectTarget::Edges(parse_edges_pairs(object, "edges")?));
+    }
+    if object.contains_key("vertices") {
+        return Ok(SubObjectTarget::Vertices(parse_u32_array_field(
+            object, "vertices",
+        )?));
+    }
+    Ok(SubObjectTarget::All)
+}
+
+fn parse_transform_spec(object: &Map<String, Value>) -> Result<PolyTransformSpec, String> {
+    let translate = parse_optional_vec3_exact(object, "translate")?;
+    let rotate = if let Some(rot_val) = object.get("rotate") {
+        let map = rot_val
+            .as_object()
+            .ok_or_else(|| "rotate 必须是对象".to_string())?;
+        let origin = parse_optional_vec3_exact(map, "origin")?.unwrap_or([0.0, 0.0, 0.0]);
+        let axis = parse_optional_vec3_exact(map, "axis")?.unwrap_or([0.0, 0.0, 1.0]);
+        let angle_rad = if let Some(rad) = map.get("angleRad").and_then(Value::as_f64) {
+            rad
+        } else if let Some(deg) = map.get("angleDeg").and_then(Value::as_f64) {
+            deg.to_radians()
+        } else if let Some(angle) = map.get("angle").and_then(Value::as_f64) {
+            angle
+        } else {
+            return Err("rotate 缺少 angleRad / angleDeg / angle".to_string());
+        };
+        Some(RotateSpec {
+            origin,
+            axis,
+            angle_rad,
+        })
+    } else {
+        None
+    };
+    let scale = if let Some(scale_val) = object.get("scale") {
+        if let Some(factor) = scale_val.as_f64() {
+            Some(ScaleSpec {
+                origin: [0.0, 0.0, 0.0],
+                factors: [factor, factor, factor],
+            })
+        } else if let Some(map) = scale_val.as_object() {
+            let origin = parse_optional_vec3_exact(map, "origin")?.unwrap_or([0.0, 0.0, 0.0]);
+            let factors = if let Some(f) = map.get("factor").and_then(Value::as_f64) {
+                [f, f, f]
+            } else {
+                parse_optional_vec3_exact(map, "factors")?
+                    .ok_or_else(|| "scale 对象缺少 factor 或 factors".to_string())?
+            };
+            Some(ScaleSpec { origin, factors })
+        } else {
+            return Err("scale 必须是数字或对象".to_string());
+        }
+    } else {
+        None
+    };
+    if translate.is_none() && rotate.is_none() && scale.is_none() {
+        return Err("mesh.edit.transform 至少需要 translate / rotate / scale 之一".to_string());
+    }
+    Ok(PolyTransformSpec {
+        translate,
+        rotate,
+        scale,
+    })
 }
 
 fn format_hash_hex(hash: u64) -> String {

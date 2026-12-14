@@ -9,12 +9,18 @@
 
 pub mod halfedge;
 pub mod io;
+pub mod ops;
 pub mod polymesh;
 pub mod tri_cache;
 pub mod validate;
 
 pub use halfedge::{PolyHalfEdge, PolyTopologyStats};
 pub use io::{parse_obj, parse_ply, write_obj, write_ply};
+pub use ops::{
+    delete_faces, explode_mesh, extrude_faces, join_meshes, merge_faces, transform_subobjects,
+    unweld_edges, unweld_mesh, weld_mesh, PolyTransformSpec, RotateSpec, ScaleSpec,
+    SubObjectTarget,
+};
 pub use polymesh::{PolyCounts, PolyMesh};
 pub use tri_cache::{tri_cache_hash_u64, RenderMeshBuffers, TriCache};
 pub use validate::{validate_poly_mesh, PolyError};

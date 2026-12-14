@@ -306,3 +306,118 @@ fn mesh_tessellate_binary_frame_roundtrip_and_corner_normals() {
         (pos_floats + norm_floats + idx_ints + face_ints + edge_ints) * 4
     );
 }
+
+#[test]
+fn mesh_m2_edit_ops_roundtrip_extrude_delete_merge_transform_join_explode_weld_unweld() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_geom-sidecar"))
+        .args(["--model"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn sidecar --model");
+
+    let requests = [
+        // mesh-1: unit quad cube (6 quads)
+        json!({
+            "op": "mesh.create",
+            "positions": [
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 1.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [1.0, 0.0, 1.0],
+                [1.0, 1.0, 1.0],
+                [0.0, 1.0, 1.0],
+            ],
+            "faces": [
+                [3, 2, 1, 0],
+                [4, 5, 6, 7],
+                [0, 1, 5, 4],
+                [1, 2, 6, 5],
+                [2, 3, 7, 6],
+                [3, 0, 4, 7],
+            ],
+        }),
+        // mesh-2: extrude top face +1Z -> 10 quads, manifold closed, euler=2
+        json!({ "op": "mesh.edit.extrude_face", "id": "mesh-1", "faces": [1], "distance": 1.0 }),
+        // mesh-3: delete bottom face -> 9 quads open
+        json!({ "op": "mesh.edit.delete_face", "id": "mesh-2", "faces": [0] }),
+        // mesh-4: unweld(30 deg) on mesh-1 -> 8 positions intact + cornerNormals + closed manifold
+        json!({ "op": "mesh.unweld", "id": "mesh-1", "angleDeg": 30.0 }),
+        // mesh-5: weld(120 deg) on mesh-4 -> smooth (hasCornerNormals=false)
+        json!({ "op": "mesh.weld", "id": "mesh-4", "angleDeg": 120.0 }),
+        // mesh-6: translated box
+        json!({
+            "op": "mesh.edit.transform",
+            "id": "mesh-1",
+            "translate": [4.0, 0.0, 0.0],
+        }),
+        // mesh-7: join mesh-1 + mesh-6 -> 12 quads
+        json!({ "op": "mesh.join", "ids": ["mesh-1", "mesh-6"] }),
+        // mesh-8, mesh-9: explode mesh-7 -> 2 pieces of 6 quads each
+        json!({ "op": "mesh.explode", "id": "mesh-7" }),
+        // mesh-10: two adjacent quads
+        json!({
+            "op": "mesh.create",
+            "positions": [
+                [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0],
+                [2.0, 1.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0],
+            ],
+            "faces": [[0, 1, 4, 5], [1, 2, 3, 4]],
+        }),
+        // mesh-11: merge both quads into 1 hexagon
+        json!({ "op": "mesh.edit.merge_faces", "id": "mesh-10", "faces": [0, 1] }),
+        json!({ "op": "close" }),
+    ];
+
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        for req in &requests {
+            writeln!(stdin, "{req}").unwrap();
+        }
+    }
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+
+    let resps: Vec<Value> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(resps.len(), requests.len());
+
+    let extrude = &resps[1];
+    assert_eq!(extrude["ok"], true);
+    assert_eq!(extrude["quadCount"], 10);
+    assert_eq!(extrude["topology"]["closed"], true);
+    assert_eq!(extrude["topology"]["eulerCharacteristic"], 2);
+
+    let del = &resps[2];
+    assert_eq!(del["ok"], true);
+    assert_eq!(del["quadCount"], 9);
+    assert_eq!(del["topology"]["boundaryEdges"], 4);
+
+    let unweld = &resps[3];
+    assert_eq!(unweld["ok"], true);
+    assert_eq!(unweld["vertexCount"], 8);
+    assert_eq!(unweld["hasCornerNormals"], true);
+    assert_eq!(unweld["topology"]["closed"], true);
+
+    let weld = &resps[4];
+    assert_eq!(weld["ok"], true);
+    assert_eq!(weld["hasCornerNormals"], false);
+
+    let joined = &resps[6];
+    assert_eq!(joined["ok"], true);
+    assert_eq!(joined["quadCount"], 12);
+
+    let exploded = &resps[7];
+    assert_eq!(exploded["ok"], true);
+    assert_eq!(exploded["count"], 2);
+
+    let merged = &resps[9];
+    assert_eq!(merged["ok"], true);
+    assert_eq!(merged["faceCount"], 1);
+    assert_eq!(merged["nGonCount"], 1);
+}

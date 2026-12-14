@@ -23,6 +23,7 @@ pub enum PolyError {
     },
     InvalidCornerNormals(String),
     ParseError(String),
+    OperationFailed(String),
 }
 
 impl fmt::Display for PolyError {
@@ -47,6 +48,7 @@ impl fmt::Display for PolyError {
             }
             Self::InvalidCornerNormals(msg) => write!(f, "无效的逐角法向：{msg}"),
             Self::ParseError(msg) => write!(f, "解析网格失败：{msg}"),
+            Self::OperationFailed(msg) => write!(f, "{msg}"),
         }
     }
 }

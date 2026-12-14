@@ -97,6 +97,19 @@ impl PolyHalfEdge {
         }
     }
 
+    /// 返回与给定无向边相邻的面与朝向信息 `(face_idx, forward: u < v)`。
+    pub fn edge_halfedges(&self, u: u32, v: u32) -> &[(usize, bool)] {
+        let key = if u < v { (u, v) } else { (v, u) };
+        self.edges.get(&key).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// 遍历全部无向边及其关联面条目。
+    pub(crate) fn iter_edges(&self) -> impl Iterator<Item = ((u32, u32), &[(usize, bool)])> {
+        self.edges
+            .iter()
+            .map(|(&edge, refs)| (edge, refs.as_slice()))
+    }
+
     /// 返回与给定无向边相邻的面索引列表。
     pub fn edge_faces(&self, u: u32, v: u32) -> Vec<usize> {
         let key = if u < v { (u, v) } else { (v, u) };
