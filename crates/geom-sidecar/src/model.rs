@@ -106,6 +106,7 @@ pub(crate) struct Session {
     /// 射线场景缓存（协议 §9）：按 body/shape id 复用 `RaycastScene`。
     raycasts: RaycastCache,
     curves: crate::curve_ops::CurveTable,
+    meshes: crate::mesh_ops::MeshTable,
     /// `surface-N` / `shape-N` / `brep-N` 的单调递增计数器（dispose 后不回收 id）。
     surface_next: u64,
     shape_next: u64,
@@ -345,6 +346,12 @@ impl Session {
         if op.starts_with("curve.") {
             return FramePayload::json(crate::curve_ops::dispatch(&mut self.curves, op, object));
         }
+        if op == "mesh.tessellate" && frame_mode {
+            return self.meshes.tessellate_frame(object);
+        }
+        if op.starts_with("mesh.") {
+            return FramePayload::json(self.meshes.dispatch(op, object));
+        }
         if op == "brep.tessellate" && frame_mode {
             return self.tessellate_brep_frame(object);
         }
@@ -363,6 +370,7 @@ impl Session {
                     "op": "status",
                     "bodies": bodies,
                     "curves": self.curves.len(),
+                    "meshes": self.meshes.len(),
                     "surfaces": surfaces,
                     "shapes": shapes,
                     "breps": breps,
@@ -988,7 +996,7 @@ impl Session {
                 true
             }
             Some(GeometryObject::Brep(_)) | Some(GeometryObject::Surface(_)) => true,
-            None => self.curves.remove(&id),
+            None => self.curves.remove(&id) || self.meshes.remove(&id),
         };
         json!({ "ok": true, "op": "dispose", "id": id, "freed": freed })
     }

@@ -61,31 +61,30 @@ fn digit(byte: u8) -> Option<u8> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::decode;
-
-    /// 测试用编码器（只为往返验证，不进入生产 API）。
-    fn encode(bytes: &[u8]) -> String {
-        const ALPHABET: &[u8; 64] =
-            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        let mut output = String::with_capacity(bytes.len().div_ceil(3) * 4);
-        for chunk in bytes.chunks(3) {
-            let mut buffer = [0u8; 3];
-            buffer[..chunk.len()].copy_from_slice(chunk);
-            let value =
-                (u32::from(buffer[0]) << 16) | (u32::from(buffer[1]) << 8) | u32::from(buffer[2]);
-            for slot in 0..4 {
-                if slot <= chunk.len() {
-                    let shift = 18 - slot * 6;
-                    output.push(char::from(ALPHABET[((value >> shift) & 0x3f) as usize]));
-                } else {
-                    output.push('=');
-                }
+/// 标准 base64 编码器。
+pub(crate) fn encode(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut output = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let mut buffer = [0u8; 3];
+        buffer[..chunk.len()].copy_from_slice(chunk);
+        let value =
+            (u32::from(buffer[0]) << 16) | (u32::from(buffer[1]) << 8) | u32::from(buffer[2]);
+        for slot in 0..4 {
+            if slot <= chunk.len() {
+                let shift = 18 - slot * 6;
+                output.push(char::from(ALPHABET[((value >> shift) & 0x3f) as usize]));
+            } else {
+                output.push('=');
             }
         }
-        output
     }
+    output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{decode, encode};
 
     #[test]
     fn decode_standard_vectors_and_roundtrip() {

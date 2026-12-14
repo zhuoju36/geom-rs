@@ -66,6 +66,7 @@ dependencies = [
  "geom-mesh",
  "geom-nurbs",
  "geom-ops",
+ "geom-poly",
  "serde",
  "serde_json",
 ]

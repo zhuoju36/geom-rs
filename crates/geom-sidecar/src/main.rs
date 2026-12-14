@@ -14,6 +14,7 @@
 mod base64;
 mod curve_ops;
 mod frame;
+mod mesh_ops;
 mod model;
 
 use std::fs::File;
