@@ -37,19 +37,19 @@ pub enum SubObjectTarget {
 }
 
 #[inline]
-fn fail(msg: impl Into<String>) -> PolyError {
+pub(crate) fn fail(msg: impl Into<String>) -> PolyError {
     PolyError::OperationFailed(msg.into())
 }
 
-fn sub3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+pub(crate) fn sub3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
-fn add3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+pub(crate) fn add3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
 
-fn scale3(v: [f64; 3], s: f64) -> [f64; 3] {
+pub(crate) fn scale3(v: [f64; 3], s: f64) -> [f64; 3] {
     [v[0] * s, v[1] * s, v[2] * s]
 }
 
@@ -61,15 +61,15 @@ fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     ]
 }
 
-fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
+pub(crate) fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-fn norm3(v: [f64; 3]) -> f64 {
+pub(crate) fn norm3(v: [f64; 3]) -> f64 {
     dot3(v, v).sqrt()
 }
 
-fn normalize3(v: [f64; 3]) -> Option<[f64; 3]> {
+pub(crate) fn normalize3(v: [f64; 3]) -> Option<[f64; 3]> {
     let len = norm3(v);
     if len > 1e-12 && len.is_finite() {
         Some([v[0] / len, v[1] / len, v[2] / len])
@@ -120,7 +120,7 @@ fn apply_transform_point(p: [f64; 3], spec: &PolyTransformSpec) -> Result<[f64; 
     Ok(cur)
 }
 
-fn newell_normal(positions: &[[f64; 3]], face: &[u32]) -> [f64; 3] {
+pub(crate) fn newell_normal(positions: &[[f64; 3]], face: &[u32]) -> [f64; 3] {
     let mut acc = [0.0_f64; 3];
     let n = face.len();
     for i in 0..n {
@@ -167,7 +167,7 @@ fn unique_valid_faces(mesh: &PolyMesh, faces: &[u32]) -> Result<BTreeSet<usize>,
     Ok(set)
 }
 
-fn compact_poly_mesh(
+pub(crate) fn compact_poly_mesh(
     positions: Vec<[f64; 3]>,
     faces: Vec<Vec<u32>>,
     face_corner_normals: Option<Vec<Vec<[f64; 3]>>>,

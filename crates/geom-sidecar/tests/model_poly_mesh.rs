@@ -421,3 +421,91 @@ fn mesh_m2_edit_ops_roundtrip_extrude_delete_merge_transform_join_explode_weld_u
     assert_eq!(merged["faceCount"], 1);
     assert_eq!(merged["nGonCount"], 1);
 }
+
+#[test]
+fn mesh_m3_edit_ops_split_knife_loop_cut_collapse() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_geom-sidecar"))
+        .args(["--model"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn sidecar --model");
+
+    let requests = [
+        // mesh-1: unit quad cube
+        json!({
+            "op": "mesh.create",
+            "positions": [
+                [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0], [0.0, 1.0, 1.0],
+            ],
+            "faces": [
+                [3, 2, 1, 0], [4, 5, 6, 7], [0, 1, 5, 4],
+                [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7],
+            ],
+        }),
+        // mesh-2: split_face on top quad (face 1) by plane x=0.5 -> 7 faces, closed manifold
+        json!({
+            "op": "mesh.edit.split_face",
+            "id": "mesh-1",
+            "faceIndex": 1,
+            "planeOrigin": [0.5, 0.0, 0.0],
+            "planeNormal": [1.0, 0.0, 0.0],
+        }),
+        // mesh-3: knife whole cube along x=0.5 -> 10 quads, Euler=2
+        json!({
+            "op": "mesh.edit.knife",
+            "id": "mesh-1",
+            "planeOrigin": [0.5, 0.0, 0.0],
+            "planeNormal": [1.0, 0.0, 0.0],
+        }),
+        // mesh-4: loop_cut closed quad ring from [0,4] at 0.5 -> 10 quads, Euler=2
+        json!({ "op": "mesh.edit.loop_cut", "id": "mesh-1", "edge": [0, 4], "factor": 0.5 }),
+        // mesh-5: two adjacent quads strip
+        json!({
+            "op": "mesh.create",
+            "positions": [
+                [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0],
+                [2.0, 1.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0],
+            ],
+            "faces": [[0, 1, 4, 5], [1, 2, 3, 4]],
+        }),
+        // mesh-6: collapse_edge [2,3] -> 1 quad + 1 tri
+        json!({ "op": "mesh.edit.collapse_edge", "id": "mesh-5", "edge": [2, 3], "keepFactor": 0.5 }),
+        json!({ "op": "close" }),
+    ];
+
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        for req in &requests {
+            writeln!(stdin, "{req}").unwrap();
+        }
+    }
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+
+    let resps: Vec<Value> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(resps.len(), requests.len());
+
+    assert_eq!(resps[1]["ok"], true);
+    assert_eq!(resps[1]["faceCount"], 7);
+    assert_eq!(resps[1]["topology"]["nonManifoldEdges"], 0);
+    assert_eq!(resps[1]["topology"]["eulerCharacteristic"], 2);
+
+    assert_eq!(resps[2]["ok"], true);
+    assert_eq!(resps[2]["quadCount"], 10);
+    assert_eq!(resps[2]["topology"]["nonManifoldEdges"], 0);
+
+    assert_eq!(resps[3]["ok"], true);
+    assert_eq!(resps[3]["quadCount"], 10);
+    assert_eq!(resps[3]["topology"]["closed"], true);
+
+    assert_eq!(resps[5]["ok"], true);
+    assert_eq!(resps[5]["quadCount"], 1);
+    assert_eq!(resps[5]["triFaceCount"], 1);
+    assert_eq!(resps[5]["topology"]["nonManifoldEdges"], 0);
+}

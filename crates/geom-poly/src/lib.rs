@@ -10,6 +10,7 @@
 pub mod halfedge;
 pub mod io;
 pub mod ops;
+pub mod ops_m3;
 pub mod polymesh;
 pub mod tri_cache;
 pub mod validate;
@@ -20,6 +21,9 @@ pub use ops::{
     delete_faces, explode_mesh, extrude_faces, join_meshes, merge_faces, transform_subobjects,
     unweld_edges, unweld_mesh, weld_mesh, PolyTransformSpec, RotateSpec, ScaleSpec,
     SubObjectTarget,
+};
+pub use ops_m3::{
+    collapse_edge, knife_cut_plane, loop_cut, split_face_by_plane, split_face_by_vertices,
 };
 pub use polymesh::{PolyCounts, PolyMesh};
 pub use tri_cache::{tri_cache_hash_u64, RenderMeshBuffers, TriCache};

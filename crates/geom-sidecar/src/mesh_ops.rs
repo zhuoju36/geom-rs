@@ -18,7 +18,8 @@
 use std::collections::HashMap;
 
 use geom_poly::{
-    delete_faces, explode_mesh, extrude_faces, join_meshes, merge_faces, parse_obj, parse_ply,
+    collapse_edge, delete_faces, explode_mesh, extrude_faces, join_meshes, knife_cut_plane,
+    loop_cut, merge_faces, parse_obj, parse_ply, split_face_by_plane, split_face_by_vertices,
     transform_subobjects, unweld_edges, unweld_mesh, validate_poly_mesh, weld_mesh, write_obj,
     write_ply, PolyError, PolyHalfEdge, PolyMesh, PolyTransformSpec, RotateSpec, ScaleSpec,
     SubObjectTarget, TriCache,
@@ -104,6 +105,10 @@ impl MeshTable {
             "mesh.edit.extrude_face" => self.edit_extrude_face(object),
             "mesh.edit.delete_face" => self.edit_delete_face(object),
             "mesh.edit.merge_faces" => self.edit_merge_faces(object),
+            "mesh.edit.split_face" => self.edit_split_face(object),
+            "mesh.edit.knife" => self.edit_knife(object),
+            "mesh.edit.loop_cut" => self.edit_loop_cut(object),
+            "mesh.edit.collapse_edge" => self.edit_collapse_edge(object),
             "mesh.join" => self.join(object),
             "mesh.explode" => self.explode(object),
             "mesh.weld" => self.weld(object),
@@ -736,6 +741,137 @@ impl MeshTable {
             .and_then(Value::as_f64)
             .unwrap_or(30.0);
         match unweld_mesh(&mesh, angle_deg) {
+            Ok(next) => self.register_edit_result(OP, next),
+            Err(err) => poly_error_response(OP, err),
+        }
+    }
+
+    fn edit_split_face(&mut self, object: &Map<String, Value>) -> Value {
+        const OP: &str = "mesh.edit.split_face";
+        let (_id, mesh) = match self.entry_from(object, OP) {
+            Ok((id, entry)) => (id, entry.mesh.clone()),
+            Err(err) => return err,
+        };
+        let Some(face_idx) = object
+            .get("faceIndex")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+        else {
+            return error_response(
+                OP,
+                INVALID_PARAMETER,
+                "mesh.edit.split_face 需要非负整数 faceIndex",
+            );
+        };
+        if object.contains_key("vertices") {
+            let verts = match parse_u32_array_field(object, "vertices") {
+                Ok(v) if v.len() == 2 => v,
+                Ok(_) => {
+                    return error_response(
+                        OP,
+                        INVALID_PARAMETER,
+                        "vertices 必须恰好包含 2 个顶点索引",
+                    )
+                }
+                Err(msg) => return error_response(OP, INVALID_PARAMETER, msg),
+            };
+            return match split_face_by_vertices(&mesh, face_idx, verts[0], verts[1]) {
+                Ok(next) => self.register_edit_result(OP, next),
+                Err(err) => poly_error_response(OP, err),
+            };
+        }
+        let Some(origin) = parse_optional_vec3_exact(object, "planeOrigin")
+            .ok()
+            .flatten()
+        else {
+            return error_response(
+                OP,
+                INVALID_PARAMETER,
+                "mesh.edit.split_face 需要 vertices:[a,b] 或 planeOrigin/planeNormal",
+            );
+        };
+        let Some(normal) = parse_optional_vec3_exact(object, "planeNormal")
+            .ok()
+            .flatten()
+        else {
+            return error_response(
+                OP,
+                INVALID_PARAMETER,
+                "mesh.edit.split_face 缺少 planeNormal",
+            );
+        };
+        match split_face_by_plane(&mesh, face_idx, origin, normal) {
+            Ok(next) => self.register_edit_result(OP, next),
+            Err(err) => poly_error_response(OP, err),
+        }
+    }
+
+    fn edit_knife(&mut self, object: &Map<String, Value>) -> Value {
+        const OP: &str = "mesh.edit.knife";
+        let (_id, mesh) = match self.entry_from(object, OP) {
+            Ok((id, entry)) => (id, entry.mesh.clone()),
+            Err(err) => return err,
+        };
+        let Some(origin) = parse_optional_vec3_exact(object, "planeOrigin")
+            .ok()
+            .flatten()
+        else {
+            return error_response(OP, INVALID_PARAMETER, "mesh.edit.knife 需要 planeOrigin");
+        };
+        let Some(normal) = parse_optional_vec3_exact(object, "planeNormal")
+            .ok()
+            .flatten()
+        else {
+            return error_response(OP, INVALID_PARAMETER, "mesh.edit.knife 需要 planeNormal");
+        };
+        let faces = if object.contains_key("faces") {
+            match parse_u32_array_field(object, "faces") {
+                Ok(list) => Some(list),
+                Err(msg) => return error_response(OP, INVALID_PARAMETER, msg),
+            }
+        } else {
+            None
+        };
+        match knife_cut_plane(&mesh, origin, normal, faces.as_deref()) {
+            Ok(next) => self.register_edit_result(OP, next),
+            Err(err) => poly_error_response(OP, err),
+        }
+    }
+
+    fn edit_loop_cut(&mut self, object: &Map<String, Value>) -> Value {
+        const OP: &str = "mesh.edit.loop_cut";
+        let (_id, mesh) = match self.entry_from(object, OP) {
+            Ok((id, entry)) => (id, entry.mesh.clone()),
+            Err(err) => return err,
+        };
+        let edge = match parse_u32_array_field(object, "edge") {
+            Ok(e) if e.len() == 2 => [e[0], e[1]],
+            Ok(_) => return error_response(OP, INVALID_PARAMETER, "edge 必须包含 2 个顶点索引"),
+            Err(msg) => return error_response(OP, INVALID_PARAMETER, msg),
+        };
+        let factor = object.get("factor").and_then(Value::as_f64).unwrap_or(0.5);
+        match loop_cut(&mesh, edge, factor) {
+            Ok(next) => self.register_edit_result(OP, next),
+            Err(err) => poly_error_response(OP, err),
+        }
+    }
+
+    fn edit_collapse_edge(&mut self, object: &Map<String, Value>) -> Value {
+        const OP: &str = "mesh.edit.collapse_edge";
+        let (_id, mesh) = match self.entry_from(object, OP) {
+            Ok((id, entry)) => (id, entry.mesh.clone()),
+            Err(err) => return err,
+        };
+        let edge = match parse_u32_array_field(object, "edge") {
+            Ok(e) if e.len() == 2 => [e[0], e[1]],
+            Ok(_) => return error_response(OP, INVALID_PARAMETER, "edge 必须包含 2 个顶点索引"),
+            Err(msg) => return error_response(OP, INVALID_PARAMETER, msg),
+        };
+        let keep_factor = object
+            .get("keepFactor")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.5);
+        match collapse_edge(&mesh, edge, keep_factor) {
             Ok(next) => self.register_edit_result(OP, next),
             Err(err) => poly_error_response(OP, err),
         }
